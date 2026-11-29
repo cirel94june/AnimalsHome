@@ -363,6 +363,13 @@ html[data-skin="ib"] .home-feed-card { color: var(--ib-tx); border-color: var(--
 .folder-title { touch-action: none; margin-bottom: 14px; text-align: center; font-size: 17px; font-weight: 700; color: #0a1e42; }
 .folder-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 6px; }
 .folder-grid .app-icon .icon-label { display: block; }
+.folder-grid .app-icon { touch-action: none; }
+.folder-out-target { position:sticky; bottom:0; margin:10px 0 0; padding:13px 8px; border:1px dashed #7892ad; border-radius:14px; background:#e2ebf7; color:#314966; text-align:center; font-size:13px; }
+.folder-out-target[hidden] { display:none; }
+.folder-out-target.drop-ready { background:#c6d8ed; outline:2px solid #698bad; }
+.folder-icon.drop-ready .folder-img { outline:2px solid #83a6ce; outline-offset:3px; }
+.folder-grid .app-icon.folder-drag-source { opacity:.3; }
+.drag-ghost.folder-drag-ghost { z-index:80; }
 
 .home-layout-edit { align-self: center; display:block; margin: 2px auto 6px; padding: 4px 12px; font: inherit; font-size:12px; color: inherit; background: rgba(255,255,255,.38); border:1px solid rgba(150,170,200,.28); border-radius:12px; cursor:pointer; }
 .folder-editor-sheet { touch-action: pan-y; color:#233955; max-height:85dvh; width:min(440px,100%); }
@@ -672,6 +679,7 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
       <div class="folder-sheet" role="dialog" aria-modal="true" aria-labelledby="folderTitle">
         <div class="folder-title" id="folderTitle"></div>
         <div class="folder-grid" id="folderGrid"></div>
+        <div id="folderOutTarget" class="folder-out-target" hidden>拖到这里 · 移出到桌面</div>
         <button class="home-layout-edit" type="button" onclick="openFolderEditor()">编辑抽屉</button>
       </div>
     </div>
@@ -773,6 +781,8 @@ let folderRevision = 0;
 let editingFolders = false;
 let folderDraft = null;
 let folderSaving = false;
+let openedFolderId = null;
+let folderIconDrag = null;
 function activeFolders() { return customFolders === null ? FOLDERS : customFolders; }
 function applyFolderState(payload) {
   const next = Array.isArray(payload?.folders) ? payload.folders : null;
@@ -1155,7 +1165,7 @@ async function syncLayoutFromServer(options = {}) {
     if (!res.ok) return;
     const payload = await res.json();
     const serverPositions = extractLayoutPositions(payload);
-    if (editingFolders || (!options.force && (layoutRevision !== revisionAtStart || dragState.active))) return;
+    if (editingFolders || folderSaving || folderIconDrag || (!options.force && (layoutRevision !== revisionAtStart || dragState.active))) return;
     if (!hasLayoutPositions(serverPositions, payload.folders)) {
       // 服务器上还是旧排法：把新的默认排法存上去，换手机也一样
       if (!layoutSaveTimer) scheduleLayoutServerSave({ migration: true });
@@ -1287,6 +1297,7 @@ function folderHTML(folder, options = {}) {
 }
 
 function openFolder(folder) {
+  openedFolderId = folder.id;
   document.getElementById('folderTitle').textContent = folder.name;
   document.getElementById('folderGrid').innerHTML = folderApps(folder).map(app => appHTML(app, { inFolder: true })).join('');
   applyUnreadBadges();
@@ -1303,6 +1314,7 @@ function bindFolderPull() {
   let pull = null;
   sheet.addEventListener('pointerdown', e => {
     if (e.button != null && e.button !== 0) return;
+    if (e.target.closest('.app-icon, button, .folder-out-target')) return;
     if (sheet.style.touchAction === 'pan-y' && !e.target.closest('.folder-title')) return;
     pull = { id: e.pointerId, y: e.clientY, x: e.clientX, at: Date.now(), active: false, dy: 0 };
   });
@@ -1345,11 +1357,13 @@ function bindFolderPull() {
 bindFolderPull();
 
 function closeFolder() {
+  cancelFolderIconDrag();
+  openedFolderId = null;
   document.getElementById('folderOverlay').hidden = true;
 }
 
 function openFolderEditor() {
-  if (editingFolders || dragState.active) return;
+  if (editingFolders || dragState.active || folderSaving || folderIconDrag) return;
   closeFolder();
   editingFolders = true;
   folderDraft = JSON.parse(JSON.stringify(activeFolders()));
@@ -1439,8 +1453,33 @@ document.getElementById('folderSave').onclick = async () => {
   if (!folderDraft || folderSaving) return;
   if (folderDraft.some(f => !f.name.trim())) { status.textContent = '请给每个抽屉取一个名字'; return; }
   const draft = folderDraft.map(f => ({...f, name: f.name.trim(), apps: f.apps.slice()}));
+  const controls = [...document.querySelectorAll('#folderEditor input, #folderEditor select, #folderEditor button')];
+  const disabled = controls.map(el => el.disabled);
+  controls.forEach(el => { el.disabled = true; });
+  status.textContent = '保存中…';
+  try {
+    await saveFolderChanges(draft);
+    closeFolderEditor();
+    showToast('桌面已整理');
+  } catch (error) { status.textContent = error.message || '保存失败'; }
+  finally { controls.forEach((el, i) => { el.disabled = disabled[i]; }); }
+};
+
+// Both the editor and drag/drop commit through the same versioned server operation.
+// Never remove an icon from the current UI until the server confirms the change.
+function folderMovePlan(folders, appId, targetId, apps) {
+  if (!apps.some(app => app.id === appId && !app.dock)) return null;
+  const owner = folders.find(folder => folder.apps.includes(appId));
+  if ((owner?.id || null) === targetId) return null;
+  if (targetId !== null && !folders.some(folder => folder.id === targetId)) return null;
+  return folders.map(folder => ({
+    ...folder,
+    apps: [...folder.apps.filter(id => id !== appId), ...(folder.id === targetId ? [appId] : [])]
+  }));
+}
+
+function folderLayoutPositions(draft) {
   const previous = customFolders;
-  let positions;
   try {
     customFolders = draft;
     const candidate = {...appLayout};
@@ -1449,13 +1488,14 @@ document.getElementById('folderSave').onclick = async () => {
     for (const id of getGridAppIds()) {
       if (!Number.isInteger(candidate[id])) candidate[id] = nextFreeCell(candidate, 0);
     }
-    positions = normalizeLayout(candidate);
+    return normalizeLayout(candidate);
   } finally { customFolders = previous; }
+}
+
+async function saveFolderChanges(draft) {
+  if (folderSaving) throw new Error('正在保存，请稍后再试');
+  const positions = folderLayoutPositions(draft);
   folderSaving = true;
-  const controls = [...document.querySelectorAll('#folderEditor input, #folderEditor select, #folderEditor button')];
-  const disabled = controls.map(el => el.disabled);
-  controls.forEach(el => { el.disabled = true; });
-  status.textContent = '保存中…';
   clearTimeout(layoutSaveTimer); layoutSaveTimer = null; layoutSaveIsMigration = false;
   layoutRevision += 1;
   try {
@@ -1463,7 +1503,7 @@ document.getElementById('folderSave').onclick = async () => {
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({version:2, positions:{...positions, __rows:getRowsPerPage()}, folders:draft, folder_revision:folderRevision})
     });
-    if (response.status === 409) throw new Error('另一台设备已经修改了桌面，请取消并刷新后再试');
+    if (response.status === 409) throw new Error('另一台设备已经修改了桌面，请刷新后再试');
     if (!response.ok) throw new Error('保存失败，请稍后再试');
     const result = await response.json();
     if (!result.layout || !Array.isArray(result.layout.folders)) throw new Error('服务器尚未支持新分类，请刷新');
@@ -1472,13 +1512,104 @@ document.getElementById('folderSave').onclick = async () => {
     appLayout = normalizeLayout(savedLayoutForRows(getRowsPerPage()));
     appLayoutRows = getRowsPerPage();
     try { saveLayoutLocal(); } catch (_) {}
-    folderSaving = false;
-    closeFolderEditor();
+    closeFolder();
     renderApps();
-    showToast('桌面已整理');
-  } catch (error) { status.textContent = error.message || '保存失败'; }
-  finally { folderSaving = false; controls.forEach((el, i) => { el.disabled = disabled[i]; }); }
-};
+  } finally { folderSaving = false; }
+}
+
+async function moveAppToFolder(appId, targetId) {
+  if (folderSaving) return;
+  const draft = folderMovePlan(activeFolders(), appId, targetId, APPS);
+  if (!draft) return;
+  try {
+    await saveFolderChanges(draft);
+    showToast(targetId ? '已移入抽屉' : '已移回桌面');
+  } catch (error) {
+    showToast(error.message || '保存失败');
+    syncLayoutFromServer();
+  } finally { suppressClicksUntil = Date.now() + 350; }
+}
+
+function folderTargetAtPoint(x, y, appId) {
+  if (!APPS.some(app => app.id === appId && !app.dock)) return null;
+  const icon = document.elementFromPoint(x, y)?.closest('.app-icon[data-folder="1"][data-grid-app="1"]');
+  const id = icon?.dataset.appId;
+  return activeFolders().some(folder => folder.id === id) ? icon : null;
+}
+function clearFolderDropHighlight() {
+  document.querySelectorAll('.folder-icon.drop-ready').forEach(icon => icon.classList.remove('drop-ready'));
+}
+
+// A long press inside a drawer takes ownership of the pointer. Before that,
+// vertical movement still scrolls a long drawer; tapping still opens the app.
+function beginFolderIconPress(e) {
+  if (folderSaving || editingFolders || dragState.active || folderIconDrag || (e.button != null && e.button !== 0)) return;
+  const icon = e.target.closest('.app-icon[data-app-id]');
+  if (!icon || !openedFolderId) return;
+  const press = {id:e.pointerId, appId:icon.dataset.appId, icon, x:e.clientX, y:e.clientY, lastY:e.clientY, active:false, scrolling:false};
+  folderIconDrag = press;
+  press.timer = setTimeout(() => {
+    if (folderIconDrag !== press) return;
+    press.active = true;
+    const ghost = icon.cloneNode(true), rect = icon.getBoundingClientRect();
+    ghost.classList.add('drag-ghost', 'folder-drag-ghost');
+    ghost.style.width = rect.width + 'px'; ghost.style.height = rect.height + 'px';
+    ghost.style.left = press.x + 'px'; ghost.style.top = press.y + 'px';
+    document.body.appendChild(ghost); press.ghost = ghost;
+    icon.classList.add('folder-drag-source');
+    const target = document.getElementById('folderOutTarget');
+    target.hidden = false;
+    target.scrollIntoView({block:'nearest'});
+    try { document.getElementById('folderGrid').setPointerCapture(press.id); } catch (_) {}
+    suppressClicksUntil = Date.now() + 500;
+  }, 430);
+}
+function folderOutAtPoint(x, y) {
+  const hit = document.elementFromPoint(x, y);
+  return Boolean(hit && (hit.closest('#folderOutTarget') || hit.id === 'folderOverlay'));
+}
+function moveFolderIconPress(e) {
+  const press = folderIconDrag;
+  if (!press || e.pointerId !== press.id) return;
+  if (!press.active) {
+    if (!press.scrolling && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 16) {
+      clearTimeout(press.timer); press.scrolling = true;
+      try { press.icon.setPointerCapture(press.id); } catch (_) {}
+    }
+    if (press.scrolling) {
+      const sheet = document.querySelector('#folderOverlay .folder-sheet');
+      sheet.scrollTop -= e.clientY - press.lastY;
+      suppressClicksUntil = Date.now() + 350;
+      e.preventDefault();
+    }
+    press.lastY = e.clientY;
+    return;
+  }
+  press.ghost.style.left = e.clientX + 'px'; press.ghost.style.top = e.clientY + 'px';
+  document.getElementById('folderOutTarget').classList.toggle('drop-ready', folderOutAtPoint(e.clientX,e.clientY));
+  e.preventDefault();
+}
+function cancelFolderIconDrag() {
+  const press = folderIconDrag;
+  if (!press) return;
+  folderIconDrag = null;
+  clearTimeout(press.timer);
+  press.ghost?.remove();
+  press.icon.classList.remove('folder-drag-source');
+  const target = document.getElementById('folderOutTarget');
+  target.hidden = true; target.classList.remove('drop-ready');
+  if (press.active || press.scrolling) suppressClicksUntil = Date.now() + 350;
+  try { document.getElementById('folderGrid').releasePointerCapture(press.id); } catch (_) {}
+  try { press.icon.releasePointerCapture(press.id); } catch (_) {}
+}
+function endFolderIconPress(e) {
+  const press = folderIconDrag;
+  if (!press || press.id !== e.pointerId) return;
+  const move = e.type === 'pointerup' && press.active && folderOutAtPoint(e.clientX,e.clientY);
+  if (press.active || press.scrolling) e.preventDefault();
+  cancelFolderIconDrag();
+  if (move) moveAppToFolder(press.appId, null);
+}
 
 function appHTML(app, options = {}) {
   if (app.folder) return folderHTML(app, options);
@@ -1528,7 +1659,7 @@ function clearEdgeTurnTimer() {
 
 function handleAppClick(e) {
   const icon = e.target.closest('.app-icon');
-  if (!icon || Date.now() < suppressClicksUntil) {
+  if (!icon || folderSaving || Date.now() < suppressClicksUntil) {
     e.preventDefault();
     return;
   }
@@ -1556,6 +1687,7 @@ function handleAppKeydown(e) {
 }
 
 function handlePagesPointerDown(e) {
+  if (folderSaving || editingFolders || folderIconDrag) return;
   if (e.button != null && e.button !== 0) return;
   const pages = document.getElementById('appPages');
   const icon = e.target.closest('.app-icon[data-grid-app="1"], .widget-slot[data-widget]');
@@ -1616,6 +1748,7 @@ function handlePagesPointerUp(e) {
   clearLongPressTimer();
 
   if (dragState.active) {
+    dragState.lastX = e.clientX; dragState.lastY = e.clientY;
     endIconDrag(true);
     resetGesture(e.pointerId, pages);
     e.preventDefault();
@@ -1665,7 +1798,7 @@ function startIconDrag(icon, x, y, pointerId) {
   document.getElementById('appPages').classList.add('dragging');
   renderApps();
   updateDragGhost(x, y);
-  showToast('拖到任意空格，松手保存');
+  showToast(APPS.some(a => a.id === dragState.appId && !a.dock) ? '拖到抽屉或空格，松手保存' : '拖到任意空格，松手保存');
 }
 
 function updateDragGhost(x, y) {
@@ -1678,6 +1811,9 @@ function updateIconDrag(x, y) {
   dragState.lastX = x;
   dragState.lastY = y;
   updateDragGhost(x, y);
+  clearFolderDropHighlight();
+  const target = folderTargetAtPoint(x, y, dragState.appId);
+  if (target) { target.classList.add('drop-ready'); clearEdgeTurnTimer(); return; }
   setDragDropCell(dragState.offX == null ? cellFromPoint(x, y) : widgetCellFromPoint(x, y));
   scheduleDragPageTurn(x);
 }
@@ -1760,6 +1896,8 @@ function endIconDrag(save) {
   const originalLayout = dragState.originalLayout ? { ...dragState.originalLayout } : { ...appLayout };
   const sourceCell = dragState.sourceCell;
   const dropCell = dragState.dropCell;
+  const targetFolder = save && wasActive ? folderTargetAtPoint(dragState.lastX, dragState.lastY, appId)?.dataset.appId : null;
+  clearFolderDropHighlight();
   clearLongPressTimer();
   clearEdgeTurnTimer();
   dragState.ghost?.remove();
@@ -1775,7 +1913,11 @@ function endIconDrag(save) {
   document.getElementById('appPages').classList.remove('dragging');
 
   dragState.offX = dragState.offY = null;
-  if (save && wasActive && appId && Number.isInteger(dropCell) && homeWidgets.size) {
+  if (targetFolder) {
+    appLayout = originalLayout;
+    suppressClicksUntil = Date.now() + 420;
+    moveAppToFolder(appId, targetFolder);
+  } else if (save && wasActive && appId && Number.isInteger(dropCell) && homeWidgets.size) {
     appLayout = solveLayout({ ...originalLayout, [appId]: dropCell }, appId);
     layoutRevision += 1;
     saveLayout();
@@ -1972,6 +2114,12 @@ document.getElementById('appPages').addEventListener('pointercancel', e => {
 document.getElementById('appPages').addEventListener('click', handleAppClick);
 document.getElementById('appPages').addEventListener('keydown', handleAppKeydown);
 document.getElementById('dock').addEventListener('click', handleAppClick);
+document.getElementById('folderGrid').addEventListener('pointerdown', beginFolderIconPress);
+window.addEventListener('pointermove', moveFolderIconPress, {passive:false});
+window.addEventListener('pointerup', endFolderIconPress, {passive:false});
+window.addEventListener('pointercancel', endFolderIconPress);
+window.addEventListener('blur', cancelFolderIconDrag);
+document.getElementById('folderGrid').addEventListener('contextmenu', e => e.preventDefault());
 document.getElementById('folderGrid').addEventListener('click', handleAppClick);
 document.getElementById('folderGrid').addEventListener('keydown', handleAppKeydown);
 document.getElementById('folderOverlay').addEventListener('click', e => {
