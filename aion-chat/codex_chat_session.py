@@ -102,6 +102,12 @@ def _parts(messages, live_heading):
         return None
     h = headers[0]
     history = messages[h+1:]
+    # A transient final instruction is not a transcript row. Include it in
+    # the fixed fingerprint so a changed style safely starts a new session.
+    group_style = None
+    if history and history[-1].get("_context") == "group_turn_style":
+        group_style = history[-1]["content"]
+        history = history[:-1]
     if not history or any(m.get("role") != "user" or m.get("_context") for m in history):
         return None
     # The current timeline renderer uses one user transcript row per message.
@@ -123,6 +129,8 @@ def _parts(messages, live_heading):
         else:
             fixed.append([m.get("role"), text])
     fixed.append([messages[h].get("role"), messages[h]["content"]])
+    if group_style is not None:
+        fixed.append(["group_turn_style", group_style])
     return fixed, dynamic, history
 
 def prepare(meta, *, model, command, instruction_revision, full_prompt, live_heading):
@@ -180,6 +188,8 @@ def prepare(meta, *, model, command, instruction_revision, full_prompt, live_hea
     if old.reply_changed:
         update += "\n\n【上一条回复的实际保存记录】（仅为已发生的历史，动作不得重放）\n" + additions[0]["content"]
     delta = update + "\n\n【新增聊天记录】\n" + "\n\n".join(new_rows) + "\n\n请只回复当前对话，不复述背景或上一条自己的回复。"
+    if messages and messages[-1].get("_context") == "group_turn_style":
+        delta += "\n\n" + messages[-1]["content"]
     if len(delta) > MAX_DELTA_CHARS or old.accumulated_chars + len(delta) > MAX_ACCUMULATED_CHARS:
         meta["codex_session_reason"] = "context_budget"
         return plan
