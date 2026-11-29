@@ -37,6 +37,7 @@ function article(box,item,{actor='',kind='',text='',time=0,share=true}={}){
  const link=el('a',source(item)+' ↗','source');link.href=safeURL(item.url);link.target='_blank';link.rel='noopener noreferrer';body.append(link);
  const actions=el('div',undefined,'card-actions');actions.append(button('读这份材料',()=>read(item.id)));
  if(share)actions.append(button('放入共读',()=>shareExisting(item)));
+ actions.append(button('分享到家庭群',()=>openGroupShare(item)));
  body.append(actions);card.append(body);box.append(card);return card;
 }
 function renderHome(){
@@ -101,6 +102,20 @@ function openSurf(mid='',title=''){
  clear($('surf-members'));for(const person of state.members){const label=el('label');const input=el('input');input.type='checkbox';input.name='surf-member';input.value=person.id;input.checked=person.id===(state.view==='desk'?state.actor:state.members[0]?.id);label.append(input,portrait(person,''),document.createTextNode(person.name));$('surf-members').append(label);}
  $('surf-submit').disabled=!state.data.enabled;if(!state.data.enabled)$('surf-status').textContent='浏览室已关闭，可在右上角设置中开启。';$('surf-dialog').showModal();
 }
+let groupMaterial=null;
+async function openGroupShare(item){
+ groupMaterial=item.id;$('group-title').textContent=item.title||'这份材料';$('group-note').value='';$('group-status').textContent='正在读取家庭群列表…';$('group-submit').disabled=true;clear($('group-target'));$('group-dialog').showModal();
+ try{const data=await api('/api/browsing-room/groups');if(groupMaterial!==item.id||!$('group-dialog').open)return;
+  for(const g of data.groups){const option=el('option',g.title);option.value=g.id;$('group-target').append(option);}
+  $('group-submit').disabled=!data.groups.length||!state.data.enabled;$('group-status').textContent=!state.data.enabled?'浏览室已关闭':data.groups.length?'':'还没有可选的家庭群。';
+ }catch(e){$('group-status').textContent=e.message;}
+}
+$('group-form').onsubmit=async e=>{
+ e.preventDefault();const btn=$('group-submit');if(btn.disabled)return;btn.disabled=true;
+ try{const data=await api('/api/browsing-room/share-group',{material_id:groupMaterial,group_id:$('group-target').value,note:$('group-note').value});$('group-status').textContent=data.duplicate?'之前已经分享过，没有重复发送。':'文章卡片已发送，不会自动叫醒家人。';}
+ catch(e){$('group-status').textContent=e.message;btn.disabled=false;}
+};
+$('share-group-material').onclick=()=>{if(state.reading)openGroupShare(state.reading);};
 async function shareExisting(item){
  try{await api('/api/browsing-room/share',{url:item.url,note:''});await load();navigate('shared');notice('已放入共读材料，可以邀请家人一起读。');}catch(e){notice(e.message);}
 }
@@ -126,4 +141,4 @@ $('save-material').onclick=async()=>{try{await api('/api/browsing-room/favorites
 $('share-material').onclick=async()=>{try{await api('/api/browsing-room/share',{url:state.reading.url,note:''});$('reader').close();await load();navigate('shared');}catch(e){$('reader-status').textContent=e.message;}};
 $('post-material').onclick=async()=>{if(!confirm('作为你的朋友圈发布这篇公开文章？会沿用平时的朋友圈回复功能。'))return;try{await api('/api/moments',{content:state.reading.title+'\n'+state.reading.url,attachments:[{type:'link_preview',url:state.reading.url,title:state.reading.title}]});$('reader-status').textContent='已发布到你的朋友圈。';}catch(e){$('reader-status').textContent=e.message;}};
 window.onpopstate=()=>{const p=new URLSearchParams(location.search);navigate(['desk','collections','shared','settings'].includes(p.get('view'))?p.get('view'):'home',p.get('actor')||state.actor,false);};
-load().then(()=>window.onpopstate()).catch(e=>notice(e.message));
+load().then(()=>{window.onpopstate();const id=new URLSearchParams(location.search).get('material');if(id&&/^[a-f0-9]{32}$/.test(id))return read(id);}).catch(e=>notice(e.message));

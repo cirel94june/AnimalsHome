@@ -6505,6 +6505,10 @@ function renderAttachments(atts, options = {}) {
       html += buildDateSummaryCard(item);
     } else if (type === 'link_preview') {
       html += crBuildLinkPreviewCard(item);
+      if (/^[a-f0-9]{32}$/.test(item.browsing_material_id||'')) {
+        const url='/browsing-room?material='+item.browsing_material_id;
+        html += `<a class="link-preview-source" href="${url}" onclick="if(window.parent!==window && typeof window.parent.openSubPage==='function'){event.preventDefault();window.parent.openSubPage(this.getAttribute('href'));}">去浏览室读这份材料 ›</a>`;
+      }
     } else if (type === 'wish_fulfillment') {
       wishHtml += crBuildWishFulfillmentCard(item);
     } else if (type === 'music') {

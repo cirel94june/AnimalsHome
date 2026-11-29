@@ -101,6 +101,26 @@ class ShareLink(BaseModel):
     note: str=Field(default='',max_length=2000)
 
 
+class GroupShare(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    material_id: str=Field(min_length=1,max_length=64)
+    group_id: str=Field(min_length=1,max_length=128)
+    note: str=Field(default='',max_length=500)
+
+
+@router.get('/groups')
+async def groups():
+    return {"groups":await (await room.get_store()).groups()}
+
+
+@router.post('/share-group')
+async def share_group(body: GroupShare):
+    gate()
+    try:
+        return await room.publish_group_card(await room.get_store(),'user',body.material_id,body.group_id,body.note)
+    except room.BrowseError as exc:raise HTTPException(422,str(exc)) from None
+
+
 class SaveMaterial(BaseModel):
     model_config=ConfigDict(extra='forbid')
     actor: str=Field(min_length=1,max_length=32)
