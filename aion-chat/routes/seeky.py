@@ -1302,6 +1302,9 @@ async def clear_messages():
 
 @router.post("/send")
 async def send_message(body: SeekySendRequest):
+    from autonomy_state import seeky_pet_enabled
+    if not seeky_pet_enabled():
+        raise HTTPException(status_code=404, detail="宠物互动已停用")
     content = (body.content or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="消息不能为空")
