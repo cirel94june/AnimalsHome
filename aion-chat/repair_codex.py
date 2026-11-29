@@ -136,6 +136,8 @@ async def run_codex(store, job, instructions, context):
     proposal = ''
     completed = False
     read_task = None
+    from repair_usage import WorkUsage, load_baseline, save_baseline
+    usage = WorkUsage(bool(task["thread_id"]), load_baseline(store,task_id,task["thread_id"]) if task["thread_id"] else None)
 
     async def request(method, params):
         nonlocal request_id
@@ -221,7 +223,12 @@ async def run_codex(store, job, instructions, context):
                         arguments = json.loads(arguments)
                     try:
                         if notebook and name.startswith("work_notes_"):
-                            result = notebook.dispatch(name, arguments)
+                            try:
+                                result = notebook.dispatch(name, arguments)
+                            except Exception:
+                                usage.notebook(arguments, {"error":True})
+                                raise
+                            usage.notebook(arguments, result)
                         elif linked and name in {"studio_read_linked_project","studio_leave_handoff"}:
                             result = linked.dispatch(name, arguments)
                         elif name == "repair_deliver_file":
@@ -251,6 +258,10 @@ async def run_codex(store, job, instructions, context):
                     # No silent approval escalation. Surface the block and return to discussion.
                     store.event(task_id, "status", {"text": "操作需要额外权限或回答，已停止；请在维修室讨论后重新确认。", "request": method})
                     raise RuntimeError("当前工作需要额外权限或输入。")
+                continue
+            if method == "thread/tokenUsage/updated":
+                if params.get("threadId")==thread_id and params.get("turnId")==turn_id:
+                    usage.observe(params.get("tokenUsage"))
                 continue
             if method == "item/agentMessage/delta":
                 item_id = params.get('itemId', '')
@@ -296,6 +307,11 @@ async def run_codex(store, job, instructions, context):
                 completed = True
                 return "\n\n".join(final_messages)
     finally:
+        if thread_id and turn_id:
+            with contextlib.suppress(Exception):
+                # Only a completed turn with observed totals can establish a baseline.
+                save_baseline(store,task_id,thread_id,usage.total if completed and not usage.invalid else None)
+                store.event(task_id,"usage",{"job":job["id"],"who":"connor","completed":completed,**usage.receipt()})
         if read_task:
             read_task.cancel()
             with contextlib.suppress(BaseException):

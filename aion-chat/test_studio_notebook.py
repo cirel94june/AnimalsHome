@@ -33,3 +33,15 @@ class NotebookTest(unittest.TestCase):
             t.dispatch("work_notes_create",{"title":"x","body":"y","actor":"aion"})
         p=t.dispatch("work_notes_create",{"title":"x","body":"y"})
         self.assertEqual(t.dispatch("work_notes_read",{"page_id":p["id"]})["body"],"y")
+
+    def test_paginated_tool_index(self):
+        for i in range(13): self.fox.create("Page "+str(i),"Content")
+        tools=NotebookTools(self.ledger,"connor")
+        a=tools.dispatch("work_notes_list",{"offset":0})
+        b=tools.dispatch("work_notes_list",{"offset":a["next_offset"]})
+        self.assertEqual(len(a["pages"]),10)
+        self.assertEqual(len(b["pages"]),3)
+        self.assertIsNone(b["next_offset"])
+        self.assertEqual(len({p["id"] for p in a["pages"]+b["pages"]}),13)
+        self.assertTrue(all("body" not in p for p in a["pages"]))
+        with self.assertRaises(ValueError):tools.dispatch("work_notes_list",{"offset":-1})

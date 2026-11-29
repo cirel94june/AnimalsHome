@@ -95,7 +95,7 @@ def spec(name,description,properties):
 S={"type":"string"}
 R={"type":"integer","minimum":0}
 NOTEBOOK_TOOLS=[
-    spec("work_notes_list","查看自己的工作笔记目录，不读取正文。",{}),
+    spec("work_notes_list","查看自己笔记目录，每次10页；offset从0开始。",{"offset":R}),
     spec("work_notes_read","按页读取自己的工作笔记。",{"page_id":S}),
     spec("work_notes_create","随手记一页真正有用的工作笔记，非必需。",{"title":S,"body":S}),
     spec("work_notes_edit","按当前版本精确替换一段文字，不必重写整页。",{"page_id":S,"revision":R,"old_text":S,"new_text":S}),
@@ -104,8 +104,13 @@ NOTEBOOK_TOOLS=[
 class NotebookTools:
     def __init__(self,ledger,actor):
         self.book=Notebook(ledger,actor)
+    def page_index(self,offset):
+        if type(offset) is not int or not 0<=offset<=MAX_PAGES:
+            raise ValueError("invalid offset")
+        rows=self.book.list()
+        return {"pages":rows[offset:offset+10],"next_offset":offset+10 if offset+10<len(rows) else None}
     def dispatch(self,name,args):
-        actions={"work_notes_list":(self.book.list,set()),
+        actions={"work_notes_list":(self.page_index,{"offset"}),
                  "work_notes_read":(self.book.read,{"page_id"}),
                  "work_notes_create":(self.book.create,{"title","body"}),
                  "work_notes_edit":(self.book.edit,{"page_id","revision","old_text","new_text"}),

@@ -108,6 +108,7 @@
     if(event.kind==='item'&&data.item?.type==='agentMessage'){if(data.stage==='item/completed')clearLive(data.item.id);return;}
     let title='',text='',key=String(event.id),running=false,failed=event.kind==='error';
     if(event.kind==='status'||event.kind==='error'){title=data.text||'';if(data.who)title=(state.names[data.who]||data.who)+'：'+title;recordActivity(event,title);}
+    else if(event.kind==='usage'){const n=v=>typeof v==='number'?v.toLocaleString():'未报告';title='本轮用量 · '+(data.reported?'模型报告':'暂不可核算');text=['输入：'+n(data.inputTokens),'输出：'+n(data.outputTokens),'其中缓存输入：'+n(data.cachedInputTokens),'小本本调用：'+n(data.notebook_calls)+' 次','笔记调用参数和返回内容合计：'+n(data.notebook_chars)+' 字符（非 token）',data.completed?'已完成回合':'中断回合，可能不完整'].join('\n');}
     else if(event.kind==='reasoning'){title='思路摘要';key='reasoning:'+(data.item||event.id);text=data.delta||'';recordActivity(event,'正在分析，整理下一步');}
     else if(event.kind==='output'){title='执行命令 · 进行中';key='item:'+data.item;text=data.delta||'';running=true;recordActivity(event,'命令正在运行，有新的输出');}
     else if(event.kind==='item') {
