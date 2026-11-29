@@ -9,6 +9,7 @@ import memory_hub_bridge
 import mcp_policy
 import seat_chat
 import group_mentions
+from group_post import append_group_turn_style
 import actors as actors_registry
 from desk_notes import process_note_commands
 from dataclasses import replace
@@ -4749,6 +4750,8 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                 if extra_attachments:  # 定时监督到点时的摄像头截图
                     trigger_msg["attachments"] = list(extra_attachments)
                 messages.append(trigger_msg)
+            if group:
+                append_group_turn_style(messages)
             stream_filter = KnownCommandStreamFilter()
             if proceed_check is not None and not proceed_check():  # 比如主动陪伴在等待期间被关掉
                 await _q.put({"type": "seat_done", "actor": actor_id, "message": None})
@@ -5109,6 +5112,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     if ambient_context:
         aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     _process_voice_attachments(aion_history)
+    append_group_turn_style(aion_history)
     aion_msg_id = f"cm_{int(time.time() * 1000)}_a"
     await _q.put({"type": "aion_start", "id": aion_msg_id})
 
@@ -5256,6 +5260,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     if ambient_context:
         connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     _process_voice_attachments(connor_history)
+    append_group_turn_style(connor_history)
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
     await _q.put({"type": "connor_start", "id": connor_msg_id})
 
