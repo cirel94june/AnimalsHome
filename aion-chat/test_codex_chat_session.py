@@ -203,3 +203,30 @@ class SessionTests(unittest.TestCase):
         self.first();s._states[("a","private")].turns=s.MAX_TURNS
         meta={};s.begin(meta,"a","private",30)
         self.assertEqual(plan(meta,context(row("first"),row("answer"),row("next"))).thread_id,"")
+
+
+class GroupStyleSessionTests(unittest.TestCase):
+    def setUp(self):
+        s._states.clear()
+        s._generations.clear()
+
+    def test_resume_keeps_style_out_of_transcript_and_at_end(self):
+        from group_post import append_group_turn_style, GROUP_TURN_STYLE
+        first = context(row("first"))
+        append_group_turn_style(first)
+        meta = {}
+        s.begin(meta, "group-room", "group", 30)
+        p = plan(meta, first)
+        self.assertIsNotNone(p)
+        self.assertEqual(len(p.history), 1)
+        s.stage(meta,p,"tid",{"inputTokens":100,"outputTokens":5},"answer")
+        self.assertTrue(s.confirm(meta,{"sender":"connor","room_id":"group-room","content":"answer"},m(row("answer"))))
+        second = context(row("first"),row("answer"),row("next"))
+        append_group_turn_style(second)
+        meta = {}
+        s.begin(meta, "group-room", "group", 30)
+        p = plan(meta, second)
+        self.assertEqual(p.thread_id, "tid")
+        self.assertTrue(p.prompt.endswith(GROUP_TURN_STYLE))
+        self.assertEqual(len(p.history), 3)
+        self.assertNotIn(row("first"), p.prompt)
