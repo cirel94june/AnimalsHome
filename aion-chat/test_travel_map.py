@@ -102,9 +102,10 @@ def test_remember_and_backfill(data, monkeypatch):
     assert geo["巴黎，法国"]["lat"] == 48.8 and geo["京都，日本"]["lat"] == 35.0
 
 
-def test_old_labels_try_the_place_itself_not_the_wrong_city():
-    assert tm._queries("京都 鴨川三条大橋，宁德市，中国") == ["京都 鴨川三条大橋", "京都", "宁德市"]
-    assert tm._queries("首尔 광장시장（广藏市场），重庆市，中国")[0] == "首尔 광장시장"
+def test_backfill_never_drops_country_or_guesses_another_city():
+    assert tm._queries("京都 鴨川三条大橋，宁德市，中国") == ["京都 鴨川三条大橋，宁德市，中国"]
+    assert tm._queries("首尔 광장시장（广藏市场），重庆市，中国") == ["首尔 광장시장（广藏市场），重庆市，中国"]
+    assert tm._queries("京都，日本") == ["京都，日本"]
 
 
 def test_network_trouble_is_not_recorded_as_not_found(data, monkeypatch):
