@@ -35,6 +35,18 @@ class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await autonomy_state.get_actor_config("connor", db=self.db))["actions"]["rest"])
         self.assertTrue((await autonomy_state.get_actor_config("aion", db=self.db))["actions"]["rest"])
 
+    async def test_disabled_pet_cannot_be_reenabled_by_legacy_actor_settings(self):
+        from unittest.mock import patch
+        with patch.object(autonomy_state, "seeky_pet_enabled", return_value=False):
+            await self.db.execute("UPDATE autonomy_actor_configs SET actions_json=?", (json.dumps({"seeky_interaction": True, "post_moment": True}),))
+            await self.db.commit()
+            for actor in autonomy_state.ACTOR_IDS:
+                config = await autonomy_state.get_actor_config(actor, db=self.db)
+                self.assertFalse(config["actions"]["seeky_interaction"])
+                self.assertTrue(config["actions"]["post_moment"])
+                updated = await autonomy_state.update_actor_config(actor, actions={"seeky_interaction": True}, db=self.db)
+                self.assertFalse(updated["actions"]["seeky_interaction"])
+
     async def test_board_actions_persist_independently_per_actor(self):
         for actor in autonomy_state.ACTOR_IDS:
             actions = (await autonomy_state.get_actor_config(actor, db=self.db))["actions"]
