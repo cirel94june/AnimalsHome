@@ -41,7 +41,13 @@ ACTION_IDS = (
     "mcp_outing",
     "travel",
 )
-DEFAULT_OFF_ACTIONS = {"album_browse", "board_check", "board_visit", "billiards_play"}
+DEFAULT_OFF_ACTIONS = {"album_browse", "board_check", "board_visit", "billiards_play", "seeky_interaction"}
+
+
+def seeky_pet_enabled() -> bool:
+    """宠物互动单独停用，不影响原有的记忆整理服务或历史记录。"""
+    from config import SETTINGS
+    return SETTINGS.get("seeky_pet_enabled") is True
 
 _AUTONOMY_WAKE_ACTOR = ContextVar("autonomy_wake_actor", default="")
 
@@ -152,7 +158,12 @@ def _decode_actions(raw: str | None) -> dict[str, bool]:
         stored = json.loads(raw or "{}")
     except (TypeError, json.JSONDecodeError):
         stored = {}
-    return {key: bool(stored.get(key, key not in DEFAULT_OFF_ACTIONS)) for key in ACTION_IDS}
+    if not isinstance(stored, dict):
+        stored = {}
+    actions = {key: bool(stored.get(key, key not in DEFAULT_OFF_ACTIONS)) for key in ACTION_IDS}
+    if not seeky_pet_enabled():
+        actions["seeky_interaction"] = False
+    return actions
 
 
 def _config_from_row(row) -> dict:
@@ -219,6 +230,8 @@ async def update_actor_config(
             for key in ACTION_IDS:
                 if key in actions:
                     next_actions[key] = bool(actions[key])
+        if not seeky_pet_enabled():
+            next_actions["seeky_interaction"] = False
         now = time.time()
         timer_started_at = current.get("timer_started_at")
         next_wake_at = current.get("next_wake_at")
