@@ -442,3 +442,20 @@ def test_builders_tag_what_may_be_moved(monkeypatch):
         [{"source": "private", "sender": "user", "content": "在吗", "created_at": 1_700_000_000, "attachments": "[]"}], "aion")
     assert rendered[0].get(TAG) == "history" and rendered[0]["content"].startswith("[历史记录说明]")
     assert all(TAG not in m for m in rendered[1:])
+
+
+def test_group_turn_style_preserves_original_cache_breakpoints():
+    from group_post import append_group_turn_style, GROUP_TURN_STYLE
+    for lines in (["小猫：在吗", "小克：在", "小猫：吃饭没"],
+                  ["小猫：在吗", "小克：在", "小猫：吃饭没", "小克：还没", "小猫：去吃"]):
+        original = _chat_turn(lines, "电脑", "10:00", "记忆")
+        expected = ai_providers._cache_friendly_order(original)
+        with_style = list(original)
+        append_group_turn_style(with_style)
+        actual = ai_providers._cache_friendly_order(with_style)
+        assert actual[:-1] == expected
+        assert actual[-1]["content"] == GROUP_TURN_STYLE
+        before, old_markers = ai_providers._cache_breakpoint(expected)
+        after, new_markers = ai_providers._cache_breakpoint(actual)
+        assert old_markers == new_markers
+        assert after[:-1] == before
