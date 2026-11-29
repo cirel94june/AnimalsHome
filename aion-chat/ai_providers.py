@@ -746,6 +746,10 @@ def _cache_friendly_order(messages: list) -> list:
     这样「人设到聊天记录」是每轮相同的开头，可以整体走缓存。
     只处理构造器标了 "history" 的请求、且最后一条是用户消息；只挪标了 live / live_ack 的消息和
     能力说明里实时状态那一段。其余原样返回；不修改原列表。"""
+    # A final group style reminder is not the newest chat message. Preserve
+    # the original cache boundary and append the reminder outside it.
+    if messages and messages[-1].get(CONTEXT_TAG) == "group_turn_style":
+        return _cache_friendly_order(messages[:-1]) + [messages[-1]]
     if len(messages) < 3 or messages[-1].get("role") != "user":
         return messages
     header = next((i for i, m in enumerate(messages) if m.get(CONTEXT_TAG) == "history"), -1)
