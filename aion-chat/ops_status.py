@@ -35,7 +35,9 @@ def _tail(path: Path, lines: int) -> str:
 def _git(*args: str) -> str:
     try:
         return subprocess.run(
-            ["git", "-C", str(REPO_DIR), *args], capture_output=True, text=True, timeout=5,
+            # Releases are root-owned and deliberately read-only to the service.
+            # Trust only this repository for this command, not every Git directory.
+            ["git", "-c", f"safe.directory={REPO_DIR}", "-C", str(REPO_DIR), *args], capture_output=True, text=True, timeout=5,
             encoding="utf-8", errors="replace",  # 提交信息是中文，Windows 默认 GBK 会解码失败
         ).stdout.strip()
     except Exception:

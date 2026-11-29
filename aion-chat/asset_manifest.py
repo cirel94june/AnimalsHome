@@ -22,6 +22,7 @@ def enable_billiards_assets():
     _BILLIARDS_ENABLED = True
 
 _DOCUMENT_ROUTES = {
+    "/browsing-room": "browsing-room.html",
     "/": "home.html",
     "/chat": "chat.html",
     "/settings": "settings.html",

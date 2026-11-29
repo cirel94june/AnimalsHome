@@ -186,7 +186,8 @@ def format_web_system_message(actor_name: str, searches: list[str], extracts: li
     return f"{actor_name}发起了联网搜索：{action}"
 
 
-async def tavily_search(query: str, *, max_results: int = 5, timeout: float = 30.0) -> dict[str, Any]:
+async def tavily_search(query: str, *, max_results: int = 5, timeout: float = 30.0,
+                        topic: str = "general", time_range: str | None = None) -> dict[str, Any]:
     query = query.strip()
     if not query:
         raise TavilyError("搜索内容为空")
@@ -202,11 +203,19 @@ async def tavily_search(query: str, *, max_results: int = 5, timeout: float = 30
         "include_images": False,
         "include_usage": True,
     }
+    if topic not in ("general", "news"):
+        raise TavilyError("搜索主题仅支持 general/news")
+    if time_range not in (None, "day", "week", "month", "year"):
+        raise TavilyError("时间范围无效")
+    payload.update(topic=topic, include_published_date=True, auto_parameters=False)
+    if time_range:
+        payload["time_range"] = time_range
     return await _post_tavily(TAVILY_SEARCH_URL, key, payload, timeout=timeout)
 
 
 async def tavily_extract(url: str, *, query: str = "", timeout: float = 30.0) -> dict[str, Any]:
-    url = url.strip()
+    from browsing_room import public_url
+    url = await public_url(url.strip())
     if not url:
         raise TavilyError("网页地址为空")
     key = tavily_api_key()
@@ -216,6 +225,7 @@ async def tavily_extract(url: str, *, query: str = "", timeout: float = 30.0) ->
         "urls": [url],
         "extract_depth": "basic",
         "format": "markdown",
+        "include_published_date": True,
         "include_images": False,
         "include_usage": True,
         "timeout": min(max(timeout, 1.0), 60.0),

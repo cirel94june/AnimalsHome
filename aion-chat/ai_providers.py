@@ -1839,7 +1839,7 @@ def _build_codex_chat_command(
         "features.image_generation=false",
         "features.skill_search=false",
         "features.skill_mcp_dependency_install=false",
-        "features.view_image=true",
+        "features.view_image=false" if TEXT_ONLY.get() else "features.view_image=true",
         'web_search="disabled"',
         "tools.experimental_request_user_input.enabled=false",
         "tools.update_plan.enabled=false",

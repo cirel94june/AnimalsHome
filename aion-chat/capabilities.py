@@ -111,6 +111,7 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("health_context", "健康数据", "context", "注入近期健康摘要。", default_enabled=False, setting_key="health_share_enabled"),
     CapabilityDef("mcp_chat", "聊天里出门", "social", "注入 [出门:地方名:想做什么]，让 AI 在聊天里决定去工具页接好的论坛、游戏，后台去，回来在私聊里讲。"),
     CapabilityDef("taobao_chat", "聊天里搜淘宝", "context", "注入 [TAOBAO:关键词]，让模型在聊天里当场搜淘宝联盟的真实商品，再带着结果接着说。"),
+    CapabilityDef("browsing_room", "公共浏览室", "context", "自主连续搜索/阅读、独立收藏和家庭共享材料；沿用已有哨兵唤醒，不强制汇报。", default_enabled=False, runtime_note="需要联网搜索及 Tavily；每日每角色最多2次。"),
     CapabilityDef("web_search", "联网搜索/网页读取", "context", "注入 [WEB_SEARCH:查询] / [WEB_EXTRACT:URL]，让模型可主动联网搜索或读取用户分享的网页。", default_enabled=True, setting_key="web_search_enabled", runtime_note="需要配置 Tavily API key。"),
     CapabilityDef(
         "english_corner_reminder",
@@ -446,6 +447,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "pet_action": _is_pet_available,
         "luckin": _is_luckin_available,
         "web_search": _is_web_search_available,
+        "browsing_room": _is_web_search_available,
         "taobao_chat": _is_taobao_chat_available,
     }
     labels = {
@@ -455,6 +457,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "pet_action": "桌宠未开启或不在线",
         "luckin": "瑞幸 MCP 未开启",
         "web_search": "Tavily API key 未配置",
+        "browsing_room": "需要配置 Tavily API key 并开启联网搜索",
         "taobao_chat": "逛淘宝页面里还没填淘宝联盟的钥匙",
     }
     check = checks.get(key)

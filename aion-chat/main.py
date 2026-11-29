@@ -87,6 +87,7 @@ from routes import persona_evolution as persona_evolution_routes
 from routes import wishes as wishes_routes
 from routes import xhs_lite as xhs_lite_routes
 from routes import capabilities as capabilities_routes
+from routes import browsing_room as browsing_room_routes
 from routes import english_corner as english_corner_routes
 from routes import wechat as wechat_routes
 from routes import sync as sync_routes
@@ -427,6 +428,7 @@ app.include_router(persona_evolution_routes.router)
 app.include_router(wishes_routes.router)
 app.include_router(xhs_lite_routes.router)
 app.include_router(capabilities_routes.router)
+app.include_router(browsing_room_routes.router)
 app.include_router(english_corner_routes.router)
 app.include_router(wechat_routes.router)
 app.include_router(sync_routes.router)
@@ -482,6 +484,10 @@ async def client_assets():
 
 
 # 页面
+@app.get("/browsing-room")
+async def browsing_room_page():
+    return FileResponse(BASE_DIR / "static" / "browsing-room.html", headers={"Cache-Control": "no-store"})
+
 @app.get("/")
 async def home():
     return FileResponse(BASE_DIR / "static" / "home.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
