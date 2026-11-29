@@ -2121,9 +2121,19 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     if is_seat and pinned is None:
         from config import model_snapshot
         pinned = model_snapshot(model_key)  # 在任何等待之前固定线路
+    import hub_active_search
+    hub_private = False
     try:
+        if hub_active_search.enabled():
+            room_type = await _get_room_type(room_id)
+            if room_type == "seat_1v1":
+                if await _room_seat(room_id) != actor:
+                    raise ValueError("private room identity mismatch")
+                hub_private = True
+            elif room_type == "connor_1v1" and actor == "connor":
+                hub_private = True
         results = await asyncio.wait_for(
-            search_actor_memories(actor, requests), timeout=30.0
+            search_actor_memories(actor, requests, hub_private=hub_private), timeout=30.0
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
@@ -2204,7 +2214,8 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         return full_text
 
     try:
-        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question)
+        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question,
+                                                 hub_private=hub_private)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
