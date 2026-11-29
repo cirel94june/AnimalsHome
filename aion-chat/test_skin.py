@@ -92,3 +92,22 @@ def test_skin_api_roundtrip_and_upload_validation(tmp_path, monkeypatch):
     url = client.post("/api/skin/background", files={"file": ("bg.png", png, "image/png")}).json()["url"]
     assert client.get(url).content == png
     assert client.get("/skin-assets/../../etc/passwd").status_code == 404
+
+
+def test_desk_resize_save_preserves_latest_skin(tmp_path, monkeypatch):
+    monkeypatch.setattr(skin, "SKIN_PATH", tmp_path / "skin.json")
+    original = {"enabled": True, "preset": "mint", "vars": {"bubble_r": 22},
+                "custom_css": ".x{color:red}", "desk_look": {"icons": {"chat": {"url": "/public/x.png"}}}}
+    skin.save_skin(original)
+    app = FastAPI()
+    app.include_router(skin.router)
+    client = TestClient(app)
+    desk = {"widgets": ["meet","cal"], "sizes": {"meet": {"w": 2, "h": 3}, "cal": {"w": 3, "h": 2}}}
+    response = client.put("/api/skin/desk", json=desk)
+    assert response.status_code == 200
+    assert response.json()["desk"] == desk
+    assert client.get("/api/skin").json()["desk"] == desk
+    for key, value in original.items():
+        assert skin.load_skin()[key] == value
+    assert client.put("/api/skin/desk", json={"widgets":[],"sizes":[]}).status_code == 400
+    assert skin.load_skin()["desk"] == desk
