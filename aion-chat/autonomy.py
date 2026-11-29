@@ -28,6 +28,7 @@ from autonomy_state import (
     refresh_actor_wake_for_user,
     restore_claimed_wake,
     schedule_actor_wake,
+    seeky_pet_enabled,
     wake_summary_timeline_title,
 )
 import quiet_hours
@@ -149,7 +150,8 @@ def get_idle_config() -> dict[str, Any]:
         "interval_min_minutes": min_minutes,
         "interval_max_minutes": max_minutes,
         "next_delay_minutes": next_delay,
-        "actions": {key: bool(actions.get(key, key not in DEFAULT_OFF_ACTIONS)) for key in ACTION_DEFS},
+        "actions": {key: bool(actions.get(key, key not in DEFAULT_OFF_ACTIONS))
+                    and (key != "seeky_interaction" or seeky_pet_enabled()) for key in ACTION_DEFS},
     }
 
 
@@ -744,6 +746,8 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         key for key in ACTION_DEFS
         if bool(cfg.get("actions", {}).get(key, key == "rest"))
     ]
+    if not seeky_pet_enabled() and "seeky_interaction" in enabled:
+        enabled.remove("seeky_interaction")
     if _is_seat(actor):
         enabled = [key for key in enabled if key in SEAT_ACTIONS]
     from capabilities import is_capability_enabled
@@ -1431,6 +1435,8 @@ async def _run_friend_visit(actor: str) -> dict[str, object]:
 
 
 async def _run_seeky_interaction(actor: str) -> dict:
+    if not seeky_pet_enabled():
+        raise RuntimeError("宠物互动已停用")
     from routes import seeky as seeky_routes
 
     recent = await seeky_routes._recent_messages(20)
