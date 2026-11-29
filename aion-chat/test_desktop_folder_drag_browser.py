@@ -1,5 +1,4 @@
 """Optional Chromium regression. Uses synthetic layout API, never production data."""
-import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -140,6 +139,51 @@ def test_desktop_folder_drag_browser():
         second.goto("http://desktop.test/")
         second.wait_for_function("folderRevision === 2")
         assert second.evaluate("activeFolders().find(f=>f.id==='folder-home').apps.includes('album')")
+        # Cancel and save the folder editor; actual DOM controls, not mocked handlers.
+        page.wait_for_timeout(420)
+        page.locator('#folderOverlay .home-layout-edit').click()
+        page.locator('#folderEditorList input').nth(1).fill('生活')
+        page.locator('#folderCancel').click()
+        assert saved["folders"][1]["name"] == "家里的事"
+        page.locator('#screen > .home-layout-edit').click()
+        page.locator('#folderEditorList input').nth(1).fill('生活')
+        page.locator('#folderAdd').click()
+        page.locator('#folderEditorList input').last.fill('收藏')
+        page.locator('#folderAppList select[aria-label="相册放在哪里"]').select_option(label="收藏")
+        page.locator('#folderSave').click()
+        page.wait_for_function("!editingFolders && folderRevision === 3")
+        assert saved["folders"][1]["name"] == "生活"
+        assert saved["folders"][-1]["name"] == "收藏"
+        assert saved["folders"][-1]["apps"] == ["album"]
+        # Dissolve all drawers, then reload: all apps remain available.
+        page.locator('#screen > .home-layout-edit').click()
+        while page.locator('#folderEditorList button').count():
+            page.locator('#folderEditorList button').first.click()
+        page.locator('#folderSave').click()
+        page.wait_for_function("!editingFolders && folderRevision === 4")
+        assert saved["folders"] == []
+        page.reload()
+        page.wait_for_function("customFolders !== null && customFolders.length === 0")
+        assert page.evaluate("getGridAppIds().length === APPS.filter(a => !a.dock).length")
+        # Changing a widget's dimensions must reflow the mixed grid without overlaps.
+        page.evaluate("""() => {
+          const node=document.createElement('div'); node.className='wgt';
+          window.HomeGrid.setWidgets([{key:'test', w:2,h:2,node,material:'glass'}]);
+          window.HomeGrid.setWidgets([{key:'test', w:4,h:4,node,material:'glass'}]);
+        }""")
+        page.wait_for_function("document.querySelector('[data-widget=\"w:test\"] .wgt')?.dataset.gridWidth === '4'")
+        assert page.evaluate("""() => {
+          const occupied=new Set(), rows=getRowsPerPage(), placed=currentPlacement();
+          for (const item of gridItems(placed)) {
+            if (!Number.isInteger(placed[item.id])) return false;
+            const at=HomeGridSolver.split(placed[item.id],PAGE_COLUMNS,rows);
+            if (at.row+item.h>rows || at.col+item.w>PAGE_COLUMNS) return false;
+            for(let r=0;r<item.h;r++) for(let c=0;c<item.w;c++){
+              const cell=at.page*rows*PAGE_COLUMNS+(at.row+r)*PAGE_COLUMNS+at.col+c;
+              if(occupied.has(cell))return false; occupied.add(cell);
+            }
+          } return true;
+        }""")
         assert not errors, errors
         other.close()
         ctx.close()
