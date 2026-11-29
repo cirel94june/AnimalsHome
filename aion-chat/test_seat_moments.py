@@ -304,3 +304,34 @@ def test_user_comment_mention_targets_only_named_member(db, monkeypatch):
     assert spawned[0][0] == "_trigger_mentioned_roles"
     assert spawned[0][1]["roles"] == ["connor"]
     assert spawned[0][1]["comment_id"] == posted["id"]
+
+
+def test_ai_post_mentions_override_expect_reply_and_exclude_self(monkeypatch):
+    monkeypatch.setattr(moments, "_moment_mentions", lambda content: ["ai3", "connor"])
+    task = moments.post_reply_task("@ai3 @connor 看看", "m", "ai3", False)
+    try:
+        assert task.cr_code.co_name == "_trigger_mentioned_roles"
+        assert task.cr_frame.f_locals["roles"] == ["connor"]
+    finally:
+        task.close()
+
+
+def test_mentioned_actor_can_pass_without_posting(db, monkeypatch):
+    _seat_reply_setup(monkeypatch)
+    async def stream(*args, **kwargs):
+        yield "[PASS]"
+    monkeypatch.setattr(moments, "stream_ai", stream)
+    asyncio.run(moments._ai_reply_to_moment("ai3", "mu", mentioned=True))
+    assert _rows(db, "SELECT COUNT(*) FROM moment_comments") == [(0,)]
+    assert _rows(db, "SELECT COUNT(*) FROM moment_reactions") == [(0,)]
+
+
+def test_mentioned_response_cannot_relay_another_mention(db, monkeypatch):
+    _seat_reply_setup(monkeypatch)
+    async def stream(*args, **kwargs):
+        yield "@connor 我看到了"
+    monkeypatch.setattr(moments, "stream_ai", stream)
+    monkeypatch.setattr(moments, "spawn_generation_task", MagicMock())
+    asyncio.run(moments._ai_reply_to_moment("ai3", "mu", mentioned=True))
+    moments.spawn_generation_task.assert_not_called()
+    assert _rows(db, "SELECT author, content FROM moment_comments") == [("ai3", "@connor 我看到了")]
