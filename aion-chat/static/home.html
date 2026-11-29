@@ -814,7 +814,7 @@ let pendingWidgets = null;
 function gridItems(layout) {
   return [
     ...getGridAppIds().map(id => ({ id, w: 1, h: 1, cell: layout?.[id] })),
-    ...[...homeWidgets].map(([id, item]) => ({ id, w: item.w, h: item.h, cell: layout?.[id] })),
+    ...[...homeWidgets].map(([id, item]) => ({ id, w: Math.min(item.w, PAGE_COLUMNS), h: Math.min(item.h, getRowsPerPage()), cell: layout?.[id] })),
   ];
 }
 
@@ -845,10 +845,10 @@ function solveLayout(layout, pinnedId) {
 }
 
 function applyWidgets(list) {
-  const oldKeys = [...homeWidgets.keys()].join();
+  const oldKeys = [...homeWidgets].map(([id, item]) => id + ":" + item.w + "x" + item.h).join();
   homeWidgets.clear();
   list.forEach(item => homeWidgets.set('w:' + item.key, { w: item.w, h: item.h, node: item.node, material: item.material }));
-  if ([...homeWidgets.keys()].join() !== oldKeys) {
+  if ([...homeWidgets].map(([id, item]) => id + ":" + item.w + "x" + item.h).join() !== oldKeys) {
     const rows = getRowsPerPage();
     appLayout = normalizeLayout(savedLayoutForRows(rows) || appLayout);
     appLayoutRows = rows;
@@ -912,7 +912,11 @@ function mixedPagesHTML(placement, rows) {
 function attachWidgetNodes() {
   document.querySelectorAll('.widget-slot[data-widget]:not(.drag-ghost)').forEach(slot => {
     const item = homeWidgets.get(slot.dataset.widget);
-    if (item) slot.appendChild(item.node);
+    if (item) {
+      item.node.dataset.gridHeight = String(Math.min(item.h, getRowsPerPage()));
+      item.node.dataset.gridWidth = String(Math.min(item.w, PAGE_COLUMNS));
+      slot.appendChild(item.node);
+    }
   });
 }
 

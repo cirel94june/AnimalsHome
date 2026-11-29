@@ -67,7 +67,19 @@
     if (d.photo_mode !== 'random') d.photo_mode = 'latest';
     return d;
   }
-  function sizeOf(key) { return desk.sizes[key] === 'full' || desk.sizes[key] === 'half' ? desk.sizes[key] : SMALL[key].size; }
+  function widgetLimits(key) {
+    return { minW: key === 'cal' ? 3 : 2, minH: key === 'deco' ? 1 : 2 };
+  }
+  function widgetSpan(key, sizes) {
+    var value = sizes && sizes[key], limits = widgetLimits(key);
+    var fallback = key === 'cal' ? { w: 4, h: 3 } : key === 'meet' ? { w: 4, h: 2 } :
+      { w: (value === 'full' || (value !== 'half' && SMALL[key].size === 'full')) ? 4 : 2, h: 2 };
+    if (!value || typeof value !== 'object') return fallback;
+    return {
+      w: Number.isInteger(value.w) ? Math.max(limits.minW, Math.min(4, value.w)) : fallback.w,
+      h: Number.isInteger(value.h) ? Math.max(limits.minH, Math.min(4, value.h)) : fallback.h
+    };
+  }
 
   function saveDesk() {
     skin.desk = desk;
@@ -249,9 +261,7 @@
   };
 
   function spanOf(key) {  // 小组件占几格（4 列，每行约 96px）
-    if (key === 'cal') return { w: 4, h: 3 };
-    if (key === 'meet') return { w: 4, h: 2 };
-    return { w: sizeOf(key) === 'full' ? 4 : 2, h: 2 };
+    return widgetSpan(key, desk.sizes);
   }
 
   function render() {
@@ -327,7 +337,7 @@
     var on = {};
     draft.widgets.forEach(function (k) { on[k] = true; });
     var box = sheet('<h3>Desk<small>桌面设置</small></h3>' +
-      '<div class="sec"><b>挂件</b><div class="hint">勾选要显示的；按住 ≡ 拖动调顺序；「宽 / 窄」决定占一整行还是半行。</div><div id="ib-wlist"></div></div>' +
+      '<div class="sec"><b>挂件</b><div class="hint">勾选要显示的；按住 ≡ 拖动调顺序；每个挂件可分别选宽度、高度；小屏幕会自动适配，保存尺寸不变。</div><div id="ib-wlist"></div></div>' +
       '<div class="sec"><b>挂件材质</b><div class="seg" id="ib-mat">' + Object.keys(MATERIALS).map(function (k) {
         return '<button type="button" data-v="' + k + '">' + MATERIALS[k] + '</button>'; }).join('') + '</div></div>' +
       '<div class="sec"><b>月历上的日子</b><div class="hint">AI 的相遇纪念日会自动标上（在 AI 名片里设置）。</div>' +
@@ -346,12 +356,20 @@
     function drawList() {
       var wrap = $('#ib-wlist'); wrap.innerHTML = '';
       order.forEach(function (k) {
-        var full = (draft.sizes[k] || SMALL[k].size) === 'full';
+        var span = widgetSpan(k, draft.sizes), limits = widgetLimits(k);
+        function options(min, value, suffix) {
+          var out = '';
+          for (var n = min; n <= 4; n++) out += '<option value="' + n + '"' + (n === value ? ' selected' : '') + '>' + n + suffix + '</option>';
+          return out;
+        }
         var row = el('div', 'wrow ib-wrow', '<span class="grip" aria-label="拖动排序">≡</span><input type="checkbox"' + (on[k] ? ' checked' : '') + '>' +
-          '<span class="wname">' + SMALL[k].name + '</span><button type="button" class="size">' + (full ? '宽' : '窄') + '</button>');
+          '<span class="wname">' + SMALL[k].name + '</span><select class="size-w" aria-label="' + SMALL[k].name + '宽度">' + options(limits.minW, span.w, '宽') +
+          '</select><select class="size-h" aria-label="' + SMALL[k].name + '高度">' + options(limits.minH, span.h, '高') + '</select>');
         row.dataset.k = k;
         row.querySelector('input').onchange = function () { on[k] = this.checked; };
-        row.querySelector('.size').onclick = function () { draft.sizes[k] = full ? 'half' : 'full'; drawList(); };
+        function resize() { draft.sizes[k] = { w: Number(row.querySelector('.size-w').value), h: Number(row.querySelector('.size-h').value) }; }
+        row.querySelector('.size-w').onchange = resize;
+        row.querySelector('.size-h').onchange = resize;
         wrap.appendChild(row);
       });
     }
