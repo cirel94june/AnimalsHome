@@ -1165,9 +1165,10 @@ async def _process_chatroom_commands(
                     from moment_feed import notify_family
                     await notify_family(author, room_id=room_id, msg_id=msg_id, queue=_q)
                     triggered["moment"] = True
-                    if expect:
-                        from routes.moments import _trigger_ai_replies
-                        spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author=author))
+                    from routes.moments import post_reply_task
+                    mt_task = post_reply_task(mt_content, mt_id, author, bool(expect))
+                    if mt_task is not None:
+                        spawn_generation_task(mt_task)
                 except Exception as e:
                     print(f"[CHATROOM_MOMENT] 发布失败: {e}")
 
@@ -4524,9 +4525,10 @@ async def _process_seat_commands(full_text: str, room_id: str, actor_id: str, ms
             from moment_feed import notify_family
             await notify_family(actor_id, room_id=room_id, msg_id=msg_id, queue=_q)
             triggered["moment"] = True
-            if expect:
-                from routes.moments import _trigger_ai_replies
-                spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author=actor_id))
+            from routes.moments import post_reply_task
+            mt_task = post_reply_task(mt_content, mt_id, actor_id, bool(expect))
+            if mt_task is not None:
+                spawn_generation_task(mt_task)
         except Exception as e:
             print(f"[SEAT_MOMENT] 发布失败: {e}")
 
