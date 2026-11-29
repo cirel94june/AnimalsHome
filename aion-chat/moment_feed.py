@@ -123,6 +123,13 @@ async def apply_reviews(actor, reviews):
         await db.commit()
     for event in emitted:
         await broadcast_synced(manager,event)
+        if event["type"] == "moment_comment":
+            from routes.moments import _moment_mentions, _trigger_mentioned_roles
+            from generation_control import spawn_generation_task
+            data = event["data"]
+            targets = [a for a in _moment_mentions(data["content"]) if a != actor]
+            if targets:
+                spawn_generation_task(_trigger_mentioned_roles(targets, data["moment_id"], data["id"]))
 
 async def notify_family(author, *, room_id=None, msg_id=None, queue=None):
     """One generic announcement in the source family group, or latest family
