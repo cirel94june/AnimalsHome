@@ -338,6 +338,22 @@ _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+\-]{0,159}$")
 _MODEL_SEATS = ("aion", "connor", "ai3")
 
 
+def shared_relay_routes():
+    # Only the owner's shared relay catalog, not other actors' private routes.
+    from config import SETTINGS
+    routes = SETTINGS.get("custom_model_routes") or []
+    return {r["id"]: r for r in routes if isinstance(r, dict)
+            and isinstance(r.get("id"), str) and not r["id"].startswith("seat_")
+            and r.get("base_url") and r.get("models")}
+
+
+def shared_relay_catalog():
+    return [{"id": r["id"], "name": str(r.get("name") or r["id"]),
+             "models": [m.get("model") if isinstance(m, dict) else m for m in r["models"]
+                        if isinstance(m, (dict, str))]}
+            for r in shared_relay_routes().values()]
+
+
 def _model_id(value):
     if not isinstance(value, str) or not _MODEL_ID.fullmatch(value):
         raise HTTPException(400, "模型 ID 格式不正确")
@@ -383,7 +399,8 @@ def model_control_poll(actor, inventory, applied_revision):
         conn.execute("INSERT OR IGNORE INTO bot_model_control(actor) VALUES(?)", (actor,))
         row = conn.execute("SELECT * FROM bot_model_control WHERE actor=?", (actor,)).fetchone()
         ack = applied_revision if applied_revision == row["revision"] and (
-            row["route"] == "default" or row["route"] in inventory) else -1
+            row["route"] == "default" or row["route"] in inventory or
+            (row["route"].startswith("home:") and row["route"][5:] in shared_relay_routes())) else -1
         conn.execute("UPDATE bot_model_control SET inventory=?,seen_at=?,applied_revision=? WHERE actor=?",
                      (json.dumps(inventory), time.time(), ack, actor))
         return {"route": row["route"], "model": row["model"], "revision": row["revision"]}
@@ -391,7 +408,10 @@ def model_control_poll(actor, inventory, applied_revision):
 
 def model_control_set(actor, route, model, revision):
     from contextlib import closing
-    if actor not in _MODEL_SEATS or route not in ("default", "primary", "backup"):
+    if actor not in _MODEL_SEATS or not isinstance(route, str):
+        raise HTTPException(400, "成员或线路不正确")
+    if route not in ("default", "primary", "backup") and not (
+            route.startswith("home:") and route[5:] in shared_relay_routes()):
         raise HTTPException(400, "成员或线路不正确")
     if type(revision) is not int or not 0 <= revision < 2**31 - 1:
         raise HTTPException(400, "版本格式不正确")
@@ -404,7 +424,7 @@ def model_control_set(actor, route, model, revision):
         if row["revision"] != revision:
             raise HTTPException(409, "模型设置已变化，请刷新")
         inventory = json.loads(row["inventory"])
-        if route != "default" and route not in inventory:
+        if route != "default" and not route.startswith("home:") and route not in inventory:
             raise HTTPException(400, "bot 未配置该线路")
         if (route, model) != (row["route"], row["model"]):
             conn.execute("UPDATE bot_model_control SET route=?,model=?,revision=revision+1,applied_revision=-1 WHERE actor=?",
@@ -421,7 +441,7 @@ async def api_bot_model_control(request: Request):
 
 @router.get("/api/tg-group/model-control")
 async def api_model_control_list():
-    return {"bots": await asyncio.to_thread(model_control_list)}
+    return {"bots": await asyncio.to_thread(model_control_list), "relays": shared_relay_catalog()}
 
 
 @router.post("/api/tg-group/model-control")
@@ -432,3 +452,39 @@ async def api_model_control_set(request: Request):
     body = await _json(request)
     return await asyncio.to_thread(model_control_set, body.get("actor"), body.get("route"),
                                    body.get("model"), body.get("revision"))
+
+
+@router.post("/api/tg-group/model-control/relay-models")
+async def api_model_control_relay_models(request: Request):
+    import relay_models
+    body = await _json(request)
+    route_id = body.get("route_id")
+    route = shared_relay_routes().get(route_id) if isinstance(route_id, str) else None
+    if route is None:
+        raise HTTPException(404, "共享线路不存在")
+    try:
+        ids = await relay_models.fetch(route["base_url"], route.get("api_key", ""))
+    except relay_models.RelayModelsError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"models": ids}
+
+
+@router.post("/api/outing/tg-group/model-completion")
+async def api_bot_model_completion(request: Request):
+    from tg_relay import complete
+    actor = _actor(request)
+    try:
+        data = json.loads(await read_body_limited(request, 12 * 1024 * 1024, "聊天请求太大"))
+    except ValueError:
+        raise HTTPException(400, "请求格式错误") from None
+    if not isinstance(data, dict):
+        raise HTTPException(400, "请求格式错误")
+    row = next((r for r in await asyncio.to_thread(model_control_list) if r["actor"] == actor), None)
+    if not row or not row["route"].startswith("home:") or data.get("revision") != row["revision"]:
+        raise HTTPException(409, "外出模型设置已变化，请重新领取")
+    route = shared_relay_routes().get(row["route"][5:])
+    if not route:
+        raise HTTPException(409, "共享线路已删除，请重新选择")
+    if data.get("model") != row["model"]:
+        raise HTTPException(409, "模型设置已变化")
+    return await complete(actor, route, row["model"], data.get("messages"), data.get("max_tokens"))
