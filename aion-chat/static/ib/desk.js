@@ -304,7 +304,7 @@
     var mask = el('div', 'ib-sheet-mask');
     var box = el('div', 'ib-sheet', html);
     mask.appendChild(box);
-    mask.addEventListener('click', function (e) { if (e.target === mask) mask.remove(); });
+    mask.addEventListener('click', function (e) { if (e.target === mask && !deskWritePending) mask.remove(); });
     document.body.appendChild(mask);
     return box;
   }
