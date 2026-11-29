@@ -84,7 +84,11 @@ def _iter_client_assets():
     pool = BASE_DIR / "billiards" / "static"
     if _BILLIARDS_ENABLED and (pool / "index.html").is_file():
         yield "/billiards", pool / "index.html", "document"
+    from autonomy_state import seeky_pet_enabled
     for route, filename in _DOCUMENT_ROUTES.items():
+        # A retired page redirects to home; its original HTML cannot be verified.
+        if route == "/seeky" and not seeky_pet_enabled():
+            continue
         path = static_dir / filename
         if path.is_file():
             yield route, path, "document"
