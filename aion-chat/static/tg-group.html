@@ -31,11 +31,24 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
 .empty { text-align: center; color: var(--ib-tx3, #7d92b5); font-size: 13px; padding: 48px 20px; line-height: 1.7; }
 .toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: rgba(10,30,66,.86); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 86vw; }
 .toast.on { opacity: 1; }
+.model-panel { margin:0 12px 8px; max-height:52dvh; overflow:auto; border:1px solid var(--ib-line,#cbd8ec); border-radius:14px; background:rgba(255,255,255,.42); padding:8px 12px; }
+.model-panel summary { cursor:pointer; font-size:13px; font-weight:600; }
+.model-panel p { font-size:12px; line-height:1.5; margin:5px 0; }
+.model-card { border-top:1px solid var(--ib-line,#cbd8ec); padding:9px 0; }
+.model-card label { display:block; font-size:12px; margin:5px 0; }
+.model-card input,.model-card select { width:100%; padding:7px; font:inherit; font-size:13px; color:inherit; background:var(--ib-card,#fff); border:1px solid var(--ib-line,#cbd8ec); border-radius:8px; }
+.model-panel button { padding:7px 12px; border-radius:9px; border:1px solid var(--ib-line,#cbd8ec); background:var(--ib-card,#fff); color:inherit; cursor:pointer; }
+.model-panel button:disabled { opacity:.5; }
 </style>
 </head>
 <body>
 <div class="top-bar"><a href="/" aria-label="返回">←</a><h2>TG 大群</h2></div>
 <div class="note">这里的话默认不给 AI 看。点几条选中，再点「带回家」，就能回家里的群聊和 AI 讨论，不会发到 TG。</div>
+<details class="model-panel" id="modelPanel"><summary>外出模型管理</summary>
+<p>只切换 bot 自己已有的主/备用线路和模型，不影响家里的聊天模型。保存后等 bot 下次领取；不自动测试付费模型。</p>
+<button id="modelRefresh" type="button">刷新状态</button>
+<div id="modelCards"></div><p id="modelStatus" role="status"></p>
+</details>
 <div id="list"></div>
 <div class="bar">
   <textarea id="text" rows="1" placeholder="只有想说给 TG 群里所有人才写这里"></textarea>
@@ -137,6 +150,80 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
       return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.detail || r.status); return j; });
     });
   }
+  var modelPanel = document.getElementById('modelPanel'), modelCards = document.getElementById('modelCards');
+  var modelStatus = document.getElementById('modelStatus'), modelBusy = false;
+  var botNames = { aion:'小克', connor:'狐狸', ai3:'狗蛋' };
+  function element(tag, content) {
+    var el = document.createElement(tag);
+    if (content != null) el.textContent = content;
+    return el;
+  }
+  function renderModels(bots) {
+    modelCards.replaceChildren();
+    bots.forEach(function(b) {
+      var card = element('div'); card.className = 'model-card';
+      card.appendChild(element('b', botNames[b.actor] || b.actor));
+      if (!b.seen_at) {
+        card.appendChild(element('p','尚未接入模型管理'));
+        modelCards.appendChild(card); return;
+      }
+      var current = b.route === 'default' ? '原始配置（保留主备策略）' : (b.route === 'primary' ? '主线路 · ' : '备用线路 · ') + b.model;
+      card.appendChild(element('p','期望配置：' + current));
+      var state = b.applied_revision === b.revision ? 'bot 已确认领取（不代表调用成功）' : '等待 bot 确认';
+      card.appendChild(element('p',state + ' · 最近联络 ' + new Date(b.seen_at*1000).toLocaleString()));
+      var routeLabel = element('label','线路'), route = element('select');
+      function option(value, label) { var o=element('option',label); o.value=value; route.appendChild(o); }
+      option('default','恢复原始配置');
+      if (b.inventory.primary) option('primary','主线路');
+      if (b.inventory.backup) option('backup','备用线路');
+      if (b.route !== 'default' && !b.inventory[b.route]) option(b.route,'已选线路（当前未配置）');
+      route.value=b.route;
+      routeLabel.appendChild(route); card.appendChild(routeLabel);
+      var modelLabel=element('label','模型 ID'), model=element('input'), modelList=element('datalist');
+      modelList.id='tg-models-' + b.actor;
+      model.setAttribute('list',modelList.id);
+      model.maxLength=160;
+      modelLabel.appendChild(model); modelLabel.appendChild(modelList); card.appendChild(modelLabel);
+      function updateOptions(keep) {
+        modelList.replaceChildren();
+        var known=b.inventory[route.value] || [];
+        known.forEach(function(id){var o=element('option');o.value=id;modelList.appendChild(o);});
+        model.disabled=route.value==='default';
+        if (!keep) model.value=route.value==='default'?'':(known[0]||'');
+      }
+      model.value=b.model; updateOptions(true);
+      route.onchange=function(){updateOptions(false);};
+      var save=element('button','保存模型设置'); save.type='button';
+      save.onclick=async function(){
+        if(modelBusy)return;
+        var selected=route.value, id=selected==='default'?'':model.value.trim();
+        if(selected!=='default'&&!id){modelStatus.textContent='请填写准确的模型 ID';return;}
+        modelBusy=true; save.disabled=true; route.disabled=true; model.disabled=true;
+        modelStatus.textContent='正在保存…';
+        try {
+          var next=await post('/api/tg-group/model-control',{actor:b.actor,route:selected,model:id,revision:b.revision});
+          Object.assign(b,next);
+          renderModels(bots);
+          modelStatus.textContent='已保存，等待 bot 领取；没有发送测试消息。';
+        }catch(e){modelStatus.textContent='保存失败：'+e.message;}
+        finally{modelBusy=false;save.disabled=false;route.disabled=false;model.disabled=route.value==='default';}
+      };
+      card.appendChild(save); modelCards.appendChild(card);
+    });
+  }
+  async function loadModels(){
+    if(modelBusy)return;
+    modelBusy=true;
+    var refreshBtn=document.getElementById('modelRefresh'); refreshBtn.disabled=true;
+    try{
+      var r=await fetch('/api/tg-group/model-control',{cache:'no-store'});
+      if(!r.ok)throw new Error(String(r.status));
+      var data=await r.json();renderModels(data.bots);modelStatus.textContent='';
+    }catch(e){modelStatus.textContent='无法读取模型状态：'+e.message;}
+    finally{modelBusy=false;refreshBtn.disabled=false;}
+  }
+  modelPanel.addEventListener('toggle',function(){if(modelPanel.open)loadModels();});
+  document.getElementById('modelRefresh').onclick=loadModels;
   var confirmTimer = 0;
   function resetSend() {
     clearTimeout(confirmTimer);
