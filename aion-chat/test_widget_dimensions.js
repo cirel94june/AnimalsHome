@@ -6,7 +6,7 @@ const js = fs.readFileSync(path.join(__dirname,'static/ib/desk.js'),'utf8');
 const html = fs.readFileSync(path.join(__dirname,'static/home.html'),'utf8');
 const pick = (s,a,b) => {const start=s.indexOf(a); assert(start>=0,a); const end=s.indexOf(b,start); assert(end>=0,b);return s.slice(start,end);};
 const ctx={}; vm.createContext(ctx);
-vm.runInContext(pick(js,'  var SMALL = {','  var MATERIALS')+pick(js,'  function widgetLimits','  function saveDesk')+'this.span=widgetSpan;',ctx);
+vm.runInContext(pick(js,'  var SMALL = {','  var MATERIALS')+pick(js,'  function widgetLimits','  async function saveDesk')+'this.span=widgetSpan;',ctx);
 const span=(key,sizes)=>JSON.parse(JSON.stringify(ctx.span(key,sizes)));
 assert.deepStrictEqual(span('meet',{}),{w:4,h:2});
 assert.deepStrictEqual(span('cal',{}),{w:4,h:3});
