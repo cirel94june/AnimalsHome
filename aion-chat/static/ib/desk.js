@@ -36,6 +36,7 @@
   var root = null;
   var deskWritePending = false;
   var deskRevision = 0;
+  var resizeKey = null, resizeGesture = null;
 
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -290,6 +291,7 @@
       if (!w) return;
       w.dataset.key = key;
       var span = spanOf(key);
+      if (resizeKey === key) decorateResizeHandle(w, key, span);
       list.push({ key: key, w: span.w, h: span.h, node: w, material: desk.material });
     });
     if (window.HomeGrid) window.HomeGrid.setWidgets(list);
@@ -297,6 +299,100 @@
     tick();
     // 挂件高度变化后让原桌面重新计算每页能放几行
     window.dispatchEvent(new Event('resize'));
+  }
+
+  // ── Direct grid resize: preview only until the server confirms. ──
+  function decorateResizeHandle(widget, key, span) {
+    widget.classList.add('widget-resize-selected');
+    var handle = el('button', 'widget-resize-handle', '↘');
+    handle.type = 'button';
+    handle.setAttribute('aria-label', SMALL[key].name + '：拖动调整大小，或按回车打开设置');
+    handle.addEventListener('pointerdown', function (e) { beginWidgetResize(e, key); });
+    handle.addEventListener('click', function (e) { e.stopPropagation(); e.preventDefault(); });
+    handle.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); selectResizeKey(null); openSettings(); }
+    });
+    widget.appendChild(handle);
+    var hint = el('span', 'widget-resize-hint', span.w + ' × ' + span.h);
+    widget.appendChild(hint);
+  }
+  function selectResizeKey(key) {
+    if (resizeGesture || deskWritePending) return;
+    resizeKey = SMALL[key] && desk.widgets.indexOf(key) >= 0 ? key : null;
+    document.querySelectorAll('.widget-resize-handle,.widget-resize-hint').forEach(function (n) { n.remove(); });
+    document.querySelectorAll('.widget-resize-selected').forEach(function (n) { n.classList.remove('widget-resize-selected'); });
+    if (!resizeKey) return;
+    var widget = document.querySelector('.widget-slot .wgt[data-key="' + resizeKey + '"]');
+    if (widget) decorateResizeHandle(widget, resizeKey, spanOf(resizeKey));
+  }
+  function resizeSpan(start, dx, dy, pitchX, pitchY, limits, rows) {
+    var visibleH = Math.min(start.h, rows);
+    var dw = Math.round(dx / pitchX), dh = Math.round(dy / pitchY);
+    return {
+      w: Math.max(limits.minW, Math.min(4, start.w + dw)),
+      h: dh === 0 ? start.h : Math.max(limits.minH, Math.min(4, rows, visibleH + dh))
+    };
+  }
+  function beginWidgetResize(e, key) {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    if (deskWritePending || resizeGesture || !window.HomeGrid) return;
+    var slot = e.target.closest('.widget-slot');
+    var page = slot && slot.closest('.app-page');
+    if (!page) return;
+    var start = spanOf(key), rect = slot.getBoundingClientRect(), metrics = window.HomeGrid.resizingMetrics();
+    var bounds = page.getBoundingClientRect();
+    var preview = el('div', 'widget-resize-preview');
+    preview.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(preview);
+    var g = {key:key, id:e.pointerId, x:e.clientX, y:e.clientY, start:start, next:start,
+             rect:rect, bounds:bounds, pitchX:rect.width/start.w, metrics:metrics, preview:preview};
+    resizeGesture = g;
+    var pages = document.getElementById('appPages');
+    try { pages.setPointerCapture(e.pointerId); } catch (_) {}
+    function draw(ev) {
+      if (ev.pointerId !== g.id) return;
+      ev.preventDefault(); ev.stopPropagation();
+      g.next = resizeSpan(start, ev.clientX-g.x, ev.clientY-g.y, g.pitchX, metrics.pitchY, widgetLimits(key), metrics.rows);
+      var width = g.next.w*g.pitchX, height = Math.min(g.next.h,metrics.rows)*metrics.pitchY-metrics.gapY;
+      preview.style.left = Math.max(bounds.left+16,Math.min(rect.left,bounds.right-16-width))+'px';
+      preview.style.top = Math.max(bounds.top+16,Math.min(rect.top,bounds.bottom-8-height))+'px';
+      preview.style.width = width+'px'; preview.style.height = height+'px';
+      preview.textContent = g.next.w+' × '+g.next.h;
+    }
+    function cleanup() {
+      window.removeEventListener('pointermove',draw,true);
+      window.removeEventListener('pointerup',finish,true);
+      window.removeEventListener('pointercancel',cancel,true);
+      window.removeEventListener('blur',cancel);
+      window.removeEventListener('keydown',keyCancel,true);
+      preview.remove(); resizeGesture = null;
+      try { pages.releasePointerCapture(g.id); } catch (_) {}
+      window.HomeGrid.suppressClicks();
+    }
+    function cancel(ev) { if (ev && ev.pointerId != null && ev.pointerId !== g.id) return; cleanup(); }
+    function keyCancel(ev) { if (ev.key === 'Escape') { ev.preventDefault(); cancel(); } }
+    async function finish(ev) {
+      if (ev.pointerId !== g.id) return;
+      draw(ev); cleanup();
+      if (g.next.w === start.w && g.next.h === start.h) return;
+      var next = clone(desk);
+      next.sizes[key] = g.next;
+      try {
+        await saveDesk(next);
+        resizeKey = null;
+        render();
+        if (typeof window.showToast === 'function') window.showToast('组件大小已保存');
+      } catch (error) {
+        if (typeof window.showToast === 'function') window.showToast(error.message || '保存失败');
+      } finally { window.HomeGrid.suppressClicks(); }
+    }
+    window.addEventListener('pointermove',draw,{capture:true,passive:false});
+    window.addEventListener('pointerup',finish,{capture:true,passive:false});
+    window.addEventListener('pointercancel',cancel,true);
+    window.addEventListener('blur',cancel);
+    window.addEventListener('keydown',keyCancel,true);
+    draw(e);
   }
 
   // ── 底部面板 ──
@@ -340,6 +436,8 @@
 
   function openSettings() {
     if (document.getElementById('ib-wlist')) return;
+    if (resizeGesture || deskWritePending) return;
+    selectResizeKey(null);
     var draft = clone(desk);
     var order = draft.widgets.slice();
     Object.keys(SMALL).forEach(function (k) { if (order.indexOf(k) === -1) order.push(k); });
@@ -578,6 +676,11 @@
     desk = normalizeDesk(skin.desk);
     render();
     bind();
+    window.addEventListener('home-widget-resize', function(e) { selectResizeKey(e.detail.key); });
+    document.addEventListener('pointerdown', function(e) {
+      if (resizeKey && !resizeGesture && !e.target.closest('.widget-resize-selected')) selectResizeKey(null);
+    }, true);
+    document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && !resizeGesture) selectResizeKey(null); });
     var sizeEntry = document.getElementById('widgetSizeEntry');
     if (sizeEntry) { sizeEntry.hidden = false; sizeEntry.onclick = openSettings; }
     setInterval(tick, 10000);
