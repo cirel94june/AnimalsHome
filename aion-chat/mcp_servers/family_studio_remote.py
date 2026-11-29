@@ -74,7 +74,7 @@ def make_server():
         raise ValueError("remote manager must be a configured animal, not owner")
     tools = StudioTools(StudioService(ProjectLedger(db), Principal(actor, True)), members)
     public = urlsplit(policy.resource)
-    return build_server(tools, host="127.0.0.1", port=8878,
+    return build_server(tools, notebook=os.environ.get("STUDIO_NOTEBOOK", "") == "1", host="127.0.0.1", port=8878,
         streamable_http_path="/mcp", stateless_http=True, json_response=True,
         auth=AuthSettings(issuer_url=policy.issuer, resource_server_url=policy.resource,
                           required_scopes=[SCOPE]), token_verifier=verifier,
