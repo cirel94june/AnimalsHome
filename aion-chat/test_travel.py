@@ -259,7 +259,7 @@ def test_display_name_never_truncates_multi_word_places(monkeypatch):
     """Codex §108 M1：按空格取最后一段会把「New York Central Park」截成「Park」。"""
     async def fake_lookup(name, **_):
         if name.startswith("EN:"):
-            return travel_places.Place(name="Central Park", country="美国")
+            return travel_places.Place(name="Sensoji" if "日本" in name else "Central Park", country="日本" if "日本" in name else "美国")
         raise ValueError(f"没找到「{name}」这个地方")
 
     async def fake_complete(key, messages, snapshot=None):
@@ -285,3 +285,16 @@ def test_keepsake_keeps_the_place_but_only_our_travel_photos():
     assert len(kept[0]["intro"]) <= 600 and kept[0]["weather"] == "晴，27°C"
     assert kept[1] == {"title": "只有网址", "url": "https://zh.wikipedia.org/wiki/x"}
     assert len(kept) == 2
+
+
+def test_translated_query_cannot_change_explicit_destination_country(monkeypatch):
+    async def fake_lookup(name, **_):
+        if name == "Tokyo, Japan":
+            return travel_places.Place("wrong place", country="中国", country_code="cn")
+        raise ValueError("not found")
+    async def fake_complete(*args, **kwargs):
+        return "Tokyo, Japan"
+    monkeypatch.setattr(travel_places, "lookup", fake_lookup)
+    monkeypatch.setattr(_mhj, "complete", fake_complete)
+    with pytest.raises(ValueError, match="国家不匹配"):
+        asyncio.run(travel._lookup_place("日本 东京", {"key": "m", "snapshot": None}))
