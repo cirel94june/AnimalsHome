@@ -677,6 +677,10 @@ async def doudizhu_page():
 
 @app.get("/seeky")
 async def seeky_page():
+    from autonomy_state import seeky_pet_enabled
+    if not seeky_pet_enabled():
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url="/", status_code=303)
     return FileResponse(BASE_DIR / "static" / "seeky.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/wishes")
