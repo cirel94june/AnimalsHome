@@ -145,7 +145,7 @@ def test_desktop_folder_drag_browser():
         page.locator('#folderEditorList input').nth(1).fill('生活')
         page.locator('#folderCancel').click()
         assert saved["folders"][1]["name"] == "家里的事"
-        page.locator('#screen > .home-layout-edit').click()
+        page.locator('#screen .home-edit-actions .home-layout-edit:first-child').click()
         page.locator('#folderEditorList input').nth(1).fill('生活')
         page.locator('#folderAdd').click()
         page.locator('#folderEditorList input').last.fill('收藏')
@@ -156,7 +156,7 @@ def test_desktop_folder_drag_browser():
         assert saved["folders"][-1]["name"] == "收藏"
         assert saved["folders"][-1]["apps"] == ["album"]
         # Dissolve all drawers, then reload: all apps remain available.
-        page.locator('#screen > .home-layout-edit').click()
+        page.locator('#screen .home-edit-actions .home-layout-edit:first-child').click()
         while page.locator('#folderEditorList button').count():
             page.locator('#folderEditorList button').first.click()
         page.locator('#folderSave').click()
