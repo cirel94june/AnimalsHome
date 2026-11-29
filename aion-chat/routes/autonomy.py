@@ -53,14 +53,16 @@ def _actor(value: str) -> str:
 @router.get("")
 async def read_autonomy_status():
     payload = await autonomy_status_payload()
+    from autonomy_state import seeky_pet_enabled
+    visible_actions = {k: v for k, v in ACTION_DEFS.items() if k != "seeky_interaction" or seeky_pet_enabled()}
     payload["actions"] = [
         {"key": key, "label": label}
-        for key, label in ACTION_DEFS.items()
+        for key, label in visible_actions.items()
     ]
     from autonomy import SEAT_ACTIONS, _is_seat
     for role in payload["roles"]:
         # 座位 3～6 只显示已经能做的活动
-        role["available_actions"] = [k for k in ACTION_DEFS if not _is_seat(role["actor"]) or k in SEAT_ACTIONS]
+        role["available_actions"] = [k for k in visible_actions if not _is_seat(role["actor"]) or k in SEAT_ACTIONS]
     return payload
 
 
