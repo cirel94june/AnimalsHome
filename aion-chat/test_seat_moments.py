@@ -264,3 +264,43 @@ def test_comment_cap_holds_when_slots_fill_up_during_generation(db, monkeypatch)
         await asyncio.gather(moments._ai_reply_to_moment("ai3", "mu"), moments._ai_reply_to_moment("ai3", "mu"))
     asyncio.run(both())
     assert _rows(db, "SELECT COUNT(*) FROM moment_comments WHERE moment_id='mu'") == [(20,)]
+
+
+def test_user_moment_mentions_only_selected_ready_actor(db, monkeypatch):
+    monkeypatch.setattr(moments, "_ai_authors", lambda: ("aion", "connor", "ai3"))
+    import group_mentions
+    monkeypatch.setattr(group_mentions, "names_for", lambda actor: [actor])
+    spawned = []
+    def capture(coro):
+        spawned.append((coro.cr_code.co_name, dict(coro.cr_frame.f_locals)))
+        coro.close()
+    monkeypatch.setattr(moments, "spawn_generation_task", capture)
+    posted = asyncio.run(moments.create_moment(moments.MomentCreate(content="@ai3 看这个")))
+    assert spawned[0][0] == "_trigger_mentioned_roles"
+    assert spawned[0][1]["roles"] == ["ai3"]
+    assert spawned[0][1]["moment_id"] == posted["id"]
+    assert len(spawned) == 1
+
+
+def test_mention_dispatch_deduplicates_and_rechecks_ready_members(monkeypatch):
+    monkeypatch.setattr(moments, "_ai_authors", lambda: ("aion", "connor"))
+    reply = AsyncMock()
+    monkeypatch.setattr(moments, "_ai_reply_to_moment", reply)
+    asyncio.run(moments._trigger_mentioned_roles(["connor", "connor", "ai3"], "m", "c"))
+    reply.assert_awaited_once_with("connor", "m", "c", mentioned=True)
+
+
+def test_user_comment_mention_targets_only_named_member(db, monkeypatch):
+    monkeypatch.setattr(moments, "_ai_authors", lambda: ("aion", "connor", "ai3"))
+    import group_mentions
+    monkeypatch.setattr(group_mentions, "names_for", lambda actor: [actor])
+    spawned = []
+    def capture(coro):
+        spawned.append((coro.cr_code.co_name, dict(coro.cr_frame.f_locals)))
+        coro.close()
+    monkeypatch.setattr(moments, "spawn_generation_task", capture)
+    posted = asyncio.run(moments.add_comment("mu", moments.CommentCreate(content="@connor 你看")))
+    assert len(spawned) == 1
+    assert spawned[0][0] == "_trigger_mentioned_roles"
+    assert spawned[0][1]["roles"] == ["connor"]
+    assert spawned[0][1]["comment_id"] == posted["id"]
