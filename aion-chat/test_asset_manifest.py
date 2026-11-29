@@ -48,3 +48,28 @@ def test_nested_markdown_vendor_is_in_the_verified_frontend_cache():
     assert entry["sha256"] == hashlib.sha256(
         (BASE_DIR / asset_path.lstrip("/")).read_bytes()
     ).hexdigest()
+
+
+def test_desktop_line_icons_are_verified_and_distinct():
+    import re
+    import xml.etree.ElementTree as ET
+    root = BASE_DIR / "static"
+    home = (root / "home.html").read_text()
+    css = (root / "ib/ib-skin.css").read_text()
+    apps = re.findall(r"\{ id: '([^']+)',\s*name:", home.split("const FOLDERS")[0].split("const APPS = [")[1])
+    files = get_client_asset_manifest()["files"]
+    seen = set()
+    for app in apps:
+        if app == "lounge-friends":
+            continue  # Two explicit destination variants in the existing CSS.
+        desktop = re.findall(r'\.app-icon\[data-app-id="'+re.escape(app)+r'"\] \.icon-img img \{ content: url\("(/static/ib/icons/[^"]+)"\); \}', css)
+        mini = re.findall(r'\.mini-icon\[data-app-id="'+re.escape(app)+r'"\] img \{ content: url\("(/static/ib/icons/[^"]+)"\); \}', css)
+        assert len(desktop) == 1 and desktop == mini, app
+        url = desktop[0]
+        assert url not in seen
+        seen.add(url)
+        entry = files[url]
+        path = BASE_DIR / url.lstrip("/")
+        assert entry["category"] == "visual" and entry["content_type"] == "image/svg+xml"
+        assert entry["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        ET.parse(path)
