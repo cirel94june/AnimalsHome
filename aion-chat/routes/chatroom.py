@@ -2128,9 +2128,13 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
             room_type = await _get_room_type(room_id)
             if room_type == "seat_1v1":
                 if await _room_seat(room_id) != actor:
-                    raise ValueError("private room identity mismatch")
+                    await _complete_chatroom_memory_search_status(room_id, str(payload.get("system_msg_id") or ""), actor)
+                    return  # fail closed; never fall back to another actor's local history
                 hub_private = True
-            elif room_type == "connor_1v1" and actor == "connor":
+            elif room_type == "connor_1v1":
+                if actor != "connor":
+                    await _complete_chatroom_memory_search_status(room_id, str(payload.get("system_msg_id") or ""), actor)
+                    return
                 hub_private = True
         results = await asyncio.wait_for(
             search_actor_memories(actor, requests, hub_private=hub_private), timeout=30.0
