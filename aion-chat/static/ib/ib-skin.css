@@ -387,7 +387,7 @@ html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="mome
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="music-station"] .icon-img img { content: url("/static/ib/icons/music-station.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="playground"] .icon-img img { content: url("/static/ib/icons/playground.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="mcp-tools"] .icon-img img { content: url("/static/ib/icons/mcp-tools.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="travel"] .icon-img img { content: url("/static/ib/icons/location.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="travel"] .icon-img img { content: url("/static/ib/icons/travel.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="reading"] .icon-img img { content: url("/static/ib/icons/reading.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="repair"] .icon-img img { content: url("/static/ib/icons/repair.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="seeky"] .icon-img img { content: url("/static/ib/icons/seeky.svg"); }
@@ -401,10 +401,10 @@ html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="worl
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="xhs-lite"] .icon-img img { content: url("/static/ib/icons/xhs-lite.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="usage"] .icon-img img { content: url("/static/ib/icons/usage.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="diary"] .icon-img img { content: url("/static/ib/icons/diary.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="ai-feed"] .icon-img img { content: url("/static/ib/icons/family-dynamics.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="ai-feed"] img { content: url("/static/ib/icons/family-dynamics.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="switches"] .icon-img img { content: url("/static/ib/icons/settings.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="switches"] img { content: url("/static/ib/icons/settings.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="ai-feed"] .icon-img img { content: url("/static/ib/icons/ai-feed.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="ai-feed"] img { content: url("/static/ib/icons/ai-feed.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="switches"] .icon-img img { content: url("/static/ib/icons/switches.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="switches"] img { content: url("/static/ib/icons/switches.svg"); }
 /* 文件夹里的小图标也换成 IB 线条图（11-01 主页分组） */
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="activity"] img { content: url("/static/ib/icons/activity.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="alarm"] img { content: url("/static/ib/icons/alarm.svg"); }
@@ -430,7 +430,7 @@ html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="mom
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="music-station"] img { content: url("/static/ib/icons/music-station.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="playground"] img { content: url("/static/ib/icons/playground.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="mcp-tools"] img { content: url("/static/ib/icons/mcp-tools.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="travel"] img { content: url("/static/ib/icons/location.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="travel"] img { content: url("/static/ib/icons/travel.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="reading"] img { content: url("/static/ib/icons/reading.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="repair"] img { content: url("/static/ib/icons/repair.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="seeky"] img { content: url("/static/ib/icons/seeky.svg"); }
@@ -444,6 +444,14 @@ html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="wor
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="xhs-lite"] img { content: url("/static/ib/icons/xhs-lite.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="usage"] img { content: url("/static/ib/icons/usage.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="diary"] img { content: url("/static/ib/icons/diary.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="tg-group"] img { content: url("/static/ib/icons/tg-group.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="tg-group"] .icon-img img { content: url("/static/ib/icons/tg-group.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="offsite-backup"] img { content: url("/static/ib/icons/offsite-backup.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="offsite-backup"] .icon-img img { content: url("/static/ib/icons/offsite-backup.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="wallets"] img { content: url("/static/ib/icons/wallets.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="wallets"] .icon-img img { content: url("/static/ib/icons/wallets.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="calendar"] img { content: url("/static/ib/icons/calendar.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="calendar"] .icon-img img { content: url("/static/ib/icons/calendar.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon .folder-img { background: linear-gradient(172deg, rgba(255,255,255,.7), rgba(226,236,250,.75)); }
 html[data-skin="ib"] .folder-sheet { background: rgba(255, 255, 255, 0.86); border: 1px solid var(--ib-glass-line); }
 
@@ -639,5 +647,5 @@ html[data-skin="ib"] .sub-page .settings-dock button.action-btn.primary.primary.
   color: #fff !important;
   border: none !important;
 }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="trpg"] .icon-img img { content: url("/static/ib/icons/ghost-forest.svg"); }
-html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="trpg"] img { content: url("/static/ib/icons/ghost-forest.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="trpg"] .icon-img img { content: url("/static/ib/icons/trpg.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="trpg"] img { content: url("/static/ib/icons/trpg.svg"); }
