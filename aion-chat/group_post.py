@@ -42,6 +42,20 @@ def group_privacy_rule(user_name: str) -> str:
     )
 
 
+GROUP_TURN_STYLE = (
+    "[本轮群聊表达提醒] 像手机群聊一样接话。普通闲聊优先一句，几个字或表情也可以；"
+    "有新话才补充，不逐人回应，不重复观点，不例行写动作描写、心理分析、总结或长篇安慰。"
+    "保留自己的语气；对方明确想听故事、解释、建议，或话题确实需要认真展开时，就自然说完整，不限字数。"
+    "这只是本轮表达方式提醒，不是家人新发的消息。"
+)
+
+
+def append_group_turn_style(messages: list[dict]) -> None:
+    """Append one transient reminder, separate from the authoritative transcript."""
+    if not messages or messages[-1].get("_context") != "group_turn_style":
+        messages.append({"role": "user", "content": GROUP_TURN_STYLE, "_context": "group_turn_style"})
+
+
 def moment_privacy_rule(user_name: str) -> str:
     """朋友圈和评论全家都看得到，口径同家里群。"""
     return (
