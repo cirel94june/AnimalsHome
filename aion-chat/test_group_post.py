@@ -228,3 +228,34 @@ def test_group_style_does_not_leak_into_private_or_moment_rules():
     assert "认真讨论、需要解释或安慰时可以自然展开" in rule
     assert "日常闲聊默认一两句" not in group_post.ability_text("用户")
     assert "日常闲聊默认一两句" not in group_post.moment_privacy_rule("用户")
+
+
+def test_turn_style_is_transient_and_idempotent():
+    from copy import deepcopy
+    original = [{"role": "user", "content": "刚刚发的群聊消息", "attachments": ["/uploads/test.png"]}]
+    expected = deepcopy(original)
+    messages = list(original)
+    group_post.append_group_turn_style(messages)
+    group_post.append_group_turn_style(messages)
+    assert messages[:-1] == expected and original == expected
+    assert messages[-1]["_context"] == "group_turn_style"
+    assert messages[-1]["content"] == group_post.GROUP_TURN_STYLE
+    assert "普通闲聊优先一句" in messages[-1]["content"]
+    assert "不限字数" in messages[-1]["content"]
+
+
+def test_group_style_at_generation_boundary_only():
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(__file__).parent / "routes/chatroom.py").read_text())
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)}
+    for name in ("_reply_aion", "_reply_connor", "_generate_seat_reply"):
+        node = functions[name]
+        calls = [x for x in ast.walk(node) if isinstance(x, ast.Call)
+                 and isinstance(x.func, ast.Name) and x.func.id == "append_group_turn_style"]
+        assert len(calls) == 1
+        if name == "_generate_seat_reply":
+            assert any(isinstance(x, ast.If) and isinstance(x.test, ast.Name)
+                       and x.test.id == "group" and calls[0] in list(ast.walk(x))
+                       for x in ast.walk(node))
+    assert "GROUP_TURN_STYLE" not in group_post.moment_privacy_rule("用户")
