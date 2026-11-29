@@ -28,7 +28,7 @@ router = APIRouter()
 SKIN_PATH = DATA_DIR / "skin.json"
 SKIN_ASSET_DIR = DATA_DIR / "skin"
 STATIC_DIR = BASE_DIR / "static" / "ib"
-ASSET_VERSION = "20261129-distinct-line-icons"
+ASSET_VERSION = "20261129-verified-line-icons"
 
 MAX_SKIN_BYTES = 256 * 1024
 MAX_BG_BYTES = 8 * 1024 * 1024
