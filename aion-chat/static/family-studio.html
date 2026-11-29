@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#dfe9f6"><title>家庭工作室</title><link rel="stylesheet" href="/static/ib/desk.css"><link rel="stylesheet" href="/static/browsing-room.css"><link rel="stylesheet" href="/static/family-studio.css"></head>
+<body><main class="page studio">
+<header class="top-bar"><a class="icon-btn studio-back" href="/" aria-label="返回首页">‹</a><h2>家庭工作室</h2><a class="text-link" href="/repair">施工室 ↗</a></header>
+<p id="notice" class="notice" role="status" hidden></p>
+<section id="pairing" class="panel" hidden><h3>先连接工作室</h3><p class="hint">沿用维修室的设备配对，不需要另设密码。</p><a class="secondary studio-link" href="/repair">前往维修室配对</a><button id="retry" class="secondary" type="button">已配对，重试</button></section>
+<section id="overview" hidden>
+<div class="panel intro"><h3>一起把小家变得更好</h3><p class="hint">每个项目都有自己的任务、灵感和交接。需要施工时，再去施工室。</p></div>
+<div class="section-heading"><h3 class="sec">共同项目</h3><button id="new-project" class="text-btn">＋ 新项目</button></div>
+<div id="projects" class="stack"></div>
+</section>
+<section id="detail" hidden><button id="back-projects" class="text-btn">‹ 共同项目</button><div class="panel intro"><h3 id="project-title"></h3><p class="hint" id="project-description"></p><p class="hint" id="progress-text"></p><progress id="progress" max="1" value="0"></progress></div>
+<div class="section-heading"><h3 class="sec">任务</h3><button id="new-task" class="text-btn">＋ 新任务</button></div><div id="tasks" class="stack"></div>
+<div class="section-heading"><h3 class="sec">公共工作桌</h3><button id="new-note" class="text-btn">＋ 留句话</button></div><div id="notes" class="stack"></div></section>
+</main>
+<dialog id="editor" class="sheet"><div class="sheet-head"><h3 id="editor-title"></h3><button class="icon-btn" type="button" id="close-editor" aria-label="关闭">×</button></div><form id="edit-form"><div id="fields"></div><button class="go" id="submit">保存</button><p class="status" id="editor-status" role="status"></p></form></dialog>
+<script src="/static/family-studio.js" defer></script></body></html>

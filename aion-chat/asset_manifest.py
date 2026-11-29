@@ -56,6 +56,7 @@ _DOCUMENT_ROUTES = {
     "/wallpaper": "wallpaper.html",
     "/playground/explore": "playground.html",
     "/repair": "repair.html",
+    "/family-studio": "family-studio.html",
     "/chatroom": "chatroom.html",
     "/english-corner": "english-corner.html",
     "/doudizhu": "doudizhu.html",

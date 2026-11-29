@@ -308,6 +308,8 @@ app = FastAPI(lifespan=lifespan)
 # 维修室 owns its routes and independent worker; companion chat is unchanged.
 from repair_routes import router as repair_router
 app.include_router(repair_router)
+from studio_routes import app_router as create_studio_router
+app.include_router(create_studio_router())
 
 # Static files keep their existing URLs, so browsers must revalidate them. The
 # Android app additionally uses /api/client-assets to share verified objects
