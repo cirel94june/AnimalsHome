@@ -926,6 +926,8 @@ window.HomeGrid = {
     applyWidgets(list);
   },
   clicksSuppressed() { return Date.now() < suppressClicksUntil; },
+  resizingMetrics() { return { rows: getRowsPerPage(), pitchY: PAGE_ROW_HEIGHT + PAGE_ROW_GAP, gapY: PAGE_ROW_GAP }; },
+  suppressClicks() { suppressClicksUntil = Date.now() + 450; },
 };
 
 function currentPlacement() {
@@ -1693,6 +1695,7 @@ function handleAppKeydown(e) {
 }
 
 function handlePagesPointerDown(e) {
+  if (e.target.closest('.widget-resize-handle')) return;
   if (folderSaving || editingFolders || folderIconDrag) return;
   if (e.button != null && e.button !== 0) return;
   const pages = document.getElementById('appPages');
@@ -1755,7 +1758,12 @@ function handlePagesPointerUp(e) {
 
   if (dragState.active) {
     dragState.lastX = e.clientX; dragState.lastY = e.clientY;
-    endIconDrag(true);
+    const resizeKey = dragState.appId?.startsWith('w:') && Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) < 10 ? dragState.appId.slice(2) : null;
+    endIconDrag(!resizeKey);
+    if (resizeKey) {
+      suppressClicksUntil = Date.now() + 450;
+      window.dispatchEvent(new CustomEvent('home-widget-resize', { detail: { key: resizeKey } }));
+    }
     resetGesture(e.pointerId, pages);
     e.preventDefault();
     return;
