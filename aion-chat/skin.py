@@ -19,7 +19,7 @@ from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from request_limits import read_body_limited, read_upload_limited
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from config import BASE_DIR, DATA_DIR
 
@@ -58,9 +58,41 @@ def save_skin(data: dict[str, Any]) -> None:
     os.replace(tmp, SKIN_PATH)
 
 
+# Compatibility for cached Android/WebView skin CSS. The live skin endpoint
+# already refreshes even on older clients. Use the canonical stylesheet as
+# the only registry, and never persist the generated section as user CSS.
+_ICON_COMPAT_START = "/* IB-managed-icon-mappings:start */"
+_ICON_COMPAT_END = "/* IB-managed-icon-mappings:end */"
+
+
+def strip_managed_icon_css(value: str) -> str:
+    pattern = re.escape(_ICON_COMPAT_START) + r".*?" + re.escape(_ICON_COMPAT_END) + r"\n?"
+    return re.sub(pattern, "", value, flags=re.S)
+
+
+def icon_compat_css() -> str:
+    lines = (STATIC_DIR / "ib-skin.css").read_text(encoding="utf-8").splitlines()
+    prefix = 'html[data-skin="ib"]:not([data-ib-icons="original"]) '
+    rules = [
+        line for line in lines
+        if line.startswith(prefix)
+        and "data-app-id=" in line
+        and ' { content: url("/static/ib/icons/' in line
+    ]
+    return "\n".join([_ICON_COMPAT_START, *rules, _ICON_COMPAT_END]) + "\n"
+
+
+def skin_response(data: dict[str, Any]) -> dict[str, Any]:
+    result = dict(data)
+    custom = result.get("custom_css")
+    if custom is None or isinstance(custom, str):
+        result["custom_css"] = icon_compat_css() + strip_managed_icon_css(custom or "")
+    return result
+
+
 @router.get("/api/skin")
 async def get_skin():
-    return load_skin()
+    return JSONResponse(skin_response(load_skin()), headers={"Cache-Control": "no-store"})
 
 
 @router.put("/api/skin")
@@ -72,10 +104,13 @@ async def put_skin(request: Request):
         raise HTTPException(400, "格式不正确")
     if not isinstance(data, dict):
         raise HTTPException(400, "格式不正确")
+    custom = data.get("custom_css")
+    if isinstance(custom, str):
+        data["custom_css"] = strip_managed_icon_css(custom)
     data["version"] = 1
     data["updated_at"] = time.time()
     save_skin(data)
-    return data
+    return skin_response(data)
 
 
 @router.post("/api/skin/background")
