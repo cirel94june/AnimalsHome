@@ -34,6 +34,8 @@
   var calendarDays = {};  // 小日历：这个月每天的心情和聊天条数
   var spend = null;  // 今天的模型花费：超过「用量」页设的提醒线时首页显示一行
   var root = null;
+  var deskWritePending = false;
+  var deskRevision = 0;
 
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -81,13 +83,19 @@
     };
   }
 
-  function saveDesk() {
-    skin.desk = desk;
-    if (window.IBSkin) window.IBSkin.commit(skin);
-    return fetch('/api/skin', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(skin) })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (saved) { if (saved) skin = saved; })
-      .catch(function () {});
+  async function saveDesk(next) {
+    if (deskWritePending) throw new Error('正在保存，请稍后再试');
+    deskWritePending = true;
+    deskRevision++;
+    try {
+      var r = await fetch('/api/skin/desk', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
+      if (!r.ok) throw new Error('保存失败（' + r.status + '），请重试');
+      var saved = await r.json();
+      if (!saved || !saved.desk) throw new Error('服务器未确认保存');
+      skin = saved;
+      desk = normalizeDesk(saved.desk);
+      if (window.IBSkin) window.IBSkin.commit(skin);
+    } finally { deskWritePending = false; }
   }
 
   // ── 角色 ──
@@ -331,6 +339,7 @@
   }
 
   function openSettings() {
+    if (document.getElementById('ib-wlist')) return;
     var draft = clone(desk);
     var order = draft.widgets.slice();
     Object.keys(SMALL).forEach(function (k) { if (order.indexOf(k) === -1) order.push(k); });
@@ -350,7 +359,7 @@
       '<div class="sec"><b>AI</b><div class="hint">头像、签名、相遇的日子都在 AI 名片里设置；相遇卡点一下就能切换到下一位。</div>' +
       '<div class="acts" style="margin-top:6px"><a class="btn" href="/ai-cards">打开 AI 名片</a></div></div>' +
       '<div class="sec"><b>外观</b><div class="acts" style="margin-top:6px"><a class="btn" href="/skin">打开美化工作台</a></div></div>' +
-      '<div class="acts"><button type="button" data-x="cancel">取消</button><button type="button" class="primary" data-x="save">保存</button></div>');
+      '<p class="desk-save-status" role="status"></p><div class="acts desk-settings-actions"><button type="button" data-x="cancel">取消</button><button type="button" class="primary" data-x="save">保存</button></div>');
     var $ = function (s) { return box.querySelector(s); };
 
     function drawList() {
@@ -363,8 +372,8 @@
           return out;
         }
         var row = el('div', 'wrow ib-wrow', '<span class="grip" aria-label="拖动排序">≡</span><input type="checkbox"' + (on[k] ? ' checked' : '') + '>' +
-          '<span class="wname">' + SMALL[k].name + '</span><select class="size-w" aria-label="' + SMALL[k].name + '宽度">' + options(limits.minW, span.w, '宽') +
-          '</select><select class="size-h" aria-label="' + SMALL[k].name + '高度">' + options(limits.minH, span.h, '高') + '</select>');
+          '<span class="wname">' + SMALL[k].name + '</span><label class="widget-size-choice">宽<select class="size-w" aria-label="' + SMALL[k].name + '宽度">' + options(limits.minW, span.w, '格') +
+          '</select></label><label class="widget-size-choice">高<select class="size-h" aria-label="' + SMALL[k].name + '高度">' + options(limits.minH, span.h, '格') + '</select></label>');
         row.dataset.k = k;
         row.querySelector('input').onchange = function () { on[k] = this.checked; };
         function resize() { draft.sizes[k] = { w: Number(row.querySelector('.size-w').value), h: Number(row.querySelector('.size-h').value) }; }
@@ -434,16 +443,29 @@
         .catch(function (err) { alert('上传失败：' + err.message); });
     };
     $('[data-x="cancel"]').onclick = function () { box.parentNode.remove(); };
-    $('[data-x="save"]').onclick = function () {
+    $('[data-x="save"]').onclick = async function () {
+      if (deskWritePending) return;
       var bday = $('#ib-bday').value.trim().replace(/^(\d)-/, '0$1-').replace(/-(\d)$/, '-0$1');
       if (bday && !MD.test(bday)) { alert('生日格式是 月-日，例如 03-14'); return; }
       draft.birthday = bday;
       draft.deco.text = $('#ib-deco-text').value.trim();
       draft.widgets = order.filter(function (k) { return on[k]; });
-      desk = normalizeDesk(draft);
-      photoPick = null;
-      saveDesk(); render(); box.parentNode.remove();
-      loadForWidgets();
+      var controls = Array.from(box.querySelectorAll('button,input,select,textarea'));
+      var disabled = controls.map(function (c) { return c.disabled; });
+      controls.forEach(function (c) { c.disabled = true; });
+      var status = box.querySelector('.desk-save-status');
+      status.textContent = '正在保存…';
+      try {
+        await saveDesk(normalizeDesk(draft));
+        photoPick = null;
+        render();
+        box.parentNode.remove();
+        loadForWidgets();
+      } catch (error) {
+        status.textContent = error.message || '保存失败，请重试';
+      } finally {
+        controls.forEach(function (c, i) { c.disabled = disabled[i]; });
+      }
     };
   }
 
@@ -484,8 +506,10 @@
         if (list.length < 2) { location.href = '/ai-cards'; return; }
         var cur = meetActor();
         var i = list.indexOf(cur);
-        desk.meet_actor = list[(i + 1) % list.length].id;
-        saveDesk(); render();
+        if (deskWritePending) return;
+        var next = clone(desk);
+        next.meet_actor = list[(i + 1) % list.length].id;
+        saveDesk(next).then(render).catch(function () { alert('相遇卡保存失败，请重试'); });
       }
     }); });
   }
@@ -554,6 +578,8 @@
     desk = normalizeDesk(skin.desk);
     render();
     bind();
+    var sizeEntry = document.getElementById('widgetSizeEntry');
+    if (sizeEntry) { sizeEntry.hidden = false; sizeEntry.onclick = openSettings; }
     setInterval(tick, 10000);
 
     fetch('/api/actors', { cache: 'no-store' })
@@ -564,9 +590,10 @@
     loadSpend();
     setInterval(function () { loadNotes(); loadSpend(); }, 60000);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { loadNotes(); loadSpend(); } });
+    var initialRevision = deskRevision;
     fetch('/api/skin', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (s) { if (s) { skin = s; desk = normalizeDesk(s.desk); render(); loadForWidgets(); } })
+      .then(function (s) { if (s && !deskWritePending && initialRevision === deskRevision) { skin = s; desk = normalizeDesk(s.desk); render(); loadForWidgets(); } })
       .catch(function () {});
     loadForWidgets();
   }
