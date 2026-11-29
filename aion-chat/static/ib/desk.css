@@ -353,3 +353,9 @@ html[data-skin="ib"] .app-pages { flex-shrink: 0; min-height: calc(2 * 82px + 14
 .ib-sheet .widget-size-choice select { min-width:44px; width:auto; margin:0; padding:7px 3px; }
 .ib-sheet .desk-settings-actions { position:sticky; bottom:-18px; background:rgba(242,247,253,.96); padding:8px 0; }
 .ib-sheet .desk-save-status { color:#9d3939; font-size:12px; }
+
+/* Resize affordance is only displayed after a stationary widget long press. */
+.widget-slot .widget-resize-selected { outline:2px solid #628fbf; outline-offset:-2px; }
+.widget-resize-handle { position:absolute; right:3px; bottom:3px; z-index:5; width:34px; height:34px; border-radius:11px; border:1px solid #fff; color:white; background:#527fae; box-shadow:0 2px 8px #26466a44; font-size:23px; font-weight:bold; line-height:1; touch-action:none; cursor:nwse-resize; padding:0; }
+.widget-resize-hint { position:absolute; left:6px; bottom:6px; z-index:4; border-radius:8px; background:#527fae; color:#fff; padding:3px 7px; font-size:12px; pointer-events:none; }
+.widget-resize-preview { position:fixed; z-index:3100; box-sizing:border-box; border:2px dashed #527fae; background:#b2cbea66; color:#234b73; border-radius:18px; display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:600; pointer-events:none; }
