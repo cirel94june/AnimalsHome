@@ -50,6 +50,11 @@ def _connect() -> sqlite3.Connection:
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bot_model_control (
+            actor TEXT PRIMARY KEY, route TEXT NOT NULL DEFAULT 'default', model TEXT NOT NULL DEFAULT '',
+            revision INTEGER NOT NULL DEFAULT 0, inventory TEXT NOT NULL DEFAULT '{}',
+            seen_at REAL NOT NULL DEFAULT 0, applied_revision INTEGER NOT NULL DEFAULT -1
+        );
         CREATE TABLE IF NOT EXISTS family_bots (sender_id TEXT PRIMARY KEY, actor TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS messages (
             chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, ts REAL NOT NULL,
@@ -326,3 +331,104 @@ async def api_bring_home(request: Request):
     except (TypeError, ValueError):
         raise HTTPException(400, "格式不正确") from None
     return {"ok": True, "count": count}
+
+
+# ── TG bot model control: only model IDs and route slots, never provider credentials ──
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+\-]{0,159}$")
+_MODEL_SEATS = ("aion", "connor", "ai3")
+
+
+def _model_id(value):
+    if not isinstance(value, str) or not _MODEL_ID.fullmatch(value):
+        raise HTTPException(400, "模型 ID 格式不正确")
+    return value
+
+
+def _model_inventory(value):
+    if not isinstance(value, dict) or set(value) - {"primary", "backup"}:
+        raise HTTPException(400, "线路列表格式不正确")
+    result = {}
+    for route, models in value.items():
+        if not isinstance(models, list) or not 1 <= len(models) <= 32:
+            raise HTTPException(400, "模型列表格式不正确")
+        result[route] = list(dict.fromkeys(_model_id(m) for m in models))
+    return result
+
+
+def _model_row(row, actor):
+    if row is None:
+        return {"actor": actor, "route": "default", "model": "", "revision": 0,
+                "inventory": {}, "seen_at": 0, "applied_revision": -1}
+    return {"actor": actor, "route": row["route"], "model": row["model"],
+            "revision": row["revision"], "inventory": json.loads(row["inventory"]),
+            "seen_at": row["seen_at"], "applied_revision": row["applied_revision"]}
+
+
+def model_control_list():
+    from contextlib import closing
+    with closing(_connect()) as conn:
+        rows = {r["actor"]: r for r in conn.execute("SELECT * FROM bot_model_control")}
+        return [_model_row(rows.get(actor), actor) for actor in _MODEL_SEATS]
+
+
+def model_control_poll(actor, inventory, applied_revision):
+    from contextlib import closing
+    if actor not in _MODEL_SEATS:
+        raise HTTPException(403, "这位成员未接入")
+    inventory = _model_inventory(inventory)
+    if type(applied_revision) is not int or not -1 <= applied_revision <= 2**31 - 1:
+        raise HTTPException(400, "版本格式不正确")
+    with closing(_connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT OR IGNORE INTO bot_model_control(actor) VALUES(?)", (actor,))
+        row = conn.execute("SELECT * FROM bot_model_control WHERE actor=?", (actor,)).fetchone()
+        ack = applied_revision if applied_revision == row["revision"] and (
+            row["route"] == "default" or row["route"] in inventory) else -1
+        conn.execute("UPDATE bot_model_control SET inventory=?,seen_at=?,applied_revision=? WHERE actor=?",
+                     (json.dumps(inventory), time.time(), ack, actor))
+        return {"route": row["route"], "model": row["model"], "revision": row["revision"]}
+
+
+def model_control_set(actor, route, model, revision):
+    from contextlib import closing
+    if actor not in _MODEL_SEATS or route not in ("default", "primary", "backup"):
+        raise HTTPException(400, "成员或线路不正确")
+    if type(revision) is not int or not 0 <= revision < 2**31 - 1:
+        raise HTTPException(400, "版本格式不正确")
+    model = "" if route == "default" else _model_id(model)
+    with closing(_connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM bot_model_control WHERE actor=?", (actor,)).fetchone()
+        if row is None or not row["seen_at"]:
+            raise HTTPException(409, "bot 尚未接入模型管理")
+        if row["revision"] != revision:
+            raise HTTPException(409, "模型设置已变化，请刷新")
+        inventory = json.loads(row["inventory"])
+        if route != "default" and route not in inventory:
+            raise HTTPException(400, "bot 未配置该线路")
+        if (route, model) != (row["route"], row["model"]):
+            conn.execute("UPDATE bot_model_control SET route=?,model=?,revision=revision+1,applied_revision=-1 WHERE actor=?",
+                         (route, model, actor))
+        return _model_row(conn.execute("SELECT * FROM bot_model_control WHERE actor=?", (actor,)).fetchone(), actor)
+
+
+@router.post("/api/outing/tg-group/model-control")
+async def api_bot_model_control(request: Request):
+    actor = _actor(request)
+    body = await _json(request)
+    return await asyncio.to_thread(model_control_poll, actor, body.get("inventory"), body.get("applied_revision", -1))
+
+
+@router.get("/api/tg-group/model-control")
+async def api_model_control_list():
+    return {"bots": await asyncio.to_thread(model_control_list)}
+
+
+@router.post("/api/tg-group/model-control")
+async def api_model_control_set(request: Request):
+    # Same owner-only access gate as the existing TG page; JSON-only to prevent form submissions.
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, "需要 JSON 请求")
+    body = await _json(request)
+    return await asyncio.to_thread(model_control_set, body.get("actor"), body.get("route"),
+                                   body.get("model"), body.get("revision"))
