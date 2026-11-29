@@ -91,6 +91,9 @@ def _iter_client_assets():
     for path in static_dir.rglob("*"):
         if path.is_file() and path.suffix.lower() in {".js", ".css", ".json"}:
             yield "/static/" + path.relative_to(static_dir).as_posix(), path, "frontend"
+        elif path.is_file() and path.suffix.lower() == ".svg" and path.parent == static_dir / "ib" / "icons":
+            # Desktop line icons are application-owned, not user uploads.
+            yield "/static/" + path.relative_to(static_dir).as_posix(), path, "visual"
 
     for directory, prefix in ((BASE_DIR / "entertainment", "/entertainment-assets/"),
                               (pool, "/billiards-assets/")):
