@@ -114,7 +114,7 @@ async def choose_place(actor: str, *, where: str, named: str = "", wish: str = "
         hint += f"\n小猫说：{wish}"
     raw = await _write(actor, (
         "[选旅行目的地]\n" + hint +
-        "\n地名要具体到能在地图上查到（写「城市 + 地点」），不要虚构。只返回 JSON。\n"
+        "\n地名要具体到能在地图上查到（写「地点，城市，国家」，同一国家和城市内的真实地点），不要虚构。只返回 JSON。\n"
         '格式：{"place":"地名","why":"一句话：为什么想去"}'
     ), model)
     data = autonomy._json_extract(raw)
@@ -194,6 +194,8 @@ def _place_source(place: travel_places.Place) -> dict:
     return {
         "title": place.name, "url": place.wiki_url, "place": place.label,
         "intro": place.intro, "weather": place.weather, "local_time": place.local_time,
+        "country": place.country, "country_code": place.country_code,
+        "latitude": place.latitude, "longitude": place.longitude,
         "photos": [{"path": p["path"], "credit": p.get("credit", "")} for p in place.photos],
     }
 
@@ -259,6 +261,8 @@ async def _lookup_place(place_name: str, model: dict) -> travel_places.Place:
         place = await travel_places.lookup(query)
     except ValueError:
         raise ValueError(f"没找到「{place_name}」这个地方") from None
+    if not travel_places.country_matches(place, travel_places.explicit_country(place_name)):
+        raise ValueError(f"没找到「{place_name}」这个地方（国家不匹配）")
     # 地图只给了英文名、原来写的是中文时，显示原来那整串（不按空格猜哪段是地点，Codex §108 M1：会把多词地名截坏）；
     # 原来就是英文写的，用地图查到的名字
     if not travel_places._has_cjk(place.name) and travel_places._has_cjk(place_name):
