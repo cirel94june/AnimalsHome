@@ -70,29 +70,29 @@ def create_router(access, names_provider, db_path):
         return FileResponse(Path(__file__).parent / "static" / "family-studio.html",
                             headers={"Cache-Control": "no-store"})
 
-    @router.get("/api/studio/projects")
+    @router.get("/api/repair/studio/projects")
     def projects(svc=Depends(service)):
         return {"projects": svc.list_projects(), "members": names()}
 
-    @router.post("/api/studio/projects", status_code=201)
+    @router.post("/api/repair/studio/projects", status_code=201)
     def create(body: ProjectBody, svc=Depends(service)):
         return {"id": call(svc.create_project, body.title, body.description)}
 
-    @router.get("/api/studio/projects/{project_id}")
+    @router.get("/api/repair/studio/projects/{project_id}")
     def detail(project_id: str, svc=Depends(service)):
         return call(svc.project, project_id)
 
-    @router.post("/api/studio/projects/{project_id}/tasks", status_code=201)
+    @router.post("/api/repair/studio/projects/{project_id}/tasks", status_code=201)
     def task(project_id: str, body: TaskBody, svc=Depends(service)):
         if body.owner not in names():
             raise HTTPException(422, "请选择现有成员。")
         return {"id": call(svc.create_task, project_id, body.title, body.owner)}
 
-    @router.patch("/api/studio/tasks/{task_id}")
+    @router.patch("/api/repair/studio/tasks/{task_id}")
     def update(task_id: str, body: UpdateBody, svc=Depends(service)):
         return {"revision": call(svc.update_task, task_id, body.revision, body.status, body.result)}
 
-    @router.post("/api/studio/projects/{project_id}/notes", status_code=201)
+    @router.post("/api/repair/studio/projects/{project_id}/notes", status_code=201)
     def note(project_id: str, body: NoteBody, svc=Depends(service)):
         return {"id": call(svc.add_note, project_id, body.kind, body.body, body.task_id)}
 

@@ -13,7 +13,7 @@
   }
   function showNotice(text) { $("notice").textContent=text; $("notice").hidden=!text; }
   async function api(path, method="GET", body) {
-    const response = await fetch("/api/studio"+path, {
+    const response = await fetch("/api/repair/studio"+path, {
       method, credentials:"same-origin", cache:"no-store",
       headers:{"X-Repair-Request":"1", ...(body ? {"Content-Type":"application/json"} : {})},
       ...(body ? {body:JSON.stringify(body)} : {})

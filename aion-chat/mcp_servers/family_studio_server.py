@@ -14,9 +14,9 @@ from studio_service import Principal, StudioService
 from studio_tools import StudioTools
 
 
-def build_server(tools):
+def build_server(tools, **server_options):
     from mcp.server.fastmcp import FastMCP
-    server = FastMCP("Family Studio")
+    server = FastMCP("Family Studio", **server_options)
     descriptions = {
         "list_projects": "List shared projects.",
         "read_project": "Read a project, including tasks and discussion.",

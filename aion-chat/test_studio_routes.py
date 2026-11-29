@@ -33,24 +33,24 @@ class StudioHTTPTest(unittest.TestCase):
         self.headers = {"x-test-paired":"1","x-repair-request":"1"}
 
     def test_unpaired_does_not_open_database(self):
-        self.assertEqual(self.client.get("/api/studio/projects").status_code, 401)
+        self.assertEqual(self.client.get("/api/repair/studio/projects").status_code, 401)
         self.assertFalse(self.path.exists())
-        self.assertEqual(self.client.post("/api/studio/projects", json={"title":"No"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/repair/studio/projects", json={"title":"No"}).status_code, 401)
 
     def test_mutation_guard_and_forgery(self):
-        url = "/api/studio/projects"
+        url = "/api/repair/studio/projects"
         self.assertEqual(self.client.post(url, headers={"x-test-paired":"1"}, json={"title":"No"}).status_code, 403)
         self.assertEqual(self.client.post(url, headers=self.headers, json={"title":"No","actor":"member"}).status_code, 422)
 
     def test_full_project_flow(self):
         c, h = self.client, self.headers
-        r = c.post("/api/studio/projects", headers=h, json={"title":"Browser"})
+        r = c.post("/api/repair/studio/projects", headers=h, json={"title":"Browser"})
         self.assertEqual(r.status_code, 201, r.text)
-        p = "/api/studio/projects/" + r.json()["id"]
+        p = "/api/repair/studio/projects/" + r.json()["id"]
         self.assertEqual(c.post(p+"/tasks",headers=h,json={"title":"Share","owner":"unknown"}).status_code,422)
         t = c.post(p+"/tasks",headers=h,json={"title":"Share","owner":"member"})
         self.assertEqual(t.status_code,201,t.text)
-        url="/api/studio/tasks/"+t.json()["id"]
+        url="/api/repair/studio/tasks/"+t.json()["id"]
         self.assertEqual(c.patch(url,headers=h,json={"revision":0,"status":"doing"}).status_code,200)
         self.assertEqual(c.patch(url,headers=h,json={"revision":0,"status":"done","result":"Tested"}).status_code,409)
         self.assertEqual(c.patch(url,headers=h,json={"revision":1,"status":"done"}).status_code,422)
@@ -61,4 +61,4 @@ class StudioHTTPTest(unittest.TestCase):
         self.assertEqual(r.headers["cache-control"],"no-store")
         self.assertEqual(r.json()["notes"][0]["author"],"user")
         self.assertEqual(r.json()["tasks"][0]["status"],"done")
-        self.assertNotIn("system", c.get("/api/studio/projects",headers=h).json()["members"])
+        self.assertNotIn("system", c.get("/api/repair/studio/projects",headers=h).json()["members"])
