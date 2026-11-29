@@ -114,6 +114,15 @@ def _has_cjk(text: str) -> bool:
     return any("\u4e00" <= ch <= "\u9fff" for ch in text or "")
 
 
+def _amap_matches_query(query: str, *labels: str) -> bool:
+    """高德可能模糊返回无关国内地点；必须有真实返回的名称或地址支持原查询。"""
+    import re
+    def normalize(value: str) -> str:
+        return re.sub(r"[\s,，、·]+", "", value).casefold()
+    needle = normalize(query)
+    return bool(needle and any(needle in normalize(label) for label in labels if isinstance(label, str)))
+
+
 def _amap_point(location: str) -> tuple[float, float] | None:
     try:
         lng, lat = (float(v) for v in str(location).split(",", 1))
@@ -130,7 +139,7 @@ async def _geocode_amap(client: httpx.AsyncClient, name: str, key: str) -> Place
     data = r.json()
     for g in (data.get("geocodes") or []) if str(data.get("status")) == "1" else []:
         point = _amap_point(g.get("location"))
-        if point:
+        if point and _amap_matches_query(name, g.get("formatted_address", "")):
             region = g.get("province") or ""
             city = g.get("city") if isinstance(g.get("city"), str) else ""
             return Place(name=name, country="中国", region=city or region,
@@ -141,7 +150,8 @@ async def _geocode_amap(client: httpx.AsyncClient, name: str, key: str) -> Place
     data = r.json()
     for poi in (data.get("pois") or []) if str(data.get("status")) == "1" else []:
         point = _amap_point(poi.get("location"))
-        if point:
+        if point and _amap_matches_query(name, poi.get("name", ""),
+                                         "".join(str(poi.get(k) or "") for k in ("pname", "cityname", "adname", "address", "name"))):
             city = poi.get("cityname") if isinstance(poi.get("cityname"), str) else ""
             return Place(name=poi.get("name") or name, country="中国",
                          region=city or (poi.get("pname") if isinstance(poi.get("pname"), str) else ""),
