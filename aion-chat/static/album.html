@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="album-header">
-    <button id="backButton" class="icon-button" type="button" aria-label="返回首页">‹</button>
+    <a id="backButton" class="icon-button" href="/" data-home-route="/" aria-label="返回桌面">‹</a>
     <div class="heading"><h1>相册</h1><p id="photoCount">收藏日常里的每一帧</p></div>
     <button id="selectButton" type="button" aria-pressed="false">选择</button>
     <button id="uploadButton" class="primary" type="button">＋ 上传照片</button>
@@ -106,6 +106,7 @@
     <div class="dialog-actions"><button id="cancelRemoveButton" type="button">取消</button><button id="confirmRemoveButton" class="danger" type="button">确认移出</button></div>
   </dialog>
   <script src="/static/theme.js"></script>
+  <script src="/static/studio-nav.js"></script>
   <script src="/static/album.js"></script>
 </body>
 </html>

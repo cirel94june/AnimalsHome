@@ -5945,6 +5945,10 @@ function handleNativeBack() {
       returnFromToyControls();
       return 'handled';
     }
+    if (path === '/repair') {
+      openSubPage('/family-studio');
+      return 'handled';
+    }
     // 在其他功能页 → 回到 Home
     if (path === '/taobao') {
       try { if (activeSubPageFrame?.contentWindow?.handleTaobaoBack?.()) return 'handled'; } catch(e) {}
@@ -5972,6 +5976,7 @@ window.addEventListener('popstate', function(e) {
       try { if (activeSubPageFrame?.contentWindow?.handleLoungeBoardBack?.()) return; } catch(e) {}
     }
     if (/^\/(?:toys(?:\/|$)|whisper$)/.test(path)) returnFromToyControls();
+    else if (path === '/repair') openSubPage('/family-studio');
     else if (path !== '/') navigateToHome();
     else closeSubPage();
   }

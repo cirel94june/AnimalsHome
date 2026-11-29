@@ -554,11 +554,9 @@
   $('searchInput').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadPhotos(), 250); };
   $('refreshButton').onclick = () => loadPhotos();
   $('loadMoreButton').onclick = () => loadPhotos(true);
-  $('backButton').onclick = () => {
-    if (window.handleAlbumBack()) return;
-    if (window.parent !== window && typeof window.parent.navigateToHome === 'function') window.parent.navigateToHome();
-    else location.href = '/';
-  };
+  $('backButton').addEventListener('click', event => {
+    if (window.handleAlbumBack()) event.preventDefault();
+  });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && state.selecting && !document.querySelector('dialog[open]')) {
       event.preventDefault(); setSelection(false); return;
