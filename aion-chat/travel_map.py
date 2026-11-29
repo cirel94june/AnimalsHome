@@ -136,14 +136,11 @@ def build_pins(cards: list[dict[str, Any]], geo: dict[str, Any], mine: list[dict
 
 
 def _queries(label: str) -> list[str]:
-    """老记录的地名：「京都 鴨川三条大橋，宁德市，中国」后面的市是当时查错的，所以先只用第一段，由细到粗。"""
+    """补坐标时保留原完整标签；有国家的记录绝不能去掉国家后模糊匹配。"""
     parts = [p.strip() for p in re.split(r"[，,]", re.sub(r";[^，]*", "", label)) if p.strip()]
     if not parts:
         return []
-    head = re.sub(r"[（(][^）)]*[）)]", " ", parts[0]).replace("+", " ")
-    words = head.split()
-    tries = [" ".join(words), " ".join(words[:2]), words[0] if words else ""] + parts[1:2]
-    return list(dict.fromkeys(t for t in tries if t))
+    return [ "，".join(parts) ]
 
 
 async def _fill_missing(labels: list[str]) -> None:
@@ -157,8 +154,9 @@ async def _fill_missing(labels: list[str]) -> None:
                 except Exception as error:
                     log.info("[地图] 补坐标失败：%s", type(error).__name__)
                     failed = True
-                if found:
+                if found and travel_places.country_matches(found, travel_places.explicit_country(label)):
                     break
+                found = None
                 await asyncio.sleep(GEO_GAP)
             if failed and not found:
                 continue  # 网络问题不算查不到，下次打开地图再试
