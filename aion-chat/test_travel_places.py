@@ -200,7 +200,7 @@ def test_osm_wins_so_foreign_names_are_not_fuzzy_matched_in_china(net, monkeypat
 
 
 def test_amap_is_used_for_chinese_names_osm_cannot_find(net, monkeypatch):
-    seen = _amap_net(monkeypatch, geo=[{"location": "100.22,25.59", "province": "云南省", "city": "大理白族自治州"}])
+    seen = _amap_net(monkeypatch, geo=[{"location": "100.22,25.59", "province": "云南省", "city": "大理白族自治州", "formatted_address": "云南省大理白族自治州大理古城"}])
     place = asyncio.run(tp.lookup("大理古城"))
     assert place.label == "大理古城，大理白族自治州，中国" and place.longitude == 100.22
     assert any("amap" in u for u in seen)
@@ -226,3 +226,14 @@ def test_amap_failure_log_never_contains_the_key(net, monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger="travel_places"):
         asyncio.run(tp.lookup("大理"))
     assert "高德查地名失败" in caplog.text and "SECRET-AMAP-KEY" not in caplog.text
+
+
+
+def test_unrelated_amap_results_do_not_mask_global_geocoder(net, monkeypatch):
+    seen = _amap_net(monkeypatch, geo=[{"location": "109.6,23.1", "province": "广西", "city": "贵港市",
+                                        "formatted_address": "广西贵港市"}],
+                     poi=[{"name": "三条街", "location": "119.5,26.7", "cityname": "宁德市"}])
+    place = asyncio.run(tp.lookup("京都 鸭川"))
+    assert place.country == "日本"
+    assert any("amap" in u for u in seen)
+    assert any("geocoding-api.open-meteo.com" in u for u in seen)
