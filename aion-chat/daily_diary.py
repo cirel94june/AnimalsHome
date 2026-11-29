@@ -140,8 +140,14 @@ async def _materials(actor, now, user_name):
             lines.append(f"【{stamp(lower)}—{stamp(upper)}】")
             lines.extend(balanced_lines(bucket, 2600))
     async with get_db() as db:
+        from autonomy_state import seeky_pet_enabled
+        # Keep historical records; do not feed retired pet events into fresh diaries.
+        event_filter = "" if seeky_pet_enabled() else (
+            " AND action!='seeky_interaction' AND NOT (action='select' AND "
+            "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.selected_action') END,'')='seeky_interaction')"
+        )
         cur = await db.execute("SELECT created_at,title,detail FROM idle_events WHERE actor=? AND created_at>=? "
-                               "AND created_at<=? ORDER BY created_at DESC LIMIT 12",(actor,start,now))
+                               "AND created_at<=?"+event_filter+" ORDER BY created_at DESC LIMIT 12",(actor,start,now))
         events = await cur.fetchall()
         cur = await db.execute("SELECT created_at,author,content FROM moments WHERE created_at>=? AND created_at<=? "
                                "ORDER BY created_at DESC LIMIT 10",(start,now))
