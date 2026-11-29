@@ -268,6 +268,33 @@ class HomeLayoutUpdate(BaseModel):
     positions: Dict[str, Any] = Field(default_factory=dict)
     # 主页「旧排法换成新的文件夹默认排法」那一次保存：服务器上已经有文件夹排法时不覆盖
     migration: bool = False
+    folders: Optional[list[Dict[str, Any]]] = None
+    folder_revision: Optional[int] = None
+
+
+def _normalize_home_folders(value: Any) -> list[dict]:
+    import re
+    if not isinstance(value, list) or len(value) > 32:
+        raise ValueError("文件夹数量不合法")
+    folders, ids, assigned = [], set(), set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("文件夹格式不合法")
+        ident, name, apps = item.get("id"), item.get("name"), item.get("apps")
+        if not isinstance(ident, str) or not re.fullmatch(r"folder-[a-zA-Z0-9_-]{1,64}", ident) or ident in ids:
+            raise ValueError("文件夹 ID 不合法")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 24:
+            raise ValueError("文件夹名称不合法")
+        if not isinstance(apps, list) or len(apps) > 128:
+            raise ValueError("应用列表不合法")
+        for app in apps:
+            if not isinstance(app, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", app) or app.startswith("folder-") or app in assigned:
+                raise ValueError("应用重复或 ID 不合法")
+            assigned.add(app)
+        ids.add(ident)
+        folders.append({"id": ident, "name": name.strip(), "apps": apps})
+    return folders
+
 
 def _normalize_home_layout(payload: Any) -> Dict[str, Any]:
     positions = payload.get("positions", {}) if isinstance(payload, dict) else {}
@@ -282,7 +309,15 @@ def _normalize_home_layout(payload: Any) -> Dict[str, Any]:
                 continue
             if 0 <= cell_index <= 4095:
                 normalized[app_id] = cell_index
-    return {"version": 2, "positions": normalized}
+    result = {"version": 2, "positions": normalized}
+    if isinstance(payload, dict) and isinstance(payload.get("folders"), list):
+        try:
+            result["folders"] = _normalize_home_folders(payload["folders"])
+            result["folder_revision"] = max(1, int(payload.get("folder_revision") or 1))
+        except (ValueError, TypeError, OverflowError):
+            result.pop("folders", None)
+            result.pop("folder_revision", None)
+    return result
 
 @router.get("/api/home/layout")
 async def get_home_layout():
@@ -292,10 +327,23 @@ async def get_home_layout():
 async def update_home_layout(body: HomeLayoutUpdate):
     payload = body.model_dump() if hasattr(body, "model_dump") else body.dict()
     current = _normalize_home_layout(SETTINGS.get("home_layout", {}))
-    if payload.get("migration") and any(key.startswith("folder-") for key in current["positions"]):
+    if payload.get("migration") and ("folders" in current or any(key.startswith("folder-") for key in current["positions"])):
         # 迁移保存晚到了：别处已经存了新排法，不能被默认排法盖掉（Codex §109 M1）
         return {"ok": True, "layout": current, "skipped": "already_migrated"}
-    layout = _normalize_home_layout(payload)
+    revision = current.get("folder_revision", 0)
+    if ("folders" in current or body.folders is not None or body.folder_revision is not None) and body.folder_revision != revision:
+        raise HTTPException(409, "桌面分类已更新，请刷新后再整理")
+    layout = _normalize_home_layout({"positions": body.positions})
+    if body.folders is not None:
+        try:
+            folders = _normalize_home_folders(body.folders)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        layout["folders"] = folders
+        layout["folder_revision"] = revision + int(folders != current.get("folders"))
+    elif "folders" in current:
+        layout["folders"] = current["folders"]
+        layout["folder_revision"] = revision
     SETTINGS["home_layout"] = layout
     save_settings(SETTINGS)
     return {"ok": True, "layout": layout}

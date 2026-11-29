@@ -364,6 +364,20 @@ html[data-skin="ib"] .home-feed-card { color: var(--ib-tx); border-color: var(--
 .folder-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 6px; }
 .folder-grid .app-icon .icon-label { display: block; }
 
+.home-layout-edit { align-self: center; display:block; margin: 2px auto 6px; padding: 4px 12px; font: inherit; font-size:12px; color: inherit; background: rgba(255,255,255,.38); border:1px solid rgba(150,170,200,.28); border-radius:12px; cursor:pointer; }
+.folder-editor-sheet { touch-action: pan-y; color:#233955; max-height:85dvh; width:min(440px,100%); }
+.folder-editor-hint { font-size:12px; opacity:.8; margin-bottom:10px; }
+.folder-editor-row { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:13px; }
+.folder-editor-row input,.folder-editor-row select { flex:1; min-width:0; padding:7px; background:rgba(255,255,255,.8); color:#233955; border:1px solid #cad6e5; border-radius:8px; font:inherit; }
+.folder-editor-row span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.folder-editor-sheet button { padding:6px 10px; border:1px solid #cad6e5; border-radius:9px; background:#eef4fb; color:#233955; font:inherit; font-size:12px; }
+.folder-editor-sheet button:disabled { opacity:.5; }
+.folder-editor-sheet h4 { margin:14px 0 6px; }
+.folder-editor-actions { position:sticky; bottom:0; display:flex; flex-wrap:wrap; gap:8px; padding:10px 0; background:rgba(245,249,255,.95); }
+.folder-editor-actions button { flex:1; }
+#folderEditorStatus { flex-basis:100%; font-size:12px; color:#9d3939; }
+#folderEditorStatus:empty { display:none; }
+
 /* ── 红点徽章 ── */
 .badge-dot {
   position: absolute;
@@ -648,6 +662,7 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
       <div class="app-pages-track" id="appPagesTrack"></div>
     </div>
     <div class="page-dots" id="pageDots" aria-label="应用分页指示"></div>
+    <button class="home-layout-edit" type="button" onclick="openFolderEditor()">整理桌面</button>
 
     <!-- 底部 Dock -->
     <div class="dock" id="dock"></div>
@@ -657,6 +672,23 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
       <div class="folder-sheet" role="dialog" aria-modal="true" aria-labelledby="folderTitle">
         <div class="folder-title" id="folderTitle"></div>
         <div class="folder-grid" id="folderGrid"></div>
+        <button class="home-layout-edit" type="button" onclick="openFolderEditor()">编辑抽屉</button>
+      </div>
+    </div>
+
+    <div class="folder-overlay" id="folderEditor" hidden>
+      <div class="folder-sheet folder-editor-sheet" role="dialog" aria-modal="true" aria-labelledby="folderEditorTitle">
+        <div class="folder-title" id="folderEditorTitle">整理桌面</div>
+        <p class="folder-editor-hint">改名、创建或解散抽屉；为应用选择位置。保存后同步到其他设备。</p>
+        <div id="folderEditorList"></div>
+        <button type="button" id="folderAdd">＋ 新建抽屉</button>
+        <h4>应用归类</h4>
+        <div id="folderAppList"></div>
+        <div class="folder-editor-actions">
+          <button type="button" id="folderCancel">取消</button>
+          <button type="button" id="folderSave">保存</button>
+          <p id="folderEditorStatus" role="status"></p>
+        </div>
       </div>
     </div>
 
@@ -736,12 +768,27 @@ const FOLDERS = [
   { id: 'folder-switches', name: '家里的开关', apps: ['switches', 'settings', 'worldbook', 'capabilities', 'camera', 'logs', 'activity', 'usage', 'mcp-tools', 'offsite-backup'] },
   { id: 'folder-later', name: '先收起来', apps: ['whisper', 'dateTheater', 'hug'] },
 ];
-const FOLDERED_APP_IDS = new Set(FOLDERS.flatMap(folder => folder.apps));
+let customFolders = null;
+let folderRevision = 0;
+let editingFolders = false;
+let folderDraft = null;
+let folderSaving = false;
+function activeFolders() { return customFolders === null ? FOLDERS : customFolders; }
+function applyFolderState(payload) {
+  const next = Array.isArray(payload?.folders) ? payload.folders : null;
+  const changed = JSON.stringify(next) !== JSON.stringify(customFolders);
+  customFolders = next;
+  folderRevision = next === null ? 0 : Number(payload.folder_revision) || 1;
+  return changed;
+}
+function folderState() {
+  return customFolders === null ? {} : { folders: customFolders, folder_revision: folderRevision };
+}
 // 哪些应用有红点：同一个红点可以同时出现在文件夹上、文件夹里、Dock 上
 const APP_BADGE_KEYS = { moments: 'moments', chat: 'chat-private', chatroom: 'chat-group' };
 
 function folderApps(folder) {
-  return folder.apps.map(id => APPS.find(app => app.id === id)).filter(Boolean);
+  return folder.apps.map(id => APPS.find(app => app.id === id && !app.dock)).filter(Boolean);
 }
 
 function applyAionTheme(theme) {
@@ -939,8 +986,8 @@ function clampNumber(value, min, max) {
 
 function getGridApps() {
   return [
-    ...FOLDERS.map(folder => ({ ...folder, folder: true })),
-    ...APPS.filter(app => !app.dock && !FOLDERED_APP_IDS.has(app.id)),
+    ...activeFolders().map(folder => ({ ...folder, folder: true })),
+    ...APPS.filter(app => !app.dock && !activeFolders().some(folder => folder.apps.includes(app.id))),
   ];
 }
 
@@ -949,7 +996,7 @@ function getGridAppIds() {
 }
 
 function getAppById(id) {
-  const folder = FOLDERS.find(item => item.id === id);
+  const folder = activeFolders().find(item => item.id === id);
   return folder ? { ...folder, folder: true } : APPS.find(app => app.id === id);
 }
 
@@ -973,8 +1020,9 @@ function extractLayoutPositions(payload) {
   return payload.positions;
 }
 
-function hasLayoutPositions(positions) {
+function hasLayoutPositions(positions, folders = customFolders) {
   if (!positions || typeof positions !== 'object') return false;
+  if (Array.isArray(folders)) return true; // 自定义布局允许没有任何文件夹
   // 改成文件夹以前存下的排法（里面一个文件夹都没有）不再用，按新的默认排法排一次
   return FOLDERS.some(folder => Number.isInteger(Number(positions[folder.id])) && Number(positions[folder.id]) >= 0);
 }
@@ -1028,7 +1076,8 @@ function loadLayout() {
   localLayoutFromStorage = false;
   try {
     const saved = JSON.parse(localStorage.getItem(HOME_LAYOUT_KEY) || 'null');
-    if (saved && saved.version === 2 && hasLayoutPositions(saved.positions)) {
+    if (saved && saved.version === 2 && hasLayoutPositions(saved.positions, saved.folders)) {
+      applyFolderState(saved);
       rawLayout = saved.positions;
       localLayoutFromStorage = true;
     }
@@ -1052,18 +1101,21 @@ function saveLayoutLocal() {
   localStorage.setItem(HOME_LAYOUT_KEY, JSON.stringify({
     version: 2,
     positions: { ...appLayout, __rows: getRowsPerPage() },
+    ...folderState(),
   }));
   localLayoutFromStorage = true;
 }
 
 async function saveLayoutServer(snapshot, options = {}) {
   try {
-    await fetch(HOME_LAYOUT_SYNC_URL, {
+    const response = await fetch(HOME_LAYOUT_SYNC_URL, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       // migration：只是「旧排法换成新默认」，服务器上已经有新排法时不覆盖（Codex §109 M1）
-      body: JSON.stringify({ version: 2, positions: snapshot, migration: Boolean(options.migration) }),
+      body: JSON.stringify({ version: 2, positions: snapshot, migration: Boolean(options.migration), folder_revision: options.folderRevision ?? folderRevision }),
     });
+    if (response.status === 409) { showToast("桌面分类已更新，请刷新"); syncLayoutFromServer(); }
+    else if (!response.ok) showToast("桌面位置尚未同步");
   } catch(e) {}
 }
 
@@ -1072,12 +1124,13 @@ let layoutSaveIsMigration = false;
 function scheduleLayoutServerSave(options = {}) {
   const snapshot = { ...appLayout, __rows: getRowsPerPage() };
   const migration = Boolean(options.migration);
+  const revision = folderRevision;
   clearTimeout(layoutSaveTimer);
   layoutSaveIsMigration = migration;
   layoutSaveTimer = setTimeout(() => {
     layoutSaveTimer = null;
     layoutSaveIsMigration = false;
-    saveLayoutServer(snapshot, { migration });
+    saveLayoutServer(snapshot, { migration, folderRevision: revision });
   }, 220);
 }
 
@@ -1102,23 +1155,26 @@ async function syncLayoutFromServer(options = {}) {
     if (!res.ok) return;
     const payload = await res.json();
     const serverPositions = extractLayoutPositions(payload);
-    if (!hasLayoutPositions(serverPositions)) {
+    if (editingFolders || (!options.force && (layoutRevision !== revisionAtStart || dragState.active))) return;
+    if (!hasLayoutPositions(serverPositions, payload.folders)) {
       // 服务器上还是旧排法：把新的默认排法存上去，换手机也一样
       if (!layoutSaveTimer) scheduleLayoutServerSave({ migration: true });
       return;
     }
     cancelPendingMigrationSave();
-    if (!options.force && (layoutRevision !== revisionAtStart || dragState.active)) return;
+    if (layoutSaveTimer) return;
+    const foldersChanged = applyFolderState(payload);
     rememberSavedLayout(serverPositions);
     const rows = getRowsPerPage();
     const nextLayout = normalizeLayout(savedLayoutForRows(rows));
     appLayoutRows = rows;
-    if (!sameLayout(appLayout, nextLayout)) {
+    if (foldersChanged || !sameLayout(appLayout, nextLayout)) {
       appLayout = nextLayout;
+      closeFolder();
       renderApps();
     }
     // 存的是服务器上的原样，小组件还没到时也不会把它们的位置弄丢
-    localStorage.setItem(HOME_LAYOUT_KEY, JSON.stringify({ version: 2, positions: { ...savedLayout.positions, __rows: savedLayout.rows || undefined } }));
+    localStorage.setItem(HOME_LAYOUT_KEY, JSON.stringify({ version: 2, positions: { ...savedLayout.positions, __rows: savedLayout.rows || undefined }, ...folderState() }));
     localLayoutFromStorage = true;
   } catch(e) {}
 }
@@ -1291,6 +1347,138 @@ bindFolderPull();
 function closeFolder() {
   document.getElementById('folderOverlay').hidden = true;
 }
+
+function openFolderEditor() {
+  if (editingFolders || dragState.active) return;
+  closeFolder();
+  editingFolders = true;
+  folderDraft = JSON.parse(JSON.stringify(activeFolders()));
+  document.getElementById('folderEditorStatus').textContent = '';
+  document.getElementById('folderEditor').hidden = false;
+  drawFolderEditor();
+}
+function closeFolderEditor() {
+  if (folderSaving) return;
+  editingFolders = false;
+  folderDraft = null;
+  document.getElementById('folderEditor').hidden = true;
+}
+function editorEl(tag, text) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  return node;
+}
+function drawFolderEditor() {
+  const folders = document.getElementById('folderEditorList');
+  folders.replaceChildren();
+  folderDraft.forEach(folder => {
+    const row = editorEl('div'); row.className = 'folder-editor-row';
+    const name = editorEl('input');
+    name.value = folder.name; name.maxLength = 24; name.setAttribute('aria-label', '抽屉名称');
+    name.oninput = () => {
+      folder.name = name.value;
+      document.querySelectorAll('#folderAppList option').forEach(option => {
+        if (option.value === folder.id) option.textContent = folder.name || '未命名';
+      });
+    };
+    const remove = editorEl('button', '解散'); remove.type = 'button';
+    remove.onclick = () => { folderDraft = folderDraft.filter(f => f.id !== folder.id); drawFolderEditor(); };
+    row.append(name, remove); folders.appendChild(row);
+  });
+  document.getElementById('folderAdd').disabled = folderDraft.length >= 32;
+  drawFolderAppList();
+}
+function drawFolderAppList() {
+  const apps = document.getElementById('folderAppList');
+  apps.replaceChildren();
+  const available = APPS.filter(app => !app.dock);
+  const ordered = [...folderDraft.flatMap(f => f.apps), ...available.map(a => a.id)];
+  [...new Set(ordered)].map(id => available.find(app => app.id === id)).filter(Boolean).forEach(app => {
+    const row = editorEl('div'); row.className = 'folder-editor-row';
+    const label = editorEl('span', app.name);
+    const select = editorEl('select'); select.setAttribute('aria-label', app.name + '放在哪里');
+    const desktop = editorEl('option', '桌面'); desktop.value = ''; select.appendChild(desktop);
+    folderDraft.forEach(folder => {
+      const option = editorEl('option', folder.name || '未命名'); option.value = folder.id; select.appendChild(option);
+    });
+    const owner = folderDraft.find(f => f.apps.includes(app.id));
+    select.value = owner?.id || '';
+    select.onchange = () => {
+      const target = select.value;
+      folderDraft.forEach(f => { f.apps = f.apps.filter(id => id !== app.id); });
+      folderDraft.find(f => f.id === target)?.apps.push(app.id);
+      drawFolderAppList();
+    };
+    row.append(label, select);
+    if (owner) {
+      [-1, 1].forEach(direction => {
+        const button = editorEl('button', direction < 0 ? '↑' : '↓'); button.type = 'button';
+        const index = owner.apps.indexOf(app.id);
+        button.disabled = index + direction < 0 || index + direction >= owner.apps.length;
+        button.setAttribute('aria-label', app.name + (direction < 0 ? '上移' : '下移'));
+        button.onclick = () => {
+          const other = index + direction;
+          [owner.apps[index], owner.apps[other]] = [owner.apps[other], owner.apps[index]];
+          drawFolderAppList();
+        };
+        row.appendChild(button);
+      });
+    }
+    apps.appendChild(row);
+  });
+}
+document.getElementById('folderAdd').onclick = () => {
+  if (!folderDraft || folderDraft.length >= 32 || folderSaving) return;
+  const id = 'folder-custom-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2,9);
+  folderDraft.push({ id, name: '新抽屉', apps: [] });
+  drawFolderEditor();
+};
+document.getElementById('folderCancel').onclick = () => { closeFolderEditor(); syncLayoutFromServer(); };
+document.getElementById('folderSave').onclick = async () => {
+  const status = document.getElementById('folderEditorStatus');
+  if (!folderDraft || folderSaving) return;
+  if (folderDraft.some(f => !f.name.trim())) { status.textContent = '请给每个抽屉取一个名字'; return; }
+  const draft = folderDraft.map(f => ({...f, name: f.name.trim(), apps: f.apps.slice()}));
+  const previous = customFolders;
+  let positions;
+  try {
+    customFolders = draft;
+    const candidate = {...appLayout};
+    const allowed = new Set([...getGridAppIds(), ...homeWidgets.keys()]);
+    for (const id of Object.keys(candidate)) if (!allowed.has(id) && !id.startsWith('w:')) delete candidate[id];
+    for (const id of getGridAppIds()) {
+      if (!Number.isInteger(candidate[id])) candidate[id] = nextFreeCell(candidate, 0);
+    }
+    positions = normalizeLayout(candidate);
+  } finally { customFolders = previous; }
+  folderSaving = true;
+  const controls = [...document.querySelectorAll('#folderEditor input, #folderEditor select, #folderEditor button')];
+  const disabled = controls.map(el => el.disabled);
+  controls.forEach(el => { el.disabled = true; });
+  status.textContent = '保存中…';
+  clearTimeout(layoutSaveTimer); layoutSaveTimer = null; layoutSaveIsMigration = false;
+  layoutRevision += 1;
+  try {
+    const response = await fetch(HOME_LAYOUT_SYNC_URL, {
+      method: 'PUT', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({version:2, positions:{...positions, __rows:getRowsPerPage()}, folders:draft, folder_revision:folderRevision})
+    });
+    if (response.status === 409) throw new Error('另一台设备已经修改了桌面，请取消并刷新后再试');
+    if (!response.ok) throw new Error('保存失败，请稍后再试');
+    const result = await response.json();
+    if (!result.layout || !Array.isArray(result.layout.folders)) throw new Error('服务器尚未支持新分类，请刷新');
+    applyFolderState(result.layout);
+    rememberSavedLayout(result.layout.positions);
+    appLayout = normalizeLayout(savedLayoutForRows(getRowsPerPage()));
+    appLayoutRows = getRowsPerPage();
+    try { saveLayoutLocal(); } catch (_) {}
+    folderSaving = false;
+    closeFolderEditor();
+    renderApps();
+    showToast('桌面已整理');
+  } catch (error) { status.textContent = error.message || '保存失败'; }
+  finally { folderSaving = false; controls.forEach((el, i) => { el.disabled = disabled[i]; }); }
+};
 
 function appHTML(app, options = {}) {
   if (app.folder) return folderHTML(app, options);
@@ -1804,7 +1992,7 @@ document.getElementById('globalSearchOverlay').addEventListener('click', e => {
   if (e.target.id === 'globalSearchOverlay') closeGlobalSearch();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeGlobalSearch(); closeFolder(); }
+  if (e.key === 'Escape') { closeGlobalSearch(); closeFolder(); if (editingFolders && !folderSaving) { closeFolderEditor(); syncLayoutFromServer(); } }
 });
 
 /* ── 朋友圈未读红点检查 ── */

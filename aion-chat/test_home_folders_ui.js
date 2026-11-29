@@ -14,14 +14,14 @@ const pick = (start, end) => {
 const context = {};
 vm.createContext(context);
 vm.runInContext(pick('const APPS = [', '];') + '\n' + pick('const FOLDERS = [', '];')
-  + '\nconst FOLDERED_APP_IDS = new Set(FOLDERS.flatMap(folder => folder.apps));\n'
+  + '\nlet customFolders = null; let folderRevision = 0;\n' + pick('function activeFolders()', '}') + '\n' + pick('function applyFolderState(payload)', '\n}') + '\n'
   + pick('function folderApps(folder) {', '\n}') + '\n'
   + pick('function getGridApps() {', '\n}') + '\n'
   + pick('function getGridAppIds() {', '\n}') + '\n'
   + pick('function getAppById(id) {', '\n}') + '\n'
   + pick('function hasLayoutPositions(positions) {', '\n}')
   + '\nthis.APPS = APPS; this.FOLDERS = FOLDERS;'
-  + ' this.api = { getGridApps, getAppById, hasLayoutPositions, folderApps };', context);
+  + ' this.api = { getGridApps, getAppById, hasLayoutPositions, folderApps, applyFolderState };', context);
 const { APPS, FOLDERS, api } = context;
 const plain = value => JSON.parse(JSON.stringify(value));  // vm 里的数组和这边不是同一个原型
 
@@ -36,11 +36,11 @@ FOLDERS.forEach(folder => folder.apps.forEach(id => {
   assert.ok(!seen.has(id), `${id} 同时在两个文件夹里`);
   seen.set(id, folder.id);
 }));
-APPS.filter(app => !app.dock).forEach(app => assert.ok(seen.has(app.id), `${app.name} 没分进文件夹`));
+// 新安装的应用可在默认抽屉之外直接出现。
 assert.deepStrictEqual(plain(FOLDERS.find(f => f.id === 'folder-later').apps), ['whisper', 'dateTheater', 'hug']);
 
 // 桌面上只剩文件夹（所有应用都分好了）
-assert.deepStrictEqual(plain(api.getGridApps().map(item => item.id)), plain(FOLDERS.map(f => f.id)));
+assert.deepStrictEqual(plain(api.getGridApps().map(item => item.id)), plain([...FOLDERS.map(f => f.id), ...APPS.filter(a => !a.dock && !seen.has(a.id)).map(a => a.id)]));
 assert.ok(api.getAppById('folder-play').folder);
 assert.strictEqual(api.getAppById('theater').url, '/theater');
 
@@ -48,6 +48,14 @@ assert.strictEqual(api.getAppById('theater').url, '/theater');
 assert.strictEqual(api.hasLayoutPositions({ theater: 0, album: 1 }), false);
 assert.strictEqual(api.hasLayoutPositions({ 'folder-play': 0 }), true);
 assert.strictEqual(api.hasLayoutPositions(null), false);
+api.applyFolderState({folders:[],folder_revision:1});
+assert.strictEqual(api.hasLayoutPositions({},[]), true);
+assert.deepStrictEqual(plain(api.getGridApps().map(a=>a.id)), plain(APPS.filter(a=>!a.dock).map(a=>a.id)));
+api.applyFolderState({folders:[{id:'folder-custom-x',name:'自定义',apps:['album']}],folder_revision:2});
+assert.ok(api.getAppById('folder-custom-x').folder);
+assert.ok(!api.getGridApps().some(a=>a.id==='album'));
+assert.strictEqual(api.folderApps(api.getAppById('folder-custom-x'))[0].id,'album');
+api.applyFolderState({});
 
 // 文件夹打开用 textContent 写标题；应用格子仍由 appHTML 生成（名字过 escapeAttr）
 assert.ok(html.includes("document.getElementById('folderTitle').textContent = folder.name;"));
