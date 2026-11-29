@@ -444,6 +444,8 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
     moment = await _get_moment_with_comments(moment_id)
     if not moment:
         return
+    if mentioned and target_comment_id and not any(c["id"] == target_comment_id for c in moment.get("comments", [])):
+        return  # 点名来源已删除，不再唤醒
     if len(moment.get("comments") or []) >= MAX_COMMENTS_PER_MOMENT:  # 评论满了，AI 不再加
         return
 
@@ -580,8 +582,12 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
     # AI 评论了另一位 AI 的朋友圈：原作者回这一条一次（11-03 小猫：除了她，他们都不回别的 AI）。
     # 只在顶层评论时触发；作者的回复带着 target_comment_id，不会再触发，所以不会来回没完
     author = moment.get("author")
-    if not mentioned and target_comment_id is None and author not in (None, "", "user", who) and author in _ai_authors():
-        spawn_generation_task(_ai_reply_to_moment(author, moment_id, comment_id))
+    if not mentioned:
+        targets = [a for a in _moment_mentions(comment_text) if a != who]
+        if targets:
+            spawn_generation_task(_trigger_mentioned_roles(targets, moment_id, comment_id))
+        elif target_comment_id is None and author not in (None, "", "user", who) and author in _ai_authors():
+            spawn_generation_task(_ai_reply_to_moment(author, moment_id, comment_id))
     return comment_data
 
 
@@ -612,7 +618,7 @@ async def _like_moment(who,moment_id):
 
 def _moment_mentions(content: str) -> list[str]:
     from group_mentions import find_mentions
-    return find_mentions(content, _ai_authors())
+    return find_mentions(content, ("aion", "connor", *SEAT_AUTHORS))
 
 
 async def _trigger_mentioned_roles(roles: list[str], moment_id: str, comment_id: str = None):
@@ -623,6 +629,27 @@ async def _trigger_mentioned_roles(roles: list[str], moment_id: str, comment_id:
             await _ai_reply_to_moment(role, moment_id, comment_id, mentioned=True)
         except Exception as exc:
             print(f"[moments] mention failed: {type(exc).__name__}")
+
+
+def post_reply_task(content: str, moment_id: str, author: str, expect_reply: bool):
+    """A single dispatch for every publishing path, after the post commits."""
+    targets = [role for role in _moment_mentions(content) if role != author]
+    if targets:
+        return _trigger_mentioned_roles(targets, moment_id)
+    if expect_reply:
+        return _trigger_ai_replies(moment_id, exclude_author=author)
+    return None
+
+
+@router.get("/mention-members")
+async def mention_members():
+    from group_mentions import names_for
+    members = []
+    for actor in _ai_authors():
+        names = names_for(actor)
+        if names:
+            members.append({"id": actor, "name": names[0]})
+    return {"members": members}
 
 
 async def _trigger_ai_replies(moment_id: str, exclude_author: str = None):
@@ -730,11 +757,9 @@ async def create_moment(body: MomentCreate):
     await broadcast_synced(ws_manager, {"type": "moment_new", "data": moment_data})
 
     # 明确 @ 时只通知被点名的成员；没有 @ 保留既有互动逻辑。
-    mentioned = _moment_mentions(content)
-    if mentioned:
-        spawn_generation_task(_trigger_mentioned_roles(mentioned, moment_id))
-    else:
-        spawn_generation_task(_trigger_ai_replies(moment_id, exclude_author="user"))
+    task = post_reply_task(content, moment_id, "user", True)
+    if task is not None:
+        spawn_generation_task(task)
 
     return moment_data
 
