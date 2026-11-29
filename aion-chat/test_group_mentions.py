@@ -176,4 +176,6 @@ def test_page_wired():
     js = (root / "chatroom.js").read_text(encoding="utf-8")
     assert '<option value="custom">按我排的顺序</option>' in html and 'id="mentionPicker"' in html
     assert "speak_order: crSpeakOrder.slice()" in js and "crUpdateMentionPicker" in js
-    assert "chatroom.js?v=20261107-mention" in html
+    # Keep cache busting, without pinning an unrelated historical release number.
+    import re
+    assert re.search(r'/static/chatroom\.js\?v=[^"\s]+', html)
