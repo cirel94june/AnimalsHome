@@ -105,3 +105,17 @@ class StudioHTTPTest(unittest.TestCase):
         self.assertEqual(task["studio_project_id"],pid)
         self.assertEqual(task["context_minutes"],0)
         self.assertIsNone(self.repair_store.active(task["id"]))
+
+    def test_notebook_owner_can_browse_but_not_edit_as_animal(self):
+        from studio_projects import ProjectLedger
+        from studio_notebook import Notebook
+        c,h=self.client,self.headers
+        page=Notebook(ProjectLedger(self.path),"member").create("Idea","Current plan")
+        url="/api/repair/studio/desks/member/notebook"
+        self.assertEqual(c.get(url).status_code,401)
+        rows=c.get(url,headers=h).json()["pages"]
+        self.assertEqual(rows[0]["title"],"Idea")
+        self.assertNotIn("body",rows[0])
+        self.assertEqual(c.get(url+"/"+page["id"],headers=h).json()["body"],"Current plan")
+        self.assertEqual(c.get("/api/repair/studio/desks/user/notebook",headers=h).status_code,404)
+        self.assertEqual(c.put(url+"/"+page["id"],headers=h,json={"body":"spoof"}).status_code,405)

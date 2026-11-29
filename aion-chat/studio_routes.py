@@ -10,6 +10,7 @@ from typing import Literal
 from studio_projects import Conflict, ProjectLedger
 from studio_service import Principal, StudioService
 from studio_desks import StudioDesks
+from studio_notebook import Notebook
 
 
 class NoCacheJSON(JSONResponse):
@@ -84,6 +85,18 @@ def create_router(access, names_provider, db_path, repair_store_provider=None):
         if actor == "user" or actor not in names():
             raise HTTPException(404, "书桌不存在。")
         return call(StudioDesks(svc.ledger).snapshot, actor)
+
+    @router.get("/api/repair/studio/desks/{actor}/notebook")
+    def notebook(actor: str, svc=Depends(service)):
+        if actor == "user" or actor not in names():
+            raise HTTPException(404, "书桌不存在。")
+        return {"pages": Notebook(svc.ledger, actor).list()}
+
+    @router.get("/api/repair/studio/desks/{actor}/notebook/{page_id}")
+    def notebook_page(actor: str, page_id: str, svc=Depends(service)):
+        if actor == "user" or actor not in names():
+            raise HTTPException(404, "书桌不存在。")
+        return call(Notebook(svc.ledger, actor).read, page_id)
 
     @router.put("/api/repair/studio/desks/{actor}/preference")
     def preference(actor: str, body: DeskPreferenceBody, svc=Depends(service)):

@@ -46,6 +46,7 @@
       const tools=$("desk-tools");tools.replaceChildren();
       if(data.mode==="manual_repair"){const a=el("a","打开维修室 ›","secondary studio-link");a.href="/repair";a.dataset.homeRoute="/repair";tools.append(a);}
       else tools.append(el("p","当前没有独立执行工具。","hint"));
+      $("notebook-pages").hidden=false;$("notebook-pages").replaceChildren(el("p","动物自己维护的随手笔记，按需翻阅。","hint"));$("notebook-page").hidden=true;
       $("desk-view").hidden=false;
     } catch(e){if(version===generation){if(e.status===401)$("pairing").hidden=false;else {showNotice(e.message);$("overview").hidden=false;}}}
   }
@@ -54,6 +55,14 @@
     try{const data=await api("/discussion");if(version!==generation)return;const root=$("shared-notes");root.replaceChildren(...data.notes.map(noteCard));if(!data.notes.length)root.append(empty("还没有工作交流。可以在项目里留下第一条讨论。"));$("discussion-view").hidden=false;}
     catch(e){if(version===generation){if(e.status===401)$("pairing").hidden=false;else {showNotice(e.message);$("overview").hidden=false;}}}
   }
+  $("load-notebook").onclick=async()=>{
+    const id=activeDesk,version=generation,root=$("notebook-pages");
+    try{const data=await api("/desks/"+encodeURIComponent(id)+"/notebook");if(version!==generation)return;root.replaceChildren();$("notebook-page").hidden=true;root.hidden=false;
+      for(const p of data.pages){const b=el("button",p.title+" ›","panel project-card");b.onclick=async()=>{try{const page=await api("/desks/"+encodeURIComponent(id)+"/notebook/"+encodeURIComponent(p.id));if(version!==generation)return;$("notebook-title").textContent=page.title;$("notebook-body").textContent=page.body;root.hidden=true;$("notebook-page").hidden=false;}catch(e){if(version===generation)showNotice(e.message);}};root.append(b);}
+      if(!data.pages.length)root.append(empty("小本本还是空白的。想记的时候再记。"));
+    }catch(e){if(version===generation)showNotice(e.message);}
+  };
+  $("close-notebook-page").onclick=()=>{$("notebook-page").hidden=true;$("notebook-pages").hidden=false;};
   $("back-desk").onclick=overview;$("refresh-desk").onclick=()=>openDesk(activeDesk);
   $("back-discussion").onclick=overview;$("open-discussion").onclick=discussion;
   $("save-line").onclick=async()=>{
