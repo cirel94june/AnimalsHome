@@ -392,6 +392,8 @@ html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="brow
 html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="browsing-room"] img { content: url("/static/ib/icons/browsing-room.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="reading"] .icon-img img { content: url("/static/ib/icons/reading.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="repair"] .icon-img img { content: url("/static/ib/icons/repair.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="family-studio"] .icon-img img { content: url("/static/ib/icons/family-studio.svg"); }
+html[data-skin="ib"]:not([data-ib-icons="original"]) .mini-icon[data-app-id="family-studio"] img { content: url("/static/ib/icons/family-studio.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="seeky"] .icon-img img { content: url("/static/ib/icons/seeky.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="settings"] .icon-img img { content: url("/static/ib/icons/settings.svg"); }
 html[data-skin="ib"]:not([data-ib-icons="original"]) .app-icon[data-app-id="taobao"] .icon-img img { content: url("/static/ib/icons/taobao.svg"); }
