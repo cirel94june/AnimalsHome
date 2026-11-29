@@ -59,6 +59,7 @@ def test_desktop_line_icons_are_verified_and_distinct():
     apps = re.findall(r"\{ id: '([^']+)',\s*name:", home.split("const FOLDERS")[0].split("const APPS = [")[1])
     files = get_client_asset_manifest()["files"]
     seen = set()
+    seen_hashes = set()
     for app in apps:
         if app == "lounge-friends":
             continue  # Two explicit destination variants in the existing CSS.
@@ -72,4 +73,16 @@ def test_desktop_line_icons_are_verified_and_distinct():
         path = BASE_DIR / url.lstrip("/")
         assert entry["category"] == "visual" and entry["content_type"] == "image/svg+xml"
         assert entry["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert entry["sha256"] not in seen_hashes, app
+        seen_hashes.add(entry["sha256"])
         ET.parse(path)
+
+
+def test_retired_seeky_redirect_is_not_in_essential_asset_manifest(monkeypatch):
+    import autonomy_state
+    monkeypatch.setattr(autonomy_state, "seeky_pet_enabled", lambda: False)
+    assert "/seeky" not in get_client_asset_manifest()["files"]
+    monkeypatch.setattr(autonomy_state, "seeky_pet_enabled", lambda: True)
+    assert "/seeky" in get_client_asset_manifest()["files"]
+    monkeypatch.setattr(autonomy_state, "seeky_pet_enabled", lambda: False)
+    assert "/seeky" not in get_client_asset_manifest()["files"]
