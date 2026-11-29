@@ -1723,9 +1723,10 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                         await manager.broadcast(mt_data)
                         from moment_feed import notify_family
                         await notify_family("aion")
-                        if expect:
-                            from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+                        from routes.moments import post_reply_task
+                        mt_task = post_reply_task(mt_content, mt_id, "aion", bool(expect))
+                        if mt_task is not None:
+                            spawn_generation_task(mt_task)
 
             memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
             if memory_matches:
@@ -2447,9 +2448,10 @@ async def send_message(conv_id: str, body: MsgCreate):
                         await manager.broadcast(mt_data)
                         from moment_feed import notify_family
                         await notify_family("aion")
-                        if expect:
-                            from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+                        from routes.moments import post_reply_task
+                        mt_task = post_reply_task(mt_content, mt_id, "aion", bool(expect))
+                        if mt_task is not None:
+                            spawn_generation_task(mt_task)
 
             # 检测 [MEMORY:xxx] 记忆录入指令
             memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
@@ -4124,9 +4126,10 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                         await manager.broadcast(mt_data)
                         from moment_feed import notify_family
                         await notify_family("aion")
-                        if expect:
-                            from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+                        from routes.moments import post_reply_task
+                        mt_task = post_reply_task(mt_content, mt_id, "aion", bool(expect))
+                        if mt_task is not None:
+                            spawn_generation_task(mt_task)
 
             # 检测 [MEMORY:xxx] 记忆录入指令
             memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
