@@ -219,3 +219,12 @@ def test_every_group_context_carries_the_private_matters_rule(monkeypatch):
     built = asyncio.run(seat_chat.build_context("ai3", msgs, group=True))
     text = "\n".join(m["content"] for m in built)
     assert "PRIVATE_SENTINEL" in text and "亲密关系" in text
+    assert "日常闲聊默认一两句" in text and "不设硬性字数限制" in text
+
+
+def test_group_style_does_not_leak_into_private_or_moment_rules():
+    rule = group_post.group_privacy_rule("用户")
+    assert "不复述别人刚说的话" in rule
+    assert "认真讨论、需要解释或安慰时可以自然展开" in rule
+    assert "日常闲聊默认一两句" not in group_post.ability_text("用户")
+    assert "日常闲聊默认一两句" not in group_post.moment_privacy_rule("用户")
