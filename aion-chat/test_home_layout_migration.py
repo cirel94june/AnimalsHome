@@ -34,6 +34,36 @@ class HomeLayoutMigrationTests(unittest.TestCase):
         self.put(store, {"folder-play": 0, "folder-later": 1}, migration=False)
         self.assertEqual({"folder-play": 0, "folder-later": 1}, store["home_layout"]["positions"])
 
+    def test_folder_edit_preserves_empty_and_rejects_old_clients(self):
+        from fastapi import HTTPException
+        store = {"home_layout": {"version": 2, "positions": dict(NEW)}}
+        def put(**kwargs):
+            body = settings_routes.HomeLayoutUpdate(**kwargs)
+            with patch.object(settings_routes, "SETTINGS", store), patch.object(settings_routes, "save_settings"):
+                return asyncio.run(settings_routes.update_home_layout(body))
+        result = put(positions={"album": 0}, folders=[], folder_revision=0)
+        self.assertEqual([], result["layout"]["folders"])
+        self.assertEqual(1, result["layout"]["folder_revision"])
+        self.assertEqual("already_migrated", put(positions=NEW, migration=True)["skipped"])
+        for revision in (None, 0):
+            with self.assertRaises(HTTPException) as error:
+                put(positions=NEW, folder_revision=revision)
+            self.assertEqual(409, error.exception.status_code)
+        result = put(positions={"album": 3}, folder_revision=1)
+        self.assertEqual([], result["layout"]["folders"])
+        self.assertEqual(1, result["layout"]["folder_revision"])
+        result = put(positions={"folder-custom-x": 0}, folder_revision=1,
+                     folders=[{"id":"folder-custom-x","name":" 收藏 ","apps":["album"]}])
+        self.assertEqual(2, result["layout"]["folder_revision"])
+        self.assertEqual("收藏", result["layout"]["folders"][0]["name"])
+        self.assertEqual(result["layout"], settings_routes._normalize_home_layout(store["home_layout"]))
+        with self.assertRaises(HTTPException) as error:
+            put(positions={}, folder_revision=2,
+                folders=[{"id":"folder-a","name":"A","apps":["album"]},
+                         {"id":"folder-b","name":"B","apps":["album"]}])
+        self.assertEqual(400, error.exception.status_code)
+        self.assertEqual(2, store["home_layout"]["folder_revision"])
+
     def test_page_cancels_a_pending_migration_when_the_server_already_has_folders(self):
         page = HOME.read_text(encoding="utf-8")
         self.assertIn("scheduleLayoutServerSave({ migration: true })", page)
