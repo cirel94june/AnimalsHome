@@ -326,7 +326,8 @@ async def publish_ai_moment(
     await manager.broadcast({"type": "moment_new", "data": moment_data})
     from moment_feed import notify_family
     await notify_family(author)
-    if expect_reply:
-        from routes.moments import _trigger_ai_replies
-        spawn_generation_task(_trigger_ai_replies(moment_id, exclude_author=author))
+    from routes.moments import post_reply_task
+    task = post_reply_task(content, moment_id, author, expect_reply)
+    if task is not None:
+        spawn_generation_task(task)
     return moment_data
