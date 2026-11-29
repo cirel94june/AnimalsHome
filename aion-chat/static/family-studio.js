@@ -151,6 +151,13 @@
       await api("/tasks/"+encodeURIComponent(task.id),"PATCH",{...data,revision:task.revision});await openProject(pid);
     });
   }
+  $("project-repair").onclick=async()=>{
+    const pid=current,btn=$("project-repair");if(!pid||btn.disabled)return;btn.disabled=true;
+    try {const data=await api("/projects/"+encodeURIComponent(pid)+"/repair-session","POST",{});const url="/repair?task="+encodeURIComponent(data.task_id);
+      try{if(window.parent!==window&&typeof window.parent.openSubPage==="function"){window.parent.openSubPage(url);return;}}catch{}
+      location.assign(url);
+    }catch(e){showNotice(e.message);}finally{btn.disabled=false;}
+  };
   $("new-project").onclick=()=>editor("新项目",[["title","项目名称",{required:true,max:160}],["description","想做什么",{multiline:true}]],async data=>{const p=await api("/projects","POST",data);await openProject(p.id);});
   $("new-task").onclick=()=>{const pid=current;editor("新任务",[["title","要做什么",{required:true,max:160}],["owner","负责人",{choices:members,required:true}]],async data=>{await api("/projects/"+encodeURIComponent(pid)+"/tasks","POST",data);await openProject(pid);});};
   $("new-note").onclick=()=>{const pid=current;editor("给家人留句话",[["kind","类型",{choices:kinds}],["body","内容",{multiline:true,required:true}]],async data=>{await api("/projects/"+encodeURIComponent(pid)+"/notes","POST",data);await openProject(pid);});};

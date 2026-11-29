@@ -49,7 +49,7 @@ class PairingPathTest(unittest.TestCase):
                      and isinstance(n.func, ast.Attribute) and n.func.attr in ("get","post","patch","put")
                      and n.args and isinstance(n.args[0], ast.Constant)
                      and isinstance(n.args[0].value, str) and n.args[0].value.startswith("/api/")]
-        self.assertEqual(len(api_paths), 9)
+        self.assertEqual(len(api_paths), 10)
         self.assertTrue(all(p.startswith("/api/repair/studio/") for p in api_paths))
         script = (root / "static" / "family-studio.js").read_text(encoding="utf-8")
         self.assertIn('fetch("/api/repair/studio"+path', script)

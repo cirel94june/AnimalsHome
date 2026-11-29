@@ -49,7 +49,7 @@ class DeskPreferenceBody(StrictBody):
     preferred_line: Literal['unconfigured', 'manual', 'codex', 'claude', 'gemini', 'api']
 
 
-def create_router(access, names_provider, db_path):
+def create_router(access, names_provider, db_path, repair_store_provider=None):
     router = APIRouter(default_response_class=NoCacheJSON)
 
     def service(_paired=Depends(access)):
@@ -95,6 +95,14 @@ def create_router(access, names_provider, db_path):
     def discussion(svc=Depends(service)):
         return {"notes": StudioDesks(svc.ledger).discussion()}
 
+    @router.post("/api/repair/studio/projects/{project_id}/repair-session", status_code=201)
+    def repair_session(project_id: str, svc=Depends(service)):
+        project = call(svc.project, project_id)
+        if repair_store_provider is None:
+            raise HTTPException(503, "维修室暂不可用。")
+        task = repair_store_provider().create(("工作室 · " + project["title"])[:100], 0, studio_project_id=project_id)
+        return {"task_id": task["id"]}
+
     @router.post("/api/repair/studio/projects", status_code=201)
     def create(body: ProjectBody, svc=Depends(service)):
         return {"id": call(svc.create_project, body.title, body.description)}
@@ -124,4 +132,5 @@ def app_router():
     from config import DATA_DIR
     from repair_routes import access
     from repair_context import repair_names
-    return create_router(access, repair_names, lambda: DATA_DIR / "family-studio" / "projects.sqlite3")
+    from repair_store import default_store
+    return create_router(access, repair_names, lambda: DATA_DIR / "family-studio" / "projects.sqlite3", default_store)

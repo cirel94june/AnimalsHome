@@ -53,6 +53,8 @@ class RepairStore:
             if "proposal_valid" not in columns:
                 db.execute("ALTER TABLE tasks ADD COLUMN proposal_valid INTEGER NOT NULL DEFAULT 0")
                 db.execute("UPDATE tasks SET proposal_valid=1 WHERE plan!=''")
+            if "studio_project_id" not in columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN studio_project_id TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):
@@ -78,11 +80,11 @@ class RepairStore:
         with self.connect() as db:
             return [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC LIMIT 100")]
 
-    def create(self, title, context_minutes=120):
+    def create(self, title, context_minutes=120, studio_project_id=''):
         task_id = uid()
         with self.connect() as db:
-            db.execute("INSERT INTO tasks(id,title,context_minutes,created,updated) VALUES(?,?,?,?,?)",
-                       (task_id, title, context_minutes, time.time(), time.time()))
+            db.execute("INSERT INTO tasks(id,title,context_minutes,created,updated,studio_project_id) VALUES(?,?,?,?,?,?)",
+                       (task_id, title, context_minutes, time.time(), time.time(), studio_project_id))
         return self.task(task_id)
 
     def message(self, task_id, who, text, attachments=()):

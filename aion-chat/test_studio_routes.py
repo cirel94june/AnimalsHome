@@ -28,7 +28,9 @@ class StudioHTTPTest(unittest.TestCase):
                 raise HTTPException(401, "pair first")
             if request.method not in {"GET", "HEAD"} and request.headers.get("x-repair-request") != "1":
                 raise HTTPException(403, "origin")
-        app.include_router(create_router(access, lambda: {"user":"Owner","member":"Animal","system":"System"}, lambda: path))
+        from repair_store import RepairStore
+        self.repair_store=RepairStore(Path(temp.name)/"repair")
+        app.include_router(create_router(access, lambda: {"user":"Owner","member":"Animal","system":"System"}, lambda: path, lambda: self.repair_store))
         self.client = TestClient(app)
         self.headers = {"x-test-paired":"1","x-repair-request":"1"}
 
@@ -88,3 +90,18 @@ class StudioHTTPTest(unittest.TestCase):
         self.assertEqual(c.get(root+"/desks/system",headers=h).status_code,404)
         self.assertEqual(c.get(root+"/discussion").status_code,401)
         self.assertEqual(c.get(root+"/discussion",headers=h).json()["notes"][0]["body"],"Shared")
+
+    def test_project_repair_session_is_paired_and_idle(self):
+        c,h=self.client,self.headers
+        root="/api/repair/studio/projects"
+        pid=c.post(root,headers=h,json={"title":"Work"}).json()["id"]
+        url=root+"/"+pid+"/repair-session"
+        self.assertEqual(c.post(url).status_code,401)
+        self.assertEqual(c.post(root+"/missing/repair-session",headers=h).status_code,404)
+        self.assertEqual(self.repair_store.tasks(),[])
+        r=c.post(url,headers=h,json={})
+        self.assertEqual(r.status_code,201)
+        task=self.repair_store.task(r.json()["task_id"])
+        self.assertEqual(task["studio_project_id"],pid)
+        self.assertEqual(task["context_minutes"],0)
+        self.assertIsNone(self.repair_store.active(task["id"]))
