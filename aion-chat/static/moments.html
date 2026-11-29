@@ -53,6 +53,8 @@
   font-family:inherit; line-height:1.6;
 }
 .publish-textarea:focus { border-color:var(--accent); }
+.mention-people { display:flex; flex-wrap:wrap; gap:6px; margin:7px 0; }
+.mention-people button { border:1px solid var(--border); background:var(--card); color:var(--accent); border-radius:16px; padding:5px 10px; font-size:12px; cursor:pointer; }
 .publish-modal-btn {
   display:block; width:100%; margin-top:12px; padding:10px 0;
   border:none; border-radius:10px; background:var(--accent); color:#fff;
@@ -263,6 +265,7 @@
         <button class="publish-modal-close" onclick="closePublishModal()">✕</button>
       </div>
       <textarea class="publish-textarea" id="publishInput" placeholder="分享你的想法..."></textarea>
+      <div class="mention-people" id="publishMentions" aria-label="选择要提及的家人"></div>
       <div class="publish-tools">
         <button class="publish-image-btn" type="button" onclick="document.getElementById('publishFileInput').click()">配图</button>
         <span id="publishImageStatus" style="font-size:12px;color:var(--text3)"></span>
@@ -280,6 +283,7 @@
         <button class="comment-modal-close" onclick="closeCommentModal()">✕</button>
       </div>
       <textarea class="comment-modal-input" id="commentModalInput" placeholder="写下你的评论..."></textarea>
+      <div class="mention-people" id="commentMentions" aria-label="选择要提及的家人"></div>
       <button class="comment-modal-btn" id="commentModalBtn" onclick="submitComment()">发送</button>
     </div>
   </div>
@@ -702,8 +706,32 @@ function prependMomentOnce(moment) {
   return true;
 }
 
+async function loadMentionPeople(containerId, inputId) {
+  const container = document.getElementById(containerId);
+  container.replaceChildren();
+  try {
+    const data = await api("GET", "/api/moments/mention-members");
+    for (const person of data.members || []) {
+      if (!person.name) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "@" + person.name;
+      btn.onclick = () => {
+        const input = document.getElementById(inputId);
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        const prefix = start && !/\s/.test(input.value[start - 1]) ? " " : "";
+        input.setRangeText(prefix + "@" + person.name + " ", start, end, "end");
+        input.focus();
+      };
+      container.appendChild(btn);
+    }
+  } catch (_) { /* typing @ remains available */ }
+}
+
 // ── 发布弹窗控制 ──
 function openPublishModal() {
+  void loadMentionPeople("publishMentions", "publishInput");
   document.getElementById('publishOverlay').classList.add('show');
   setTimeout(() => document.getElementById('publishInput').focus(), 100);
 }
@@ -861,6 +889,7 @@ async function deleteSelectedComment() {
 }
 
 function openCommentModal(momentId, replyToId = null) {
+  void loadMentionPeople("commentMentions", "commentModalInput");
   _commentMomentId = momentId;
   _commentReplyToId = replyToId;
   document.getElementById('commentOverlay').classList.add('show');
