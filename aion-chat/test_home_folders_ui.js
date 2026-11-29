@@ -19,7 +19,7 @@ vm.runInContext(pick('const APPS = [', '];') + '\n' + pick('const FOLDERS = [', 
   + pick('function getGridApps() {', '\n}') + '\n'
   + pick('function getGridAppIds() {', '\n}') + '\n'
   + pick('function getAppById(id) {', '\n}') + '\n'
-  + pick('function hasLayoutPositions(positions) {', '\n}')
+  + pick('function hasLayoutPositions(positions, folders = customFolders) {', '\n}')
   + '\nthis.APPS = APPS; this.FOLDERS = FOLDERS;'
   + ' this.api = { getGridApps, getAppById, hasLayoutPositions, folderApps, applyFolderState };', context);
 const { APPS, FOLDERS, api } = context;
