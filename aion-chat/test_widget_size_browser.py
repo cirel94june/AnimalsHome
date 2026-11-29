@@ -75,5 +75,29 @@ def test_widget_settings_save_reload_and_failure():
         assert saved["desk"]["sizes"]["meet"]["w"]==2
         assert page.evaluate("homeWidgets.get('w:meet').w === 2")
         page.locator('.ib-sheet [data-x="cancel"]').click()
+        # Stationary long press enters resize mode, without moving the widget.
+        page.wait_for_timeout(500)
+        page.evaluate("setCurrentPage(Math.floor(currentPlacement()['w:meet']/pageCapacity), false)")
+        page.wait_for_timeout(300)
+        widget = page.locator('[data-widget="w:meet"]')
+        rect = widget.bounding_box()
+        x, y = rect["x"]+rect["width"]/2, rect["y"]+rect["height"]/2
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.wait_for_timeout(550)
+        page.mouse.up()
+        handle = widget.locator('.widget-resize-handle')
+        handle.wait_for(state="visible")
+        rect = handle.bounding_box()
+        x,y=rect["x"]+rect["width"]/2,rect["y"]+rect["height"]/2
+        pitch=widget.bounding_box()["width"]/2
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x+pitch,y,steps=8)
+        assert page.locator('.widget-resize-preview').inner_text()=="3 × 3"
+        page.mouse.up()
+        page.wait_for_function("homeWidgets.get('w:meet').w === 3")
+        assert saved["desk"]["sizes"]["meet"]=={"w":3,"h":3}
+        assert not page.locator('.widget-resize-preview').count()
         assert not errors, errors
         b.close()
