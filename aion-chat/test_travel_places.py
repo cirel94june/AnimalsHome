@@ -237,3 +237,26 @@ def test_unrelated_amap_results_do_not_mask_global_geocoder(net, monkeypatch):
     assert place.country == "日本"
     assert any("amap" in u for u in seen)
     assert any("geocoding-api.open-meteo.com" in u for u in seen)
+
+
+def test_explicit_country_blocks_wrong_osm_and_amap(monkeypatch):
+    from unittest.mock import AsyncMock
+    osm = AsyncMock(return_value=tp.Place("贵港", country="中国", country_code="cn"))
+    amap = AsyncMock()
+    meteo = AsyncMock(return_value=tp.Place("京都", country="日本", country_code="jp"))
+    monkeypatch.setattr(tp, "_geocode_osm", osm)
+    monkeypatch.setattr(tp, "_geocode_amap", amap)
+    monkeypatch.setattr(tp, "_geocode_open_meteo", meteo)
+    monkeypatch.setattr(tp, "_amap_key", lambda: "test")
+    place = asyncio.run(tp.geocode(None, "京都，日本"))
+    assert place.country_code == "jp"
+    amap.assert_not_called()
+    meteo.return_value = tp.Place("宁德", country="中国", country_code="cn")
+    assert asyncio.run(tp.geocode(None, "京都，日本")) is None
+
+
+def test_country_qualifier_does_not_treat_poi_substring_as_country():
+    assert tp.explicit_country("日本桥") == ""
+    assert tp.explicit_country("京都, Japan") == "jp"
+    assert tp.explicit_country("日本，京都") == "jp"
+    assert tp.explicit_country("北京，中国") == "cn"
