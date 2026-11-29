@@ -9,6 +9,7 @@ from typing import Literal
 
 from studio_projects import Conflict, ProjectLedger
 from studio_service import Principal, StudioService
+from studio_desks import StudioDesks
 
 
 class NoCacheJSON(JSONResponse):
@@ -44,6 +45,10 @@ class NoteBody(StrictBody):
     task_id: str | None = Field(default=None, max_length=64)
 
 
+class DeskPreferenceBody(StrictBody):
+    preferred_line: Literal['unconfigured', 'manual', 'codex', 'claude', 'gemini', 'api']
+
+
 def create_router(access, names_provider, db_path):
     router = APIRouter(default_response_class=NoCacheJSON)
 
@@ -73,6 +78,22 @@ def create_router(access, names_provider, db_path):
     @router.get("/api/repair/studio/projects")
     def projects(svc=Depends(service)):
         return {"projects": svc.list_projects(), "members": names()}
+
+    @router.get("/api/repair/studio/desks/{actor}")
+    def desk(actor: str, svc=Depends(service)):
+        if actor == "user" or actor not in names():
+            raise HTTPException(404, "书桌不存在。")
+        return call(StudioDesks(svc.ledger).snapshot, actor)
+
+    @router.put("/api/repair/studio/desks/{actor}/preference")
+    def preference(actor: str, body: DeskPreferenceBody, svc=Depends(service)):
+        if actor == "user" or actor not in names():
+            raise HTTPException(404, "书桌不存在。")
+        return call(StudioDesks(svc.ledger).set_preference, actor, body.preferred_line)
+
+    @router.get("/api/repair/studio/discussion")
+    def discussion(svc=Depends(service)):
+        return {"notes": StudioDesks(svc.ledger).discussion()}
 
     @router.post("/api/repair/studio/projects", status_code=201)
     def create(body: ProjectBody, svc=Depends(service)):

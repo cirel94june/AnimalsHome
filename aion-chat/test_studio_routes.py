@@ -62,3 +62,29 @@ class StudioHTTPTest(unittest.TestCase):
         self.assertEqual(r.json()["notes"][0]["author"],"user")
         self.assertEqual(r.json()["tasks"][0]["status"],"done")
         self.assertNotIn("system", c.get("/api/repair/studio/projects",headers=h).json()["members"])
+
+    def test_desks_filter_and_preferences_do_not_grant_permissions(self):
+        c, h = self.client, self.headers
+        root = "/api/repair/studio"
+        pid = c.post(root+"/projects", headers=h, json={"title":"Studio"}).json()["id"]
+        for owner in ("user","member"):
+            self.assertEqual(c.post(root+"/projects/"+pid+"/tasks", headers=h,
+                json={"title":owner,"owner":owner}).status_code,201)
+        self.assertEqual(c.post(root+"/projects/"+pid+"/notes",headers=h,
+            json={"kind":"idea","body":"Shared"}).status_code,201)
+        url=root+"/desks/member"
+        self.assertEqual(c.get(url).status_code,401)
+        d=c.get(url,headers=h).json()
+        self.assertEqual([t["owner"] for t in d["tasks"]],["member"])
+        self.assertEqual(d["notes"],[])
+        self.assertEqual(d["mode"],"discussion_only")
+        self.assertEqual(c.put(url+"/preference",headers=h,json={"preferred_line":"shell"}).status_code,422)
+        self.assertEqual(c.put(url+"/preference",headers=h,json={"preferred_line":"api","manage":True}).status_code,422)
+        self.assertEqual(c.put(url+"/preference",headers=h,json={"preferred_line":"api"}).status_code,200)
+        d=c.get(url,headers=h).json()
+        self.assertEqual(d["preferred_line"],"api")
+        self.assertEqual(d["mode"],"discussion_only")
+        self.assertEqual(c.get(root+"/desks/user",headers=h).status_code,404)
+        self.assertEqual(c.get(root+"/desks/system",headers=h).status_code,404)
+        self.assertEqual(c.get(root+"/discussion").status_code,401)
+        self.assertEqual(c.get(root+"/discussion",headers=h).json()["notes"][0]["body"],"Shared")
