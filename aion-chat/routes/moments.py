@@ -439,7 +439,7 @@ def _moment_context_limits(moment, target_comment_id):
     return 30, 5
 
 
-async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str = None):
+async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str = None, *, mentioned: bool = False):
     """让指定的 AI 角色回复朋友圈或评论"""
     moment = await _get_moment_with_comments(moment_id)
     if not moment:
@@ -464,6 +464,9 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
     messages = _build_moment_reply_messages(
         who, moment, context_msgs, recent_memories, target_comment_id
     )
+
+    if mentioned:
+        messages.append({"role": "user", "content": "你被这条朋友圈或评论点名 @ 了。请阅读上面的内容，自主决定是否回应。没话想说只输出 [PASS]，只点赞输出 [LIKE]，想评论直接写简短正文；点赞加评论可在正文前加 [LIKE]。不需要另发私聊消息。"})
 
     # 调用 AI
     full_text = ""
@@ -522,8 +525,8 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
         print(f"[moments] AI 回复失败 ({who}): {e}")
         return
 
-    expect_chat_decision = target_comment_id is None and moment.get("author") == "user"
-    optional_peer = target_comment_id is None and moment.get("author") != "user"
+    expect_chat_decision = not mentioned and target_comment_id is None and moment.get("author") == "user"
+    optional_peer = mentioned or (target_comment_id is None and moment.get("author") != "user")
     chosen_like = False
     if optional_peer:
         full_text, chosen_like = _peer_reaction(full_text)
@@ -577,7 +580,7 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
     # AI 评论了另一位 AI 的朋友圈：原作者回这一条一次（11-03 小猫：除了她，他们都不回别的 AI）。
     # 只在顶层评论时触发；作者的回复带着 target_comment_id，不会再触发，所以不会来回没完
     author = moment.get("author")
-    if target_comment_id is None and author not in (None, "", "user", who) and author in _ai_authors():
+    if not mentioned and target_comment_id is None and author not in (None, "", "user", who) and author in _ai_authors():
         spawn_generation_task(_ai_reply_to_moment(author, moment_id, comment_id))
     return comment_data
 
@@ -605,6 +608,21 @@ async def _like_moment(who,moment_id):
                 "id":rid,"moment_id":moment_id,"author":who,"type":"like","created_at":now}})
     except Exception as exc:
         print(f"[moments] like failed: {type(exc).__name__}")
+
+
+def _moment_mentions(content: str) -> list[str]:
+    from group_mentions import find_mentions
+    return find_mentions(content, _ai_authors())
+
+
+async def _trigger_mentioned_roles(roles: list[str], moment_id: str, comment_id: str = None):
+    for role in dict.fromkeys(roles):
+        if role not in _ai_authors():
+            continue
+        try:
+            await _ai_reply_to_moment(role, moment_id, comment_id, mentioned=True)
+        except Exception as exc:
+            print(f"[moments] mention failed: {type(exc).__name__}")
 
 
 async def _trigger_ai_replies(moment_id: str, exclude_author: str = None):
@@ -711,8 +729,12 @@ async def create_moment(body: MomentCreate):
     # 广播新朋友圈
     await broadcast_synced(ws_manager, {"type": "moment_new", "data": moment_data})
 
-    # 异步触发两个 AI 回复
-    spawn_generation_task(_trigger_ai_replies(moment_id, exclude_author="user"))
+    # 明确 @ 时只通知被点名的成员；没有 @ 保留既有互动逻辑。
+    mentioned = _moment_mentions(content)
+    if mentioned:
+        spawn_generation_task(_trigger_mentioned_roles(mentioned, moment_id))
+    else:
+        spawn_generation_task(_trigger_ai_replies(moment_id, exclude_author="user"))
 
     return moment_data
 
@@ -832,7 +854,10 @@ async def add_comment(moment_id: str, body: CommentCreate):
     }
     await broadcast_synced(ws_manager, {"type": "moment_comment", "data": comment_data})
 
-    if target_ai_author:
+    mentioned = _moment_mentions(content)
+    if mentioned:
+        spawn_generation_task(_trigger_mentioned_roles(mentioned, moment_id, comment_id))
+    elif target_ai_author:
         spawn_generation_task(_ai_reply_to_moment(target_ai_author, moment_id, comment_id))
 
     return comment_data
