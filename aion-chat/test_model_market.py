@@ -2,7 +2,7 @@ import asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import model_market as market
+from routes import model_market as market
 
 
 def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
