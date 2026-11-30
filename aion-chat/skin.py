@@ -28,7 +28,7 @@ router = APIRouter()
 SKIN_PATH = DATA_DIR / "skin.json"
 SKIN_ASSET_DIR = DATA_DIR / "skin"
 STATIC_DIR = BASE_DIR / "static" / "ib"
-ASSET_VERSION = "20261129-widget-size-v1"
+ASSET_VERSION = "20261130-widget-size-v4"
 
 MAX_SKIN_BYTES = 256 * 1024
 MAX_BG_BYTES = 8 * 1024 * 1024
@@ -111,6 +111,24 @@ async def put_skin(request: Request):
     data["updated_at"] = time.time()
     save_skin(data)
     return skin_response(data)
+
+
+@router.put("/api/skin/desk")
+async def put_desk(request: Request):
+    """Update only desktop widgets, preserving the current skin and icons."""
+    raw = await read_body_limited(request, MAX_SKIN_BYTES, "桌面设置过大")
+    try:
+        desk = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "格式不正确") from None
+    if not isinstance(desk, dict) or not isinstance(desk.get("sizes"), dict) or not isinstance(desk.get("widgets"), list):
+        raise HTTPException(400, "桌面设置格式不正确")
+    data = load_skin()
+    data["desk"] = desk
+    data["version"] = 1
+    data["updated_at"] = time.time()
+    save_skin(data)
+    return JSONResponse(skin_response(data), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/skin/background")

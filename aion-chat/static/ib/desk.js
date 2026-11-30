@@ -34,6 +34,9 @@
   var calendarDays = {};  // 小日历：这个月每天的心情和聊天条数
   var spend = null;  // 今天的模型花费：超过「用量」页设的提醒线时首页显示一行
   var root = null;
+  var deskWritePending = false;
+  var deskRevision = 0;
+  var resizeKey = null, resizeGesture = null;
 
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -68,7 +71,7 @@
     return d;
   }
   function widgetLimits(key) {
-    return { minW: key === 'cal' ? 3 : 2, minH: key === 'deco' ? 1 : 2 };
+    return { minW: 1, minH: 1 };
   }
   function widgetSpan(key, sizes) {
     var value = sizes && sizes[key], limits = widgetLimits(key);
@@ -81,13 +84,19 @@
     };
   }
 
-  function saveDesk() {
-    skin.desk = desk;
-    if (window.IBSkin) window.IBSkin.commit(skin);
-    return fetch('/api/skin', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(skin) })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (saved) { if (saved) skin = saved; })
-      .catch(function () {});
+  async function saveDesk(next) {
+    if (deskWritePending) throw new Error('正在保存，请稍后再试');
+    deskWritePending = true;
+    deskRevision++;
+    try {
+      var r = await fetch('/api/skin/desk', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
+      if (!r.ok) throw new Error('保存失败（' + r.status + '），请重试');
+      var saved = await r.json();
+      if (!saved || !saved.desk) throw new Error('服务器未确认保存');
+      skin = saved;
+      desk = normalizeDesk(saved.desk);
+      if (window.IBSkin) window.IBSkin.commit(skin);
+    } finally { deskWritePending = false; }
   }
 
   // ── 角色 ──
@@ -260,6 +269,33 @@
     deco: function () { return el('div', 'wgt ib-deco', decoHtml()); }
   };
 
+  function compactWidgetHtml(key) {
+    var now = new Date(), a = meetActor(), n = notes && notes[0], t = tracks && tracks[0];
+    var title = SMALL[key].name, value = '';
+    if (key === 'meet') {
+      var since = a && a.meet_since ? new Date(a.meet_since + 'T00:00:00') : null;
+      var today = new Date(); today.setHours(0,0,0,0);
+      value = since && !isNaN(since) ? Math.max(0,Math.round((today-since)/86400000)) + ' 天' : '♡';
+      title = a ? a.name : title;
+    } else if (key === 'cal') {
+      value = (now.getMonth()+1) + '/' + now.getDate();
+    } else if (key === 'notes') {
+      value = n ? n.text : '写便笺';
+    } else if (key === 'sched') {
+      var upcoming = (schedules || []).map(function(s) { return {s:s, at:parseWhen(s.trigger_at)}; })
+        .filter(function(x){return x.at && x.at >= new Date(now.getTime()-3600000);})
+        .sort(function(a,b){return a.at-b.at;})[0];
+      value = upcoming ? pad(upcoming.at.getHours())+':'+pad(upcoming.at.getMinutes())+' '+upcoming.s.content : '暂无安排';
+    } else if (key === 'music') {
+      value = t ? t.title : '♪';
+    } else if (key === 'photo') {
+      value = '相册';
+    } else if (key === 'deco') {
+      value = desk.deco.text || '✦';
+    }
+    return '<span class="widget-mini-title">'+esc(title)+'</span><span class="widget-mini-value">'+esc(value)+'</span>';
+  }
+
   function spanOf(key) {  // 小组件占几格（4 列，每行约 96px）
     return widgetSpan(key, desk.sizes);
   }
@@ -282,6 +318,13 @@
       if (!w) return;
       w.dataset.key = key;
       var span = spanOf(key);
+      // Keep the original content available for larger sizes. Small sizes show a
+      // readable summary, except image cards which retain their actual picture.
+      if (key !== 'photo' && !(key === 'deco' && safeUrl(desk.deco.image))) {
+        var mini = el('div','widget-mini',compactWidgetHtml(key));
+        w.appendChild(mini);
+      }
+      if (resizeKey === key) decorateResizeHandle(w, key, span);
       list.push({ key: key, w: span.w, h: span.h, node: w, material: desk.material });
     });
     if (window.HomeGrid) window.HomeGrid.setWidgets(list);
@@ -291,12 +334,106 @@
     window.dispatchEvent(new Event('resize'));
   }
 
+  // ── Direct grid resize: preview only until the server confirms. ──
+  function decorateResizeHandle(widget, key, span) {
+    widget.classList.add('widget-resize-selected');
+    var handle = el('button', 'widget-resize-handle', '↘');
+    handle.type = 'button';
+    handle.setAttribute('aria-label', SMALL[key].name + '：拖动调整大小，或按回车打开设置');
+    handle.addEventListener('pointerdown', function (e) { beginWidgetResize(e, key); });
+    handle.addEventListener('click', function (e) { e.stopPropagation(); e.preventDefault(); });
+    handle.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); selectResizeKey(null); openSettings(); }
+    });
+    widget.appendChild(handle);
+    var hint = el('span', 'widget-resize-hint', span.w + ' × ' + span.h);
+    widget.appendChild(hint);
+  }
+  function selectResizeKey(key) {
+    if (resizeGesture || deskWritePending) return;
+    resizeKey = SMALL[key] && desk.widgets.indexOf(key) >= 0 ? key : null;
+    document.querySelectorAll('.widget-resize-handle,.widget-resize-hint').forEach(function (n) { n.remove(); });
+    document.querySelectorAll('.widget-resize-selected').forEach(function (n) { n.classList.remove('widget-resize-selected'); });
+    if (!resizeKey) return;
+    var widget = document.querySelector('.widget-slot .wgt[data-key="' + resizeKey + '"]');
+    if (widget) decorateResizeHandle(widget, resizeKey, spanOf(resizeKey));
+  }
+  function resizeSpan(start, dx, dy, pitchX, pitchY, limits, rows) {
+    var visibleH = Math.min(start.h, rows);
+    var dw = Math.round(dx / pitchX), dh = Math.round(dy / pitchY);
+    return {
+      w: Math.max(limits.minW, Math.min(4, start.w + dw)),
+      h: dh === 0 ? start.h : Math.max(limits.minH, Math.min(4, rows, visibleH + dh))
+    };
+  }
+  function beginWidgetResize(e, key) {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    if (deskWritePending || resizeGesture || !window.HomeGrid) return;
+    var slot = e.target.closest('.widget-slot');
+    var page = slot && slot.closest('.app-page');
+    if (!page) return;
+    var start = spanOf(key), rect = slot.getBoundingClientRect(), metrics = window.HomeGrid.resizingMetrics();
+    var bounds = page.getBoundingClientRect();
+    var preview = el('div', 'widget-resize-preview');
+    preview.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(preview);
+    var g = {key:key, id:e.pointerId, x:e.clientX, y:e.clientY, start:start, next:start,
+             rect:rect, bounds:bounds, pitchX:rect.width/start.w, metrics:metrics, preview:preview};
+    resizeGesture = g;
+    var pages = document.getElementById('appPages');
+    try { pages.setPointerCapture(e.pointerId); } catch (_) {}
+    function draw(ev) {
+      if (ev.pointerId !== g.id) return;
+      ev.preventDefault(); ev.stopPropagation();
+      g.next = resizeSpan(start, ev.clientX-g.x, ev.clientY-g.y, g.pitchX, metrics.pitchY, widgetLimits(key), metrics.rows);
+      var width = g.next.w*g.pitchX, height = Math.min(g.next.h,metrics.rows)*metrics.pitchY-metrics.gapY;
+      preview.style.left = Math.max(bounds.left+16,Math.min(rect.left,bounds.right-16-width))+'px';
+      preview.style.top = Math.max(bounds.top+16,Math.min(rect.top,bounds.bottom-8-height))+'px';
+      preview.style.width = width+'px'; preview.style.height = height+'px';
+      preview.textContent = g.next.w+' × '+g.next.h;
+    }
+    function cleanup() {
+      window.removeEventListener('pointermove',draw,true);
+      window.removeEventListener('pointerup',finish,true);
+      window.removeEventListener('pointercancel',cancel,true);
+      window.removeEventListener('blur',cancel);
+      window.removeEventListener('keydown',keyCancel,true);
+      preview.remove(); resizeGesture = null;
+      try { pages.releasePointerCapture(g.id); } catch (_) {}
+      window.HomeGrid.suppressClicks();
+    }
+    function cancel(ev) { if (ev && ev.pointerId != null && ev.pointerId !== g.id) return; cleanup(); }
+    function keyCancel(ev) { if (ev.key === 'Escape') { ev.preventDefault(); cancel(); } }
+    async function finish(ev) {
+      if (ev.pointerId !== g.id) return;
+      draw(ev); cleanup();
+      if (g.next.w === start.w && g.next.h === start.h) return;
+      var next = clone(desk);
+      next.sizes[key] = g.next;
+      try {
+        await saveDesk(next);
+        resizeKey = null;
+        render();
+        if (typeof window.showToast === 'function') window.showToast('组件大小已保存');
+      } catch (error) {
+        if (typeof window.showToast === 'function') window.showToast(error.message || '保存失败');
+      } finally { window.HomeGrid.suppressClicks(); }
+    }
+    window.addEventListener('pointermove',draw,{capture:true,passive:false});
+    window.addEventListener('pointerup',finish,{capture:true,passive:false});
+    window.addEventListener('pointercancel',cancel,true);
+    window.addEventListener('blur',cancel);
+    window.addEventListener('keydown',keyCancel,true);
+    draw(e);
+  }
+
   // ── 底部面板 ──
   function sheet(html) {
     var mask = el('div', 'ib-sheet-mask');
     var box = el('div', 'ib-sheet', html);
     mask.appendChild(box);
-    mask.addEventListener('click', function (e) { if (e.target === mask) mask.remove(); });
+    mask.addEventListener('click', function (e) { if (e.target === mask && !deskWritePending) mask.remove(); });
     document.body.appendChild(mask);
     return box;
   }
@@ -331,6 +468,9 @@
   }
 
   function openSettings() {
+    if (document.getElementById('ib-wlist')) return;
+    if (resizeGesture || deskWritePending) return;
+    selectResizeKey(null);
     var draft = clone(desk);
     var order = draft.widgets.slice();
     Object.keys(SMALL).forEach(function (k) { if (order.indexOf(k) === -1) order.push(k); });
@@ -350,7 +490,7 @@
       '<div class="sec"><b>AI</b><div class="hint">头像、签名、相遇的日子都在 AI 名片里设置；相遇卡点一下就能切换到下一位。</div>' +
       '<div class="acts" style="margin-top:6px"><a class="btn" href="/ai-cards">打开 AI 名片</a></div></div>' +
       '<div class="sec"><b>外观</b><div class="acts" style="margin-top:6px"><a class="btn" href="/skin">打开美化工作台</a></div></div>' +
-      '<div class="acts"><button type="button" data-x="cancel">取消</button><button type="button" class="primary" data-x="save">保存</button></div>');
+      '<p class="desk-save-status" role="status"></p><div class="acts desk-settings-actions"><button type="button" data-x="cancel">取消</button><button type="button" class="primary" data-x="save">保存</button></div>');
     var $ = function (s) { return box.querySelector(s); };
 
     function drawList() {
@@ -363,8 +503,8 @@
           return out;
         }
         var row = el('div', 'wrow ib-wrow', '<span class="grip" aria-label="拖动排序">≡</span><input type="checkbox"' + (on[k] ? ' checked' : '') + '>' +
-          '<span class="wname">' + SMALL[k].name + '</span><select class="size-w" aria-label="' + SMALL[k].name + '宽度">' + options(limits.minW, span.w, '宽') +
-          '</select><select class="size-h" aria-label="' + SMALL[k].name + '高度">' + options(limits.minH, span.h, '高') + '</select>');
+          '<span class="wname">' + SMALL[k].name + '</span><label class="widget-size-choice">宽<select class="size-w" aria-label="' + SMALL[k].name + '宽度">' + options(limits.minW, span.w, '格') +
+          '</select></label><label class="widget-size-choice">高<select class="size-h" aria-label="' + SMALL[k].name + '高度">' + options(limits.minH, span.h, '格') + '</select></label>');
         row.dataset.k = k;
         row.querySelector('input').onchange = function () { on[k] = this.checked; };
         function resize() { draft.sizes[k] = { w: Number(row.querySelector('.size-w').value), h: Number(row.querySelector('.size-h').value) }; }
@@ -434,16 +574,29 @@
         .catch(function (err) { alert('上传失败：' + err.message); });
     };
     $('[data-x="cancel"]').onclick = function () { box.parentNode.remove(); };
-    $('[data-x="save"]').onclick = function () {
+    $('[data-x="save"]').onclick = async function () {
+      if (deskWritePending) return;
       var bday = $('#ib-bday').value.trim().replace(/^(\d)-/, '0$1-').replace(/-(\d)$/, '-0$1');
       if (bday && !MD.test(bday)) { alert('生日格式是 月-日，例如 03-14'); return; }
       draft.birthday = bday;
       draft.deco.text = $('#ib-deco-text').value.trim();
       draft.widgets = order.filter(function (k) { return on[k]; });
-      desk = normalizeDesk(draft);
-      photoPick = null;
-      saveDesk(); render(); box.parentNode.remove();
-      loadForWidgets();
+      var controls = Array.from(box.querySelectorAll('button,input,select,textarea'));
+      var disabled = controls.map(function (c) { return c.disabled; });
+      controls.forEach(function (c) { c.disabled = true; });
+      var status = box.querySelector('.desk-save-status');
+      status.textContent = '正在保存…';
+      try {
+        await saveDesk(normalizeDesk(draft));
+        photoPick = null;
+        render();
+        box.parentNode.remove();
+        loadForWidgets();
+      } catch (error) {
+        status.textContent = error.message || '保存失败，请重试';
+      } finally {
+        controls.forEach(function (c, i) { c.disabled = disabled[i]; });
+      }
     };
   }
 
@@ -484,8 +637,10 @@
         if (list.length < 2) { location.href = '/ai-cards'; return; }
         var cur = meetActor();
         var i = list.indexOf(cur);
-        desk.meet_actor = list[(i + 1) % list.length].id;
-        saveDesk(); render();
+        if (deskWritePending) return;
+        var next = clone(desk);
+        next.meet_actor = list[(i + 1) % list.length].id;
+        saveDesk(next).then(render).catch(function () { alert('相遇卡保存失败，请重试'); });
       }
     }); });
   }
@@ -554,6 +709,13 @@
     desk = normalizeDesk(skin.desk);
     render();
     bind();
+    window.addEventListener('home-widget-resize', function(e) { selectResizeKey(e.detail.key); });
+    document.addEventListener('pointerdown', function(e) {
+      if (resizeKey && !resizeGesture && !e.target.closest('.widget-resize-selected')) selectResizeKey(null);
+    }, true);
+    document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && !resizeGesture) selectResizeKey(null); });
+    var sizeEntry = document.getElementById('widgetSizeEntry');
+    if (sizeEntry) { sizeEntry.hidden = false; sizeEntry.onclick = openSettings; }
     setInterval(tick, 10000);
 
     fetch('/api/actors', { cache: 'no-store' })
@@ -564,9 +726,10 @@
     loadSpend();
     setInterval(function () { loadNotes(); loadSpend(); }, 60000);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { loadNotes(); loadSpend(); } });
+    var initialRevision = deskRevision;
     fetch('/api/skin', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (s) { if (s) { skin = s; desk = normalizeDesk(s.desk); render(); loadForWidgets(); } })
+      .then(function (s) { if (s && !deskWritePending && initialRevision === deskRevision) { skin = s; desk = normalizeDesk(s.desk); render(); loadForWidgets(); } })
       .catch(function () {});
     loadForWidgets();
   }
