@@ -4,6 +4,8 @@ Description=Bounded public HTTPS resource request
 [Service]
 Type=simple
 DynamicUser=yes
+# Keep the dynamic identity distinct from the existing broker socket group.
+User=ah-browser-net
 ExecStart=/opt/animalshome-browser-pilot/venv/bin/python -B /opt/animalshome-browser-pilot/service/browser_service.py fetch /opt/animalshome-browser-pilot/service/config.json
 StandardInput=socket
 StandardOutput=socket
