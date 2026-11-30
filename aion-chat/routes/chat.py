@@ -3139,9 +3139,11 @@ async def perform_private_memory_search(
     original_question: str,
     status_msg_id: str = "",
 ):
+    import hub_active_search
+    hub_private = hub_active_search.enabled()
     try:
         results = await asyncio.wait_for(
-            search_actor_memories("aion", requests), timeout=30.0
+            search_actor_memories("aion", requests, hub_private=hub_private), timeout=30.0
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
@@ -3207,7 +3209,8 @@ async def perform_private_memory_search(
         return full_text
 
     try:
-        full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question)
+        full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question,
+                                                 hub_private=hub_private)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
