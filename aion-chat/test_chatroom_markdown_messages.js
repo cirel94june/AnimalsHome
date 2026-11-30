@@ -34,6 +34,10 @@ function loadMessageRenderer(roomType = 'connor_1v1') {
       connor: '/avatar-connor.png',
     },
     currentRoom: {type:roomType},
+    crIsSeat: () => false,
+    crIsAiSender: sender => sender !== 'user' && sender !== 'system',
+    crReasoningChipHtml: () => '',
+    crReplyUsageChipHtml: () => '',
     crMemoryRecordMsgIds: new Set(),
     crName: sender => ({ user: 'Test User', aion: 'Primary AI', connor: 'Second AI' })[sender],
     crStripWishFulfillmentMarker: value => value,
@@ -88,6 +92,7 @@ function renderStreamingMessage(sender = 'aion', roomType = 'connor_1v1') {
     },
     esc: value => String(value),
     currentRoom:{type:roomType},
+    crIsSeat: () => false,
     messagesEl,
     scrollToBottom: () => {},
   };
