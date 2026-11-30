@@ -20,11 +20,11 @@ function loadMessageRenderer(roomType = 'connor_1v1') {
   const source = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.js'), 'utf8');
   const markdown = require('./static/chatroom-markdown.js');
   const rendererSource = [
-    functionBlock(source, 'function crMsgMenuHtml', 'function crCanRateAiMsg'),
+    functionBlock(source, 'function crReactionEntries', 'function crCanRateAiMsg'),
     functionBlock(source, 'function crMsgSenderLineHtml', 'function crEnsureMsgMenu'),
     functionBlock(source, 'const CR_STRUCTURED_LINE_RE', 'let crProactiveCompanionshipStatus'),
     functionBlock(source, 'function crBubbleUnitHtml', 'function crBandVibrationNoteHtml'),
-    functionBlock(source, 'function msgHTML', 'let crMsgFeedbackPopover'),
+    functionBlock(source, 'function msgHTML', 'let crReactionPopover'),
   ].join('\n');
 
   const context = {
@@ -269,6 +269,14 @@ test('family group uses multiple bubbles and preserves structured Markdown', () 
 test('stored likes are displayed on the original message, only in the group', () => {
   const msg={id:'liked',sender:'aion',created_at:1,content:'哈哈',attachments:[{type:'group_likes',actors:['connor','connor','unknown']}]};
   const group=loadMessageRenderer('group')(msg);
-  assert.match(group,/class="group-likes"[^>]*>♥ Second AI<\/div>/);
-  assert.doesNotMatch(loadMessageRenderer('connor_1v1')(msg),/class="group-likes"/);
+  assert.match(group,/class="group-reaction-chip"[^>]*>❤️ 1<\/button>/);
+  assert.doesNotMatch(loadMessageRenderer('connor_1v1')(msg),/class="group-reactions"/);
+});
+
+
+test('reaction chips combine emoji counts, escape kaomoji, and identify own reaction', () => {
+  const msg={id:'r',sender:'aion',created_at:1,content:'hello',attachments:[{type:'group_reactions',items:[{actor:'user',emoji:'😂'},{actor:'connor',emoji:'😂'},{actor:'ai3',emoji:'(>_<)'}]}]};
+  const html=loadMessageRenderer('group')(msg);
+  assert.match(html,/group-reaction-chip mine[^>]*>😂 2<\/button>/);
+  assert.match(html,/\(&gt;_&lt;\) 1<\/button>/);
 });
