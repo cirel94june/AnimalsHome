@@ -28,7 +28,7 @@ def test_market_page_search_and_configured_filter():
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
         page.add_style_tag(content=css)
-        page.evaluate("""window.fetch = async () => ({ok:true,status:200,json:async()=>FIXTURE});""".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.evaluate("""window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});""".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
         page.add_script_tag(content=js)
         page.locator(".market-card").first.wait_for()
         assert page.locator(".market-card").count()==2
