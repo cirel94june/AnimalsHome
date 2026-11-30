@@ -82,6 +82,7 @@
       let monitorText = '实时监控尚未接入';
       if (monitor) {
         const bits = [monitor.label || '已监控'];
+        if (monitor.group) bits.push('监控组 ' + monitor.group);
         if (number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + '% 成功率');
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
@@ -117,7 +118,7 @@
   function renderProviders() {
     $('providerDirectory').innerHTML = state.providers.map(provider => {
       const monitorText = provider.monitor_status === 'ok' ? '监控已读取 · ' + provider.monitor_count + ' 条' : provider.monitor_status === 'stale' ? '监控显示旧数据' : provider.monitor_status === 'unavailable' ? '监控暂时读不到' : '监控数据待接入';
-      return '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">价格：' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div><div class="provider-state">状态：' + esc(monitorText) + '</div></div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>';
+      return '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">价格：' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div><div class="provider-state">状态：' + esc(monitorText) + (provider.monitor_fetched_at ? ' · ' + date(provider.monitor_fetched_at) : '') + '</div></div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>';
     }).join('');
   }
   function renderSummary(payload) {
@@ -127,7 +128,7 @@
     $('modelCount').textContent = uniqueModels.toLocaleString('zh-CN');
     const monitorSources = state.providers.filter(p => p.monitor_status === 'ok' || p.monitor_status === 'stale').length;
     $('monitorCount').textContent = monitorSources + '/12';
-    const times = state.providers.map(p => p.fetched_at).filter(Boolean);
+    const times = state.providers.flatMap(p => [p.fetched_at,p.monitor_fetched_at]).filter(Boolean);
     $('updatedAt').textContent = times.length ? date(Math.max(...times)) : '未获取';
     $('providerSummary').textContent = state.providers.length + ' 家收藏';
     if (payload.refresh_limited) $('marketError').textContent = '刚刚刷新过，暂时沿用已有缓存；稍后可以再次刷新。';
