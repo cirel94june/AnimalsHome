@@ -1,0 +1,14 @@
+[Unit]
+Description=Opt-in private public-reading renderer socket
+
+[Socket]
+ListenStream=/run/animalshome-browser-render.sock
+SocketUser=root
+SocketGroup=aionshome
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+Backlog=2
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=12
+RemoveOnStop=yes
