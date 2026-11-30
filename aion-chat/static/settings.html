@@ -1115,6 +1115,7 @@ function normalizeRoutesForUi(routes, collapsedState) {
               key: model.key || model.name || model.model || "",
               model: model.model || model.model_id || "",
               vision: model.vision !== false,
+              image_format: ["jpeg","png"].includes(model.image_format) ? model.image_format : "original",
               audio: model.audio === true,
               video: model.video === true,
               use_default_reasoning_effort: model.use_default_reasoning_effort !== false,
@@ -1157,6 +1158,12 @@ function renderCustomRoutes() {
               '<input type="checkbox" ' + (model.vision !== false ? "checked" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'vision\', this.checked)">' +
               '看图' +
             '</label>' +
+            '<label class="vision-toggle" title="仅此模型生效；关闭看图会由哨兵代看。转换不修改相册原图。">读图格式 ' +
+              '<select class="form-input" onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'image_format\', this.value)">' +
+                '<option value="original" ' + (!["jpeg","png"].includes(model.image_format) ? "selected" : "") + '>原图</option>' +
+                '<option value="jpeg" ' + (model.image_format === "jpeg" ? "selected" : "") + '>兼容 JPEG</option>' +
+                '<option value="png" ' + (model.image_format === "png" ? "selected" : "") + '>兼容 PNG</option>' +
+              '</select></label>' +
             '<label class="vision-toggle">' +
               '<input type="checkbox" ' + (model.audio === true ? "checked" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'audio\', this.checked)">' +
               '听音频' +
@@ -1380,6 +1387,7 @@ function collectCustomRoutes() {
         key: key,
         model: modelId,
         vision: model.vision !== false,
+              image_format: ["jpeg","png"].includes(model.image_format) ? model.image_format : "original",
         audio: model.audio === true,
         video: model.video === true,
         use_default_reasoning_effort: model.use_default_reasoning_effort !== false,

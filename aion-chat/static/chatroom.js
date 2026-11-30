@@ -3052,6 +3052,7 @@ function crBubbleParts(raw, isUser = false) {
       ? window.ChatroomMarkdown.splitUserBubbleParts(text)
       : text.split(/\n+/).map(part => part.trim()).filter(Boolean);
   }
+  if (currentRoom?.type === 'group' && window.ChatroomMarkdown?.splitGroupBubbleParts) return window.ChatroomMarkdown.splitGroupBubbleParts(text);
   return text.trim() ? [text] : [];
 }
 
@@ -3198,7 +3199,7 @@ function crRenderMessageItems(items, { sender, name, avatar, msgId, msg, fmt, is
     ? msgHTML(item.message)
     : item.type === 'monologue'
       ? `<div class="inner-monologue-line">${esc(item.text)}</div>`
-      : `<div class="${isUser ? 'bubble' : 'ai-message-content'} markdown-body">${crMarkdownMessageHtml(item.text, isUser)}</div>`
+      : `<div class="${(isUser || currentRoom?.type === 'group') ? 'bubble' : 'ai-message-content'} markdown-body">${crMarkdownMessageHtml(item.text, isUser)}</div>`
   ).join('');
   return crMessageUnitHtml({
     sender,
@@ -3317,6 +3318,10 @@ function msgHTML(m, nextMessage = null) {
   }
 
   const msgId = m.id || '';
+  const likeActors = currentRoom?.type === 'group'
+    ? [...new Set(messageAttachments.filter(a => a?.type === 'group_likes' && Array.isArray(a.actors)).flatMap(a => a.actors))].filter(a => ['aion','connor','ai3','ai4','ai5','ai6'].includes(a))
+    : [];
+  const likeHtml = likeActors.length ? '<div class="group-likes" title="给这条消息点赞">♥ ' + likeActors.map(a => esc(crName(a))).join(' · ') + '</div>' : '';
 
   return `
     <div class="message-row ${sender}${crIsSeat(sender) ? ' seat' : ''}" data-msg-id="${msgId}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
@@ -3328,6 +3333,7 @@ function msgHTML(m, nextMessage = null) {
           ${toyHtml}
           ${hasWishFulfillmentAtt || hasDateSummaryAtt || hasLoungeReportAtt || isVoiceOnly ? '' : attHtml}
           ${bandVibrationHtml}
+          ${likeHtml}
           ${inlineToy?.noticeHtml ? `<div class="system-notice">${inlineToy.noticeHtml}</div>` : ''}
         </div>
       </div>
@@ -3918,7 +3924,7 @@ function startStreamingBubble(sender, id) {
   }
   const name = crName(sender);
   const avatar = AVATARS[sender] || AVATARS.user;
-  const liveContentClass = sender === 'user' ? 'bubble markdown-body' : 'ai-message-content markdown-body';
+  const liveContentClass = (sender === 'user' || currentRoom?.type === 'group') ? 'bubble markdown-body' : 'ai-message-content markdown-body';
   const createdAt = Date.now() / 1000;
   const senderLine = crMsgSenderLineHtml(sender, name, id, { id, sender, created_at: createdAt }, { tts: false });
 
