@@ -2123,9 +2123,31 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     if is_seat and pinned is None:
         from config import model_snapshot
         pinned = model_snapshot(model_key)  # 在任何等待之前固定线路
+    import hub_active_search
+    hub_private = False
+    if hub_active_search.enabled():
+        # Resolve identity from the actual room before selecting ANY lookup.
+        # A missing/invalid room or DB failure must not fall back to local history.
+        try:
+            room_type = await _get_room_type(room_id)
+            if room_type == "seat_1v1":
+                hub_private = await _room_seat(room_id) == actor
+                permitted = hub_private
+            elif room_type == "connor_1v1":
+                hub_private = actor == "connor"
+                permitted = hub_private
+            elif room_type == "group":
+                permitted = True  # existing group path, unchanged in this pilot
+            else:
+                permitted = False
+        except Exception:
+            permitted = False
+        if not permitted:
+            await _complete_chatroom_memory_search_status(room_id, str(payload.get("system_msg_id") or ""), actor)
+            return
     try:
         results = await asyncio.wait_for(
-            search_actor_memories(actor, requests), timeout=30.0
+            search_actor_memories(actor, requests, hub_private=hub_private), timeout=30.0
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
@@ -2206,7 +2228,8 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         return full_text
 
     try:
-        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question)
+        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question,
+                                                 hub_private=hub_private)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
