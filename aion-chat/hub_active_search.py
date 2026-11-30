@@ -93,23 +93,43 @@ def verified_identity(actor, cfg):
     return identity
 
 
-async def search(actor, requests, result_type, now=None):
+class LookupSession:
+    """One chat search, one member identity; raw opens require a returned ID."""
+    def __init__(self, actor):
+        self.actor = actor
+        self.identity = verified_identity(actor, bridge.load_config())
+        self.raw_ids = set()
+
+    def validate(self, actor):
+        if actor != self.actor or verified_identity(actor, bridge.load_config()) != self.identity:
+            raise RuntimeError("Hub lookup identity changed")
+
+
+async def search(actor, requests, result_type, now=None, *, session=None):
+    session = session if session is not None else LookupSession(actor)
+    session.validate(actor)
     cfg=bridge.load_config()
     identity=verified_identity(actor,cfg)
+    if identity != session.identity:
+        raise RuntimeError("Hub lookup identity changed")
     rest=bridge._owner_rest(cfg) if bridge._is_active(cfg) else None
     if not identity or not rest:
         raise RuntimeError("Hub private lookup not configured")
     base,headers=rest
     combined={}
     for request in requests[:3]:
+        session.validate(actor)
         body={"actor":identity,"scene":"private","query":request.query,"limit":5,**date_bounds(request,now)}
         if request.mode=="earliest":
             raise ValueError("earliest mode not supported by Hub yet")
         if request.source_id:
             if not re.fullmatch(r"hubraw:[1-9][0-9]{0,18}",request.source_id):
                 raise ValueError("only Hub raw source IDs can be opened")
+            raw_id=int(request.source_id.split(":")[1])
+            if raw_id not in session.raw_ids:
+                raise ValueError("raw source was not returned in this search")
             rows=await _post(base,headers,"/api/memory/active-raw-lookup",
-                             {**body,"open_id":int(request.source_id.split(":")[1])})
+                             {**body,"open_id":raw_id})
             memory_rows=[]
         elif request.history:
             rows=await _post(base,headers,"/api/memory/active-raw-lookup",body)
@@ -141,4 +161,8 @@ async def search(actor, requests, result_type, now=None):
             excerpt="用户："+str(row.get("user_text") or "")[:600]+"\\nAI："+str(row.get("ai_text") or "")[:600]
             combined[mid]=result_type(mid,actor,excerpt,_time(row.get("created_at")),1.0,
                 ["Hub原文摘录（关键词或同窗口前后文）"],True,sources=[excerpt],raw={"history":True})
-    return list(combined.values())[:10]
+    session.validate(actor)
+    results = list(combined.values())[:10]
+    session.raw_ids.update(int(item.memory_id.split(":")[1]) for item in results
+                           if item.memory_id.startswith("hubraw:"))
+    return results
