@@ -21,6 +21,8 @@ def test_market_page_search_and_configured_filter():
         "generated_at":1796000000,
         "refresh_limited":False,
     }
+    fixture["models"][0]["price_quote"] = {"nominal":{"input":1,"output":5,"cache_read":.1}, "cny":{"input":1,"output":5,"cache_read":.1}}
+    fixture["models"][1]["price_quote"] = {"nominal":{"input":2,"output":10,"cache_read":.2}, "cny":{"input":2,"output":10,"cache_read":.2}}
     with pw.sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=["--no-sandbox","--disable-dev-shm-usage"])
         page = browser.new_page(viewport={"width":390,"height":844})
@@ -45,6 +47,15 @@ def test_market_page_search_and_configured_filter():
         assert page.locator(".market-card").count()==1
         assert "帅API" in page.locator(".market-card").first.inner_text()
         page.locator("#providerFilter").select_option("all")
+        assert "¥1" in page.locator(".market-card").first.inner_text()
+        page.locator("#priceSort").select_option("output-desc")
+        assert "帅API" in page.locator(".market-card").first.inner_text()
+        page.locator("#maxPrice").fill("6")
+        assert page.locator(".market-card").count()==1
+        assert "空悲切" in page.locator(".market-card").first.inner_text()
+        page.locator("#currencyFilter").select_option("nominal")
+        assert page.locator("#maxPrice").input_value()==""
+        assert "$2" in page.locator(".market-card").first.inner_text()
         page.locator("#modelSearch").fill("no-such-model")
         assert page.locator("#marketEmpty").is_visible()
         assert not errors, errors

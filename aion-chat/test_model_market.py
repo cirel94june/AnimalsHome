@@ -225,3 +225,47 @@ def test_embed_matching_never_borrows_other_channel_status():
     rows = [{"model_name": "[A]claude-opus-4-6", "group": "Claude"}]
     assert market._match_monitor("jiushi", "[B]claude-opus-4-6", rows) is None
     assert market._match_monitor("jiushi", "[A]claude-opus-4-6", rows) is rows[0]
+
+
+def test_public_line_prices_use_group_once_and_recharge_reference():
+    row = {"group": "standard", "group_ratio": .5, "quota_type": 0, "model_ratio": 2.5,
+           "completion_ratio": 5, "cache_ratio": .1, "create_cache_ratio": None, "billing_mode": ""}
+    basis = market._price_basis({"data": {"quota_per_unit": 500000, "quota_display_type": "CNY", "price": 2}})
+    result = market._line_quote(row, basis, "")
+    assert result["nominal"] == {"input": 2.5, "output": 12.5, "cache_read": .25, "cache_write": None}
+    assert result["cny"] == {"input": 5, "output": 25, "cache_read": .5, "cache_write": None}
+    assert market._line_quote({**row, "group_ratio": None}, basis, "") is None
+    assert market._line_quote({**row, "auto_group": True}, basis, "") is None
+    assert market._line_quote(row, None, "") is None
+    custom = market._price_basis({"data": {"quota_per_unit": 500000, "quota_display_type": "CUSTOM", "price": 1}})
+    assert market._line_quote(row, custom, "")["cny"] is None
+    assert market._price_basis({"data": {"quota_per_unit": 123, "quota_display_type": "CNY", "price": 1}}) is None
+
+
+def test_single_tier_rules_are_parsed_completely_and_conditional_not_ranked():
+    basis = {"cny_rate": 1}
+    row = {"group": "g", "group_ratio": .5, "quota_type": 0, "billing_mode": "tiered_expr",
+           "model_ratio": 99, "model_price": .01}
+    result = market._line_quote(row, basis, 'v1: tier("base", p * 5 + c * 25 + cr * .5 + cc * 6.25 + cc1h * 10)')
+    assert result["cny"] == {"input": 2.5, "output": 12.5, "cache_read": .25, "cache_write": 3.125, "cache_write_1h": 5}
+    assert market._line_quote(row, basis, 'p > 1000 ? tier("a", p * 5 + c * 25) : tier("b", p * 1 + c * 5)') is None
+    assert market._line_quote(row, basis, 'tier("a", p * 5 + c * 25 + p * 1)') is None
+    assert market._line_quote(row, basis, 'tier("a", p * 5 + c * 25) * 2') is None
+    req = {**row, "quota_type": 1}
+    assert market._line_quote(req, basis, 'tier("request", fixed(.4))')["cny"]["request"] == .2
+    assert market._line_quote(req, basis, 'p > 100 ? tier("a", fixed(2)) : tier("b", fixed(.4))') is None
+    assert market._line_quote({**req, "billing_mode": ""}, basis, "")["cny"]["request"] == .005
+
+
+def test_price_status_failure_keeps_catalog_without_inventing_currency(monkeypatch):
+    provider = market.PROVIDERS[0]
+    monkeypatch.setattr(market, "_provider_cache", {})
+    monkeypatch.setattr(market, "SETTINGS", {})
+    async def fake_read(url):
+        if url.endswith("/api/status"):
+            raise TimeoutError()
+        return {"data": [{"model_name": "m", "quota_type": 0, "model_ratio": 2, "enable_groups": ["g"]}],
+                "group_ratio": {"g": 1}}
+    monkeypatch.setattr(market, "_read_public_json", fake_read)
+    result = asyncio.run(market._load_provider(provider, True))
+    assert result["status"] == "ok" and result["rows"][0]["price_quote"] is None
