@@ -278,6 +278,10 @@ function pill(text, cls = '') {
 function statusName(status) {
   return {
     observed:'只观察',
+    browsed:'看完一篇',
+    skipped:'没点开',
+    empty:'没有可看笔记',
+    failed:'读取失败',
     drafted:'已生成草稿',
     commented:'已评论',
     replied:'已回复'
@@ -306,7 +310,7 @@ function renderLogItem(item) {
   const targetText = target.nickname || target.user_id || '未记录目标';
   const noteText = note.title || note.note_id || '未记录帖子';
   const commentText = item.comment_text || (status === 'observed' ? '本次只观察，没有评论。' : '（无评论内容）');
-  const reasonText = decision.reason || item.error || '';
+  const reasonText = decision.reason || item.reason || item.error || '';
   const raw = esc(JSON.stringify(item, null, 2));
   return '<article class="log-item ' + (tone === 'error' ? 'errorish' : '') + '">'
     + '<div class="log-top">'

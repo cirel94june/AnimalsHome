@@ -2082,7 +2082,10 @@ async def _run_xhs_roam(actor: str) -> dict:
     status = str(result.get("status") or "")
     if result.get("mode") == "explore":  # 随便逛（11-03）
         where = f"搜了「{result['keyword']}」" if result.get("source") == "search" else "刷了首页推荐"
-        if status == "skipped":
+        if status in {"failed","empty"}:
+            title=f"{actor_name}这次未能读取小红书" if status=="failed" else f"{actor_name}逛了逛小红书，没有可看的笔记"
+            detail_parts=[where,str(result.get("error") or result.get("reason") or "没有可读内容")]
+        elif status == "skipped":
             title, detail_parts = f"{actor_name}逛了逛小红书，没看到想点开的", [where]
         else:
             said = {"private": "，还跟小猫说了", "group": "，还在群里说了"}.get(result.get("share") or "", "")
@@ -2092,6 +2095,8 @@ async def _run_xhs_roam(actor: str) -> dict:
                 detail_parts.append(f"感想：{result['thoughts']}")
             if result.get("share_error"):
                 detail_parts.append(result["share_error"])
+        if status=="failed":
+            raise RuntimeError(str(result.get("error") or "小红书读取失败"))
         event = await append_idle_event(
             actor, "xhs_roam", title, "\n".join(detail_parts),
             target_type="xhs_note", target_id=str(note.get("note_id") or ""), result_type="xhs_view",

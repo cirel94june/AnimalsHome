@@ -202,6 +202,8 @@ async def followings():
 async def run_once(body: XhsRunRequest):
     try:
         result = await xhs_lite.run_actor_roam(body.actor, manual=True)
+        if result.get("status")=="failed":
+            return {"ok":False,"error":result.get("error") or "小红书读取失败","result":result}
         return {"ok": True, "result": result}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
