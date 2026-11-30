@@ -3,7 +3,7 @@ import asyncio
 import re
 from urllib.parse import urlsplit, urljoin
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, ConfigDict
 
 import browsing_room as room
@@ -228,12 +228,21 @@ async def annotate(mid: str, body: AnnotationCreate):
     except room.BrowseError as exc:raise HTTPException(422,str(exc)) from None
 
 
+@router.get('/materials/{mid}/screenshot')
+async def material_screenshot(mid: str):
+    image=await (await room.get_store()).screenshot(mid)
+    if image is None:
+        raise HTTPException(404,'没有当前版本的网页截图')
+    return Response(content=image,media_type='image/jpeg',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+
 @router.get('/materials/{mid}')
 async def material(mid: str):
     try:
         from browsing_annotations import version
-        data=await (await room.get_store()).material(mid)
-        return {**data,'version':version(data['content'])}
+        store=await room.get_store()
+        data=await store.material(mid)
+        return {**data,'version':version(data['content']),'has_screenshot':await store.screenshot(mid) is not None}
     except room.BrowseError as exc:raise HTTPException(404,str(exc)) from None
 
 
