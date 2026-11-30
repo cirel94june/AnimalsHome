@@ -3318,6 +3318,10 @@ function msgHTML(m, nextMessage = null) {
   }
 
   const msgId = m.id || '';
+  const likeActors = currentRoom?.type === 'group'
+    ? [...new Set(messageAttachments.filter(a => a?.type === 'group_likes' && Array.isArray(a.actors)).flatMap(a => a.actors))].filter(a => ['aion','connor','ai3','ai4','ai5','ai6'].includes(a))
+    : [];
+  const likeHtml = likeActors.length ? '<div class="group-likes" title="给这条消息点赞">♥ ' + likeActors.map(a => esc(crName(a))).join(' · ') + '</div>' : '';
 
   return `
     <div class="message-row ${sender}${crIsSeat(sender) ? ' seat' : ''}" data-msg-id="${msgId}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
@@ -3329,6 +3333,7 @@ function msgHTML(m, nextMessage = null) {
           ${toyHtml}
           ${hasWishFulfillmentAtt || hasDateSummaryAtt || hasLoungeReportAtt || isVoiceOnly ? '' : attHtml}
           ${bandVibrationHtml}
+          ${likeHtml}
           ${inlineToy?.noticeHtml ? `<div class="system-notice">${inlineToy.noticeHtml}</div>` : ''}
         </div>
       </div>
