@@ -1097,12 +1097,16 @@ async def call_custom_anthropic(messages: list, cfg: dict, meta: dict | None = N
     headers = headers_for(str(cfg.get("api_key") or "").strip(), "anthropic")
     completed = False
     visible_started = False
+    reasoning_status_sent = False
+    api_key = str(cfg.get("api_key") or "").strip()
+    def safe_error(value):
+        return failure_detail_snippet(value.replace(api_key,"[redacted]") if api_key else value, 180)
     try:
         async with httpx.AsyncClient(timeout=request_timeout, follow_redirects=False) as client:
             async with client.stream("POST", url, json=payload, headers=headers) as resp:
                 own_stream(resp)
                 if resp.status_code != 200:
-                    detail = failure_detail_snippet(_decode_relay_body(await resp.aread()), 180)
+                    detail = safe_error(_decode_relay_body(await resp.aread()))
                     error = f"HTTP {resp.status_code}: {detail}"
                     if meta is not None: meta["provider_error"] = error
                     yield "[自定义中转站错误] " + error
@@ -1133,7 +1137,7 @@ async def call_custom_anthropic(messages: list, cfg: dict, meta: dict | None = N
                         _apply_openai_compatible_usage_meta(meta, usage)
                         if meta is not None: observe_usage(meta, usage)
                     if kind == "error":
-                        error = failure_detail_snippet(json.dumps(event.get("error") or {}, ensure_ascii=False), 180)
+                        error = safe_error(json.dumps(event.get("error") or {}, ensure_ascii=False))
                         if meta is not None: meta["provider_error"] = error or "Anthropic stream error"
                         yield "[自定义中转站错误] " + (error or "Anthropic stream error")
                         return
@@ -1148,12 +1152,18 @@ async def call_custom_anthropic(messages: list, cfg: dict, meta: dict | None = N
                         if block.get("type") in ("thinking","redacted_thinking"):
                             if meta is not None and isinstance(block.get("thinking"),str):
                                 meta["reasoning_content"] = meta.get("reasoning_content","") + block["thinking"]
-                            if not visible_started: yield StreamActivity()
+                            if not visible_started and not reasoning_status_sent:
+                                reasoning_status_sent = True
+                                yield f"{CLI_STATUS_PREFIX}正在思考..."
+                            yield StreamActivity()
                     if kind == "content_block_delta":
                         delta = event.get("delta") or {}
                         if delta.get("type") == "thinking_delta":
                             if meta is not None and isinstance(delta.get("thinking"),str):
                                 meta["reasoning_content"] = meta.get("reasoning_content","") + delta["thinking"]
+                            if not visible_started and not reasoning_status_sent:
+                                reasoning_status_sent = True
+                                yield f"{CLI_STATUS_PREFIX}正在思考..."
                             yield StreamActivity()
                         elif delta.get("type") == "text_delta" and isinstance(delta.get("text"),str) and delta["text"]:
                             visible_started = True
