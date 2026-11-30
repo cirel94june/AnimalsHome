@@ -134,7 +134,8 @@ def _result_text(data,protocol):
     if data.get("error"):
         return ""
     if protocol=="anthropic":
-        return " ".join(p.get("text","") for p in (data.get("content") or []) if isinstance(data.get("content"),list) if isinstance(p,dict) and p.get("type")=="text" and isinstance(p.get("text"),str))
+        blocks = data.get("content")
+        return " ".join(p["text"] for p in blocks if isinstance(p,dict) and p.get("type")=="text" and isinstance(p.get("text"),str)) if isinstance(blocks,list) else ""
     choices=data.get("choices") or []
     if isinstance(choices,list) and choices and isinstance(choices[0],dict):
         message=choices[0].get("message") or {}
