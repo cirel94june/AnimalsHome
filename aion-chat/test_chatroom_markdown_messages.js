@@ -280,3 +280,20 @@ test('reaction chips combine emoji counts, escape kaomoji, and identify own reac
   assert.match(html,/group-reaction-chip mine[^>]*>😂 2<\/button>/);
   assert.match(html,/\(&gt;_&lt;\) 1<\/button>/);
 });
+
+
+test('natural group bubbles use single line breaks and whole sentences, without deleting words', () => {
+  const md = require('./static/chatroom-markdown.js');
+  assert.deepEqual(md.splitGroupBubbleParts('哈哈哈！\n@Lucien 快来！\n狗蛋你不许跑。'), ['哈哈哈！','@Lucien 快来！','狗蛋你不许跑。']);
+  const first='！'+ '这只鸟今天在厨房里认真地研究一碗面条。'.repeat(4);
+  const second='狐狸走进去看见他把面条挂在了墙上。'.repeat(4);
+  const parts=md.splitGroupBubbleParts(first+second);
+  assert.ok(parts.length>1);
+  assert.equal(parts.join(''),first+second);
+  assert.ok(parts.every(x=>/[。！？!?…]$/.test(x)));
+  const inline='**重要**'+first+second;
+  assert.deepEqual(md.splitGroupBubbleParts(inline),[inline]);
+  assert.deepEqual(md.splitGroupBubbleParts('项目：\n- 任务一\n- 任务二'),['项目：\n- 任务一\n- 任务二']);
+  const html=loadMessageRenderer('group')({id:'n',sender:'aion',created_at:1,attachments:[],content:'哈哈！\n你过来。\n我要给你看一只鸡。'});
+  assert.equal((html.match(/class="bubble markdown-body"/g)||[]).length,3);
+});

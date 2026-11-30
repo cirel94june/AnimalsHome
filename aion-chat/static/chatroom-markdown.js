@@ -160,11 +160,33 @@
   function splitGroupBubbleParts(value) {
     const text = String(value ?? '').replace(/\r\n?/g, '\n').trim();
     if (!text) return [];
-    // Keep structured Markdown and special cards intact. Casual blank-line
-    // paragraphs become separate visual bubbles, not extra stored messages.
+    // Keep structured Markdown and special cards intact. Group bubbles are a
+    // visual grouping of the same stored reply, never additional messages.
     if (/^\s*(?:`{3,}|~{3,}|#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||\[\[image:)/m.test(text)
         || /\[\^|\]\([^\n]*\)|\[\[|\bhttps?:\/\//.test(text)) return [text];
-    return text.split(/\n[ \t]*\n+/).map(x => x.trim()).filter(Boolean);
+    const result = [];
+    for (const line of text.split(/\n+/).map(x => x.trim()).filter(Boolean)) {
+      // Explicit lines are natural utterance boundaries. For an unusually
+      // long unformatted line, group whole sentences, not arbitrary characters.
+      // Leave inline Markdown, bracketed actions, and quoted dialogue intact.
+      if (Array.from(line).length <= 110 || /[`*_~\[\]【】「」『』“”"()（）]/.test(line)) {
+        result.push(line);
+        continue;
+      }
+      const sentences = line.match(/[^。！？!?…]*[。！？!?…]+|[^。！？!?…]+$/gu) || [line];
+      let buffer = '';
+      for (const sentence of sentences) {
+        const piece = sentence.trim();
+        if (!piece) continue;
+        // The original whitespace between sentences is retained.
+        if (buffer && Array.from(buffer).length >= 48 && Array.from(buffer + sentence).length > 105) {
+          result.push(buffer.trim());
+          buffer = sentence;
+        } else buffer += sentence;
+      }
+      if (buffer.trim()) result.push(buffer.trim());
+    }
+    return result;
   }
 
   return { escapeHtml, render, splitUserBubbleParts, splitGroupBubbleParts };
