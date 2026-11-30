@@ -416,7 +416,41 @@ def _openai_input_audio_format(fpath: Path, mime: str) -> str:
     return ""
 
 
-def build_multimodal_messages(history: list, *, include_audio: bool = False, include_video: bool = False):
+def _relay_image_data(raw: bytes, mime: str, image_format: str = "original") -> tuple[bytes, str]:
+    """Only the chosen model's wire image is converted; stored image stays untouched."""
+    if image_format not in ("jpeg", "png"):
+        # Match common media signatures if a file's extension was misleading.
+        if raw.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif raw.startswith((b"GIF87a", b"GIF89a")):
+            mime = "image/gif"
+        elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+            mime = "image/webp"
+        return raw, mime
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    with Image.open(BytesIO(raw)) as source:
+        if source.width * source.height > 40_000_000:
+            raise ValueError("image exceeds conversion pixel limit")
+        image = ImageOps.exif_transpose(source)
+        image.thumbnail((2048, 2048))
+        if image_format == "jpeg":
+            rgba = image.convert("RGBA")
+            converted = Image.new("RGB", rgba.size, "white")
+            converted.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            converted = image.convert("RGBA") if "A" in image.getbands() or "transparency" in image.info else image.convert("RGB")
+        buf = BytesIO()
+        if image_format == "jpeg":
+            converted.save(buf, format="JPEG", quality=90)
+        else:
+            converted.save(buf, format="PNG")
+        return buf.getvalue(), "image/" + image_format
+
+
+def build_multimodal_messages(history: list, *, include_audio: bool = False, include_video: bool = False, image_format: str = "original"):
     """将带附件的历史记录转换为 OpenAI 兼容多模态格式"""
     result = []
     for m in history:
@@ -433,9 +467,15 @@ def build_multimodal_messages(history: list, *, include_audio: bool = False, inc
                 fpath = _resolve_attachment_path(att)
                 if fpath and fpath.exists():
                     mime = mimetypes.guess_type(str(fpath))[0] or "application/octet-stream"
-                    b64 = base64.b64encode(fpath.read_bytes()).decode()
+                    raw = fpath.read_bytes()
+                    b64 = base64.b64encode(raw).decode()
                     if mime.startswith("image/"):
-                        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+                        try:
+                            data, mime = _relay_image_data(raw, mime, image_format)
+                        except Exception:
+                            parts.append({"type": "text", "text": "[图片转换失败：此图未传给模型，请明确告知没有看见，不要猜测图片内容。]"})
+                        else:
+                            parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}})
                         has_file_parts = True
                     elif mime.startswith("audio/"):
                         audio_format = _openai_input_audio_format(fpath, mime)
@@ -1083,6 +1123,7 @@ async def _call_custom_openai_once(messages: list, cfg: dict, meta: dict | None 
         messages,
         include_audio=bool(cfg.get("audio", False)),
         include_video=bool(cfg.get("video", False)),
+        image_format=cfg.get("image_format", "original"),
     )
     payload = {"model": model, "messages": api_messages, "stream": True}
     if temperature is not None:
