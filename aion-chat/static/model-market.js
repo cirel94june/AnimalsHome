@@ -122,6 +122,8 @@
     const uniqueModels = new Set(state.models.map(row => row.provider_id + '|' + row.model_name)).size;
     $('providerCount').textContent = ok + '/20';
     $('modelCount').textContent = uniqueModels.toLocaleString('zh-CN');
+    const monitorSources = state.providers.filter(p => p.monitor_status === 'ok' || p.monitor_status === 'stale').length;
+    $('monitorCount').textContent = monitorSources + '/12';
     const times = state.providers.map(p => p.fetched_at).filter(Boolean);
     $('updatedAt').textContent = times.length ? date(Math.max(...times)) : '未获取';
     $('providerSummary').textContent = state.providers.length + ' 家收藏';
