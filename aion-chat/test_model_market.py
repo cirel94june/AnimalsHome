@@ -157,3 +157,49 @@ def test_monitor_name_matching_does_not_collapse_thinking_variant():
     monitor = [{"model_name": "opus-4-6", "group": "官KEY-Claude", "status": "error", "label": "异常"}]
     assert market._monitor_match_key("[官KEY]claude-opus-4-6") == market._monitor_match_key("opus-4-6")
     assert market._monitor_match_key("[官KEY]claude-opus-4-6-thinking") != market._monitor_match_key("opus-4-6")
+
+
+def test_embed_monitor_uses_public_config_then_batch_status(monkeypatch):
+    provider = next(p for p in market.PROVIDERS if p["id"] == "jiushi")
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    async def fake_read(url):
+        assert url == provider["monitor_base"] + "/api/model-status/embed/config/selected"
+        return {
+            "success": True, "time_window": "1h",
+            "data": ["[k-个人]claude-opus-4-6"],
+            "custom_groups": [{"name": "Claude", "models": ["[k-个人]claude-opus-4-6"]}],
+        }
+    calls = []
+    async def fake_post(url, payload):
+        calls.append((url, payload))
+        return {"success": True, "data": [{
+            "model_name": "[k-个人]claude-opus-4-6",
+            "current_status": "green",
+            "success_rate": 97.98,
+            "total_requests": 445,
+            "response_time_p50_ms": 26000,
+            "first_token_p50_ms": 5970,
+            "empty_rate": 2.02,
+            "time_window": "1h",
+            "slot_data": [],
+        }]}
+    monkeypatch.setattr(market, "_read_public_json", fake_read)
+    monkeypatch.setattr(market, "_request_public_json", fake_post)
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert result["status"] == "ok"
+    assert calls[0][1] == ["[k-个人]claude-opus-4-6"]
+    row = result["rows"][0]
+    assert row["group"] == "Claude"
+    assert row["status"] == "healthy"
+    assert row["success_rate"] == 97.98
+    assert row["latency_ms"] == 26000
+    assert row["first_token_p50_ms"] == 5970
+    assert row["empty_rate"] == 2.02
+    assert market._match_monitor("jiushi", "[k-个人]claude-opus-4-6", result["rows"]) is row
+
+
+def test_embed_monitor_rejects_unexpected_window_and_maps_status_colors():
+    assert market._monitor_status("green") == ("healthy", "正常")
+    assert market._monitor_status("yellow") == ("warning", "波动")
+    assert market._monitor_status("red") == ("error", "异常")
+    assert market._monitor_status("unknown-color") == ("unknown", "未知")
