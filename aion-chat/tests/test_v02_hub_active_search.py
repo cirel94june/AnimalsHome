@@ -22,14 +22,22 @@ def test_private_hub_routing(monkeypatch):
     req=SimpleNamespace(query="搬家",range_text="",date_text="今天",mode="relevant",source_id="",history=False,include_detail=True)
     def result(mid,actor,content,ts,score,labels,direct,**kw):
         return SimpleNamespace(memory_id=mid,hit_reasons=labels)
-    rows=asyncio.run(h.search("ai3",[req],result,datetime(2026,11,29,17,tzinfo=timezone.utc)))
+    session=h.LookupSession("ai3")
+    rows=asyncio.run(h.search("ai3",[req],result,datetime(2026,11,29,17,tzinfo=timezone.utc),session=session))
     assert [r.memory_id for r in rows]==["hub:m1","hubraw:3"]
     assert "已关闭:done" in rows[0].hit_reasons
     assert all(b["actor"]=="lucien" and b["scene"]=="private" and b["date_from"]=="2026-11-30" for _,b in sent)
     assert sent[0][1]["include_history"]
     req.source_id="hubraw:3"
-    asyncio.run(h.search("ai3",[req],result))
+    asyncio.run(h.search("ai3",[req],result,session=session))
     assert sent[-1][1]["open_id"]==3
+    req.source_id="hubraw:999"
+    with pytest.raises(ValueError,match="not returned"):
+        asyncio.run(h.search("ai3",[req],result,session=session))
+    monkeypatch.setattr(h,"verified_identity",lambda actor,cfg:"jasper")
+    with pytest.raises(RuntimeError,match="identity changed"):
+        asyncio.run(h.search("ai3",[req],result,session=session))
+    monkeypatch.setattr(h,"verified_identity",lambda actor,cfg:"lucien")
     req.source_id="chatroom:secret"
     try:
         asyncio.run(h.search("ai3",[req],result))
