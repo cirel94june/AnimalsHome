@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -18,7 +19,7 @@ router = APIRouter()
 
 # 价格页、监控页来自主人提供的收藏清单。只有经过匿名 GET 验证的站点才配置 pricing_api。
 PROVIDERS = (
-    {"id": "dzzi", "name": "大肘子", "base": "https://api.dzzi.ai", "price_url": "https://api.dzzi.ai/pricing", "monitor_url": "https://status.dzzi.ai", "pricing_api": "https://api.dzzi.ai/api/pricing"},
+    {"id": "dzzi", "name": "大肘子", "base": "https://api.dzzi.ai", "price_url": "https://api.dzzi.ai/pricing", "monitor_url": "https://status.dzzi.ai", "pricing_api": "https://api.dzzi.ai/api/pricing", "monitor_type": "dzzi"},
     {"id": "jiushi", "name": "玖时", "base": "https://api.jiushi.xin", "price_url": "https://api.jiushi.xin/pricing", "monitor_url": "https://monitor.jiushi.xin/embed.html", "pricing_api": "https://api.jiushi.xin/api/pricing"},
     {"id": "ebutterfly", "name": "电子蝴蝶", "base": "https://api.ebutterfly.cc", "price_url": "https://api.ebutterfly.cc/pricing", "monitor_url": "https://status.ebutterfly.cc", "pricing_api": "https://api.ebutterfly.cc/api/pricing"},
     {"id": "selart", "name": "赛艺", "base": "https://open.selart.cc", "price_url": "https://open.selart.cc/pricing", "monitor_url": "https://sub.selart.cc/", "pricing_api": "https://open.selart.cc/api/pricing"},
@@ -31,10 +32,10 @@ PROVIDERS = (
     {"id": "codeflow", "name": "codeflow", "base": "https://codeflow.asia", "price_url": "https://codeflow.asia/pricing", "monitor_url": "", "initial_status": "redirect"},
     {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "", "pricing_api": "https://4router.net/api/pricing"},
     {"id": "55", "name": "55", "base": "https://api.55.al", "price_url": "https://api.55.al/pricing", "monitor_url": "", "pricing_api": "https://api.55.al/api/pricing"},
-    {"id": "jumeng", "name": "聚梦", "base": "https://api.jumengai.net", "price_url": "https://api.jumengai.net/pricing", "monitor_url": "https://api.jumengai.net/model-status", "initial_status": "auth"},
+    {"id": "jumeng", "name": "聚梦", "base": "https://api.jumengai.net", "price_url": "https://api.jumengai.net/pricing", "monitor_url": "https://api.jumengai.net/model-status", "initial_status": "auth", "monitor_type": "jumeng"},
     {"id": "jixiang", "name": "即享", "base": "https://cn.jixiangai.xyz", "price_url": "https://cn.jixiangai.xyz/pricing", "monitor_url": "http://online.jixiangai.xyz", "pricing_api": "https://cn.jixiangai.xyz/api/pricing"},
     {"id": "xingya", "name": "星芽", "base": "https://xingya.site", "price_url": "https://xingya.site/pricing", "monitor_url": "", "pricing_api": "https://xingya.site/api/pricing"},
-    {"id": "apistar", "name": "星辰", "base": "https://api1.apistar.com.cn", "price_url": "https://api1.apistar.com.cn/pricing", "monitor_url": "https://channels.apistar.com.cn", "initial_status": "auth"},
+    {"id": "apistar", "name": "星辰", "base": "https://api1.apistar.com.cn", "price_url": "https://api1.apistar.com.cn/pricing", "monitor_url": "https://channels.apistar.com.cn", "initial_status": "auth", "monitor_type": "apistar"},
     {"id": "micu", "name": "米醋", "base": "https://www.micuapi.ai", "price_url": "https://www.micuapi.ai/pricing", "monitor_url": "https://www.micuapi.ai/monitoring", "initial_status": "auth"},
     {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "not_found"},
     {"id": "shuaiapi", "name": "帅API", "base": "https://api.shuaiapi.com", "price_url": "https://api.shuaiapi.com/pricing", "monitor_url": "https://api.shuaiapi.com/performance", "pricing_api": "https://api.shuaiapi.com/api/pricing"},
@@ -167,6 +168,8 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int) -> list[d
                 "tags": _text(item.get("tags"), 300),
                 "description": _text(item.get("description"), 500),
                 "configured": model_name.casefold() in configured_models,
+                "pricing_available": True,
+                "monitor": None,
                 "fetched_at": fetched_at,
                 "price_url": provider["price_url"],
                 "monitor_url": provider["monitor_url"],
@@ -176,7 +179,7 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int) -> list[d
 
 async def _read_public_json(url_value: str) -> dict:
     url = httpx.URL(url_value)
-    if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
+    if url.scheme != "https" or not url.host or url.userinfo or url.fragment:
         raise ValueError("价格接口地址不符合安全要求")
     address = await relay_models._pick_address(url)
     target = url.copy_with(host=address)
@@ -272,6 +275,189 @@ async def _load_provider(provider: dict, force: bool) -> dict:
                 return {**cached, "status": "stale", "message": f"本次更新失败：{message}；显示上次成功报价"}
             return {"provider_id": provider_id, "status": status, "message": message,
                     "rows": [], "fetched_at": 0, "model_count": 0}
+
+
+def _monitor_status(raw: str) -> tuple[str, str]:
+    value = _text(raw, 40).lower()
+    mapping = {
+        "healthy": ("healthy", "正常"), "up": ("healthy", "正常"), "ok": ("healthy", "正常"),
+        "warning": ("warning", "波动"), "degraded": ("warning", "波动"),
+        "error": ("error", "异常"), "down": ("error", "异常"), "outage": ("error", "异常"),
+    }
+    return mapping.get(value, ("unknown", "未知"))
+
+
+async def _load_monitor(provider: dict, force: bool = False) -> dict:
+    provider_id = provider["id"]
+    monitor_type = provider.get("monitor_type")
+    cached = _monitor_cache.get(provider_id)
+    now = int(time.time())
+    if not monitor_type:
+        return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
+    if not force and cached and now - cached.get("fetched_at", 0) < CACHE_SECONDS:
+        return cached
+    try:
+        async with _fetch_semaphore:
+            if monitor_type == "dzzi":
+                page, heartbeat = await asyncio.gather(
+                    _read_public_json("https://status.dzzi.ai/api/status-page/a"),
+                    _read_public_json("https://status.dzzi.ai/api/status-page/heartbeat/a"),
+                )
+                heartbeats = heartbeat.get("heartbeatList") if isinstance(heartbeat.get("heartbeatList"), dict) else {}
+                rows = []
+                for group in page.get("publicGroupList", []) if isinstance(page.get("publicGroupList"), list) else []:
+                    if not isinstance(group, dict):
+                        continue
+                    group_name = _text(group.get("name"), 120)
+                    for monitor in group.get("monitorList", []) if isinstance(group.get("monitorList"), list) else []:
+                        if not isinstance(monitor, dict) or monitor.get("type") == "group":
+                            continue
+                        monitor_id = str(monitor.get("id") or "")
+                        history = heartbeats.get(monitor_id, [])
+                        history = history if isinstance(history, list) else []
+                        latest = history[-1] if history and isinstance(history[-1], dict) else {}
+                        raw_status = latest.get("status")
+                        status = "healthy" if raw_status == 1 else "error" if raw_status == 0 else "unknown"
+                        recent = [x for x in history[-24:] if isinstance(x, dict) and x.get("status") in (0, 1)]
+                        rate = round(sum(1 for x in recent if x.get("status") == 1) * 100 / len(recent), 1) if recent else None
+                        rows.append({
+                            "model_name": _text(monitor.get("name"), 180),
+                            "group": group_name,
+                            "status": status,
+                            "label": {"healthy": "正常", "error": "异常", "unknown": "未知"}[status],
+                            "success_rate": rate,
+                            "total_requests": None,
+                            "latency_ms": _number(latest.get("ping")),
+                            "average_use_time_sec": None,
+                            "updated_at": _text(latest.get("time"), 40),
+                            "time_window": "最近24次探测",
+                            "source": "大肘子公开监控",
+                        })
+                result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
+            elif monitor_type == "jumeng":
+                payload = await _read_public_json("https://api.jumengai.net/model-status/api/model-status?window=6h&source=auto")
+                rows = []
+                for item in payload.get("data", []) if isinstance(payload.get("data"), list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    status, label = _monitor_status(item.get("current_status"))
+                    for group in _groups(item.get("enable_groups")) or ["监控目录"]:
+                        rows.append({
+                            "model_name": _text(item.get("model_name"), 200),
+                            "group": group,
+                            "status": status,
+                            "label": _text(item.get("current_status_label"), 40) or label,
+                            "success_rate": _number(item.get("success_rate")),
+                            "total_requests": _number(item.get("total_requests")),
+                            "latency_ms": None,
+                            "average_use_time_sec": _number(item.get("average_use_time_sec")),
+                            "updated_at": _number(payload.get("updated_at")),
+                            "time_window": _text(payload.get("time_window"), 20) or "6h",
+                            "source": "聚梦公开模型监控",
+                            "quota_type": item.get("quota_type") if type(item.get("quota_type")) is int else None,
+                        })
+                result = {"status": "ok", "rows": rows, "fetched_at": now,
+                          "message": "", "source_updated_at": _number(payload.get("updated_at"))}
+            elif monitor_type == "apistar":
+                payload = await _read_public_json("https://channels.apistar.com.cn/status.json")
+                rows = []
+                for tab in payload.get("tabs", []) if isinstance(payload.get("tabs"), list) else []:
+                    if not isinstance(tab, dict):
+                        continue
+                    for item in tab.get("channels", []) if isinstance(tab.get("channels"), list) else []:
+                        if not isinstance(item, dict):
+                            continue
+                        status, label = _monitor_status(item.get("status"))
+                        rows.append({
+                            "model_name": _text(item.get("name"), 180),
+                            "group": _text(tab.get("name"), 120),
+                            "status": status,
+                            "label": label,
+                            "success_rate": _number(item.get("success_rate")),
+                            "total_requests": _number(item.get("calls")),
+                            "latency_ms": _number(item.get("ms")),
+                            "average_use_time_sec": None,
+                            "updated_at": _number(item.get("last_probe")) or _number(payload.get("updated_at")),
+                            "time_window": str(payload.get("calls_window_days") or "") + "天调用统计",
+                            "source": "星辰公开渠道监控",
+                        })
+                result = {"status": "ok", "rows": rows, "fetched_at": now, "message": "",
+                          "source_updated_at": _number(payload.get("updated_at"))}
+            else:
+                result = {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
+        _monitor_cache[provider_id] = result
+        return result
+    except Exception as error:
+        message = "监控数据暂时无法读取"
+        if isinstance(error, PermissionError):
+            message = "监控接口需要登录"
+        elif isinstance(error, TimeoutError):
+            message = "监控接口读取超时"
+        elif isinstance(error, (ValueError, LookupError, RuntimeError)):
+            message = str(error)
+        if cached and cached.get("rows"):
+            return {**cached, "status": "stale", "message": message}
+        return {"status": "unavailable", "rows": [], "fetched_at": 0, "message": message}
+
+
+def _monitor_match_key(value: str) -> str:
+    text = _text(value, 220).casefold()
+    text = re.sub(r"^\\[[^\\]]+\\]\\s*|^【[^】]+】\\s*", "", text)
+    text = text.replace("claude-", "")
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict]) -> dict | None:
+    candidates = []
+    exact = []
+    wanted = _text(model_name, 220).casefold()
+    key = _monitor_match_key(model_name)
+    for item in monitor_rows:
+        candidate_name = _text(item.get("model_name"), 220)
+        if not candidate_name:
+            continue
+        if candidate_name.casefold() == wanted:
+            exact.append(item)
+        elif key and _monitor_match_key(candidate_name) == key:
+            candidates.append(item)
+    matches = exact if exact else candidates
+    if provider_id == "dzzi":
+        # 大肘子的 Opus 探测条目明确属于「官KEY-Claude」组；不把它误套到 Kiro 按次模型。
+        matches = [m for m in matches if m.get("group") == "官KEY-Claude" and model_name.startswith("[官KEY]")]
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_models: set[str]) -> list[dict]:
+    rows = []
+    if provider["id"] != "jumeng":
+        return rows
+    seen = set()
+    for item in monitor_rows:
+        model_name = _text(item.get("model_name"), 200)
+        group = _text(item.get("group"), 120) or "监控目录"
+        if not model_name:
+            continue
+        key = (model_name, group)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            "id": provider["id"] + "|monitor|" + model_name + "|" + group,
+            "provider_id": provider["id"], "provider": provider["name"],
+            "model_name": model_name, "group": group, "group_ratio": None,
+            "group_description": "", "group_listed": None, "auto_group": False,
+            "quota_type": item.get("quota_type") if type(item.get("quota_type")) is int else None,
+            "model_ratio": None, "model_price": None, "completion_ratio": None,
+            "cache_ratio": None, "create_cache_ratio": None, "billing_mode": "",
+            "billing_expr": "", "ordinary_pricing": False, "protocols": [],
+            "vendor": "", "tags": "", "description": "该模型来自公开监控目录；价格接口尚未公开读取",
+            "configured": model_name.casefold() in configured_models,
+            "pricing_available": False, "monitor": item,
+            "fetched_at": 0, "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
+        })
+    return rows
 
 
 def _same_origin(request: Request):
