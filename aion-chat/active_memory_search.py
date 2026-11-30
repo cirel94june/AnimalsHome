@@ -287,11 +287,12 @@ async def search_actor_memories(
     actor: str,
     requests: Sequence[MemorySearchRequest],
     now: datetime | None = None,
-    *, hub_private: bool = False,
+    *, hub_private: bool = False, hub_session=None,
 ) -> list[MemorySearchResult]:
     if hub_private:
         import hub_active_search
-        return await hub_active_search.search(actor, requests, MemorySearchResult, now)
+        return await hub_active_search.search(actor, requests, MemorySearchResult, now,
+                                              session=hub_session)
     seat = actor in _seat_actors()
     if actor not in {"aion", "connor"} and not seat:
         raise ValueError("unsupported memory actor")
@@ -543,7 +544,7 @@ HUB_PRIVATE_FOLLOWUP_INSTRUCTION = (
 
 
 async def continue_memory_search(actor: str, messages: list[dict], generate, original_question: str,
-                                 *, hub_private: bool = False) -> str:
+                                 *, hub_private: bool = False, hub_session=None) -> str:
     """One initial search is done by the route; allow at most two further evidence rounds."""
     seen = set()
     for attempt in range(3):
@@ -561,7 +562,8 @@ async def continue_memory_search(actor: str, messages: list[dict], generate, ori
         else:
             try:
                 results = await asyncio.wait_for(
-                    search_actor_memories(actor, fresh, hub_private=hub_private), timeout=30)
+                    search_actor_memories(actor, fresh, hub_private=hub_private,
+                                          hub_session=hub_session), timeout=30)
                 context = format_memory_search_context(results, original_question)
             except Exception as exc:
                 context = f'本轮搜索失败（{type(exc).__name__}）；之前已返回的证据仍可用，不要补造细节。'
