@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>模型行情大厅</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/model-market.css">
+</head>
+<body>
+<div class="sub-page market-page">
+  <header class="top-bar">
+    <a class="back-btn" href="/" aria-label="返回桌面">‹</a>
+    <h2>模型行情大厅</h2>
+    <button class="market-refresh" id="refreshButton" type="button">刷新报价</button>
+  </header>
+  <main class="page-content market-content">
+    <section class="market-hero">
+      <div class="market-eyebrow">MODEL MARKET · READ ONLY</div>
+      <h1>先找模型，再挑线路。</h1>
+      <p>同一个模型横向比较不同中转站、不同分组的站点报价。先把价格和计费方式摆在一起，不让小猫挨个翻网页。</p>
+      <div class="market-summary" id="marketSummary">
+        <div><strong id="providerCount">—</strong><span>价格来源</span></div>
+        <div><strong id="modelCount">—</strong><span>模型分组报价</span></div>
+        <div><strong id="updatedAt">读取中</strong><span>最近更新</span></div>
+      </div>
+    </section>
+    <section class="market-search-panel">
+      <label class="market-search">
+        <span aria-hidden="true">⌕</span>
+        <input id="modelSearch" type="search" value="opus-4-6" placeholder="搜模型，例如 opus-4-6、sonnet、gpt-5" autocomplete="off">
+        <button id="clearSearch" type="button" aria-label="清空搜索">×</button>
+      </label>
+      <div class="market-quick-search" aria-label="快捷搜索">
+        <button type="button" data-query="opus-4-6">Opus 4.6</button>
+        <button type="button" data-query="opus-5-5">Opus 5.5</button>
+        <button type="button" data-query="sonnet">Sonnet</button>
+        <button type="button" data-query="gpt-5">GPT-5</button>
+        <button type="button" data-query="gemini-3">Gemini 3</button>
+      </div>
+      <div class="market-filters">
+        <label class="market-filter"><span>中转站</span><select id="providerFilter"><option value="all">全部站点</option></select></label>
+        <label class="market-filter"><span>计费方式</span><select id="billingFilter"><option value="all">全部方式</option><option value="token">按量计费</option><option value="request">按次计费</option></select></label>
+        <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看我已配置的模型</span></label>
+      </div>
+    </section>
+    <section class="market-results-section">
+      <div class="market-results-heading">
+        <div><h2>报价结果</h2><p id="resultCaption">正在读取公开价格目录…</p></div>
+        <span class="market-result-count" id="resultCount">—</span>
+      </div>
+      <div id="marketError" class="market-error" hidden></div>
+      <div id="marketResults" class="market-results">
+        <div class="market-loading"><span class="market-spinner"></span>正在读取公开价格目录…</div>
+      </div>
+      <button id="showMore" class="market-show-more" type="button" hidden>显示更多</button>
+      <div id="marketEmpty" class="market-empty" hidden>
+        <div class="market-empty-icon">⌕</div>
+        <strong>没有找到匹配的模型</strong>
+        <span>试试 opus、sonnet 或 gpt，也可以取消「只看我已配置的模型」。</span>
+      </div>
+    </section>
+    <section class="market-provider-section">
+      <div class="market-results-heading">
+        <div><h2>中转站目录</h2><p>价格入口和监控入口分开管理；没有公开接口的站点不会被假装成已读取。</p></div>
+        <span class="market-result-count" id="providerSummary">20 家收藏</span>
+      </div>
+      <div id="providerDirectory" class="provider-directory">
+        <div class="market-loading"><span class="market-spinner"></span>读取站点状态…</div>
+      </div>
+    </section>
+    <aside class="market-disclaimer">
+      <strong>先说明两件事</strong>
+      <p>「价格目录有收录」不代表模型此刻一定能成功调用。公开监控链接会单独打开；实时模型状态尚未全部接入。</p>
+      <p>各站币种、倍率、分组折扣和按次单位可能不同。本版保留站点原始计价规则，不把不同单位的数字硬排成最低价。后续核实换算规则后，再增加统一人民币成本估算。</p>
+      <p>此页面只读取固定名单里的公开价格目录，不发送聊天请求、不读取或保存中转站密码和 Cookie，也不会切换动物当前线路。</p>
+    </aside>
+  </main>
+</div>
+<script src="/static/common.js"></script>
+<script src="/static/model-market.js"></script>
+</body>
+</html>
