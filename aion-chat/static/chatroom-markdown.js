@@ -157,5 +157,15 @@
     return parts;
   }
 
-  return { escapeHtml, render, splitUserBubbleParts };
+  function splitGroupBubbleParts(value) {
+    const text = String(value ?? '').replace(/\r\n?/g, '\n').trim();
+    if (!text) return [];
+    // Keep structured Markdown and special cards intact. Casual blank-line
+    // paragraphs become separate visual bubbles, not extra stored messages.
+    if (/^\s*(?:`{3,}|~{3,}|#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||\[\[image:)/m.test(text)
+        || /\[\^|\]\([^\n]*\)|\[\[|\bhttps?:\/\//.test(text)) return [text];
+    return text.split(/\n[ \t]*\n+/).map(x => x.trim()).filter(Boolean);
+  }
+
+  return { escapeHtml, render, splitUserBubbleParts, splitGroupBubbleParts };
 });
