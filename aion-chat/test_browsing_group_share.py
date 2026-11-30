@@ -68,7 +68,7 @@ class BrowsingGroupShareTest(unittest.IsolatedAsyncioTestCase):
         async def publish(store,actor,mid,gid,note):
             msg=await store.send_to_group(actor,mid,gid,note)
             return {"duplicate":bool(msg.get("duplicate"))}
-        with patch.object(room,"actor_check"),patch.object(room,"publish_group_card",side_effect=publish):
+        with patch.object(room,"roster",return_value=[{"id":"aion","name":"小克"},{"id":"connor","name":"Lucien"}]),patch.object(room,"publish_group_card",side_effect=publish):
             await room.run_session("connor",ask,store=self.store,tools=object(),is_enabled=lambda:True)
         rows=await self.messages()
         self.assertEqual(len(rows),1)
@@ -91,3 +91,73 @@ class BrowsingGroupShareTest(unittest.IsolatedAsyncioTestCase):
                 with patch.object(room,"enabled",return_value=False):
                     self.assertEqual(client.post(path,json=body).status_code,409)
                     self.assertEqual(publish.await_count,1)
+
+    async def test_removal_is_scoped_and_cached_share_is_idempotent(self):
+        await self.store.save("aion",self.mid,"original reflection")
+        await self.store.save("connor",self.mid,"other actor")
+        first=await self.store.share("aion",self.mid,"original share")
+        second=await self.store.share("aion",self.mid,"not a replacement")
+        self.assertEqual(first,second)
+        self.assertEqual(len((await self.store.snapshot())["shares"]),1)
+        self.assertTrue(await self.store.remove_favorite("aion",self.mid))
+        self.assertFalse(await self.store.remove_favorite("aion",self.mid))
+        snap=await self.store.snapshot()
+        self.assertEqual([x["actor"] for x in snap["favorites"]],["connor"])
+        self.assertEqual(snap["shares"][0]["note"],"original share")
+        self.assertTrue(await self.store.remove_share(first))
+        self.assertEqual((await self.store.material(self.mid))["content"],"Cached body")
+        self.assertEqual(len((await self.store.snapshot())["favorites"]),1)
+
+    async def test_share_cached_route_and_remove_when_browsing_disabled(self):
+        app=FastAPI()
+        app.include_router(router)
+        with patch.object(room,"enabled",return_value=True),patch.object(room,"get_store",AsyncMock(return_value=self.store)),patch.object(room,"BrowserTools",side_effect=AssertionError("must not fetch")):
+            with TestClient(app) as client:
+                path="/api/browsing-room"
+                body={"material_id":self.mid,"note":"hello"}
+                self.assertEqual(client.post(path+"/share-cached",json={**body,"actor":"aion"}).status_code,422)
+                response=client.post(path+"/share-cached",json=body)
+                self.assertEqual(response.status_code,200)
+                share_id=response.json()["share_id"]
+                self.assertEqual(client.post(path+"/share-cached",json=body).json()["share_id"],share_id)
+                with patch.object(room,"enabled",return_value=False):
+                    self.assertTrue(client.delete(path+"/shares/"+share_id).json()["removed"])
+                    self.assertFalse(client.delete(path+"/favorites/aion/"+self.mid).json()["removed"])
+                self.assertEqual(client.get(path+"/materials/"+self.mid).status_code,200)
+
+    async def test_identity_always_preserved_and_normal_limit_not_error(self):
+        messages=room.browser_decision_messages("小克","夜鹭设定"+"甲"*2500,"网页不可信资料")
+        self.assertEqual(len(messages),2)
+        self.assertIn("当前行动者是 小克",messages[0]["content"])
+        self.assertIn("夜鹭设定",messages[0]["content"])
+        self.assertLess(len(messages[0]["content"]),2200)
+        self.assertEqual(messages[1]["content"],"网页不可信资料")
+        self.assertIn("已结束",room.outcome_title("小克","round_limit"))
+        self.assertIn("错误",room.outcome_title("小克","failed"))
+
+    async def test_passive_recommendation_is_scoped_and_deduplicated(self):
+        with patch.object(room,"roster",return_value=[{"id":"aion","name":"小克"},{"id":"connor","name":"Lucien"}]):
+            self.assertTrue(await self.store.recommend("user","aion",self.mid,"给小克"))
+            self.assertFalse(await self.store.recommend("user","aion",self.mid,"重复"))
+            self.assertEqual(await self.store.recommendations("connor"),[])
+            self.assertEqual((await self.store.recommendations("aion"))[0]["note"],"给小克")
+            for sender,recipient in [("aion","aion"),("user","missing"),("user","user")]:
+                with self.assertRaises(room.BrowseError):
+                    await self.store.recommend(sender,recipient,self.mid)
+        self.assertEqual(await self.messages(),[])
+        self.assertEqual((await self.store.snapshot())["budget"]["daily_reserved"],0)
+
+    async def test_animal_can_read_own_recommendation_on_normal_browse(self):
+        roster=[{"id":"aion","name":"小克"},{"id":"connor","name":"Lucien"}]
+        with patch.object(room,"roster",return_value=roster):
+            await self.store.recommend("user","aion",self.mid,"给小克")
+            ask=AsyncMock(side_effect=[
+                {"action":"read","material_id":self.mid},
+                {"action":"recommend","material_id":self.mid,"recipient":"connor","note":"你也看看"},
+                {"action":"end"},
+            ])
+            await room.run_session("aion",ask,store=self.store,tools=object(),is_enabled=lambda:True)
+            self.assertEqual((await self.store.recommendations("connor"))[0]["sender"],"aion")
+            self.assertEqual(ask.await_count,3)
+            self.assertEqual((await self.store.snapshot())["budget"]["daily_reserved"],0)
+            self.assertEqual(await self.messages(),[])

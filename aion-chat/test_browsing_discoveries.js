@@ -1,0 +1,16 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(__dirname+'/static/browsing-room.js','utf8');
+const start=source.indexOf('function mergedDiscoveries('),end=source.indexOf('async function removeMaterial(',start);
+assert(start>=0&&end>start);
+const fn=vm.runInNewContext(source.slice(start,end)+'\nmergedDiscoveries');
+const rows=fn({favorites:[{actor:'aion',material_id:'same',title:'Bird',reflection:'first',saved_at:1},{actor:'connor',material_id:'same',title:'Bird',reflection:'second',saved_at:2}],shares:[{actor:'aion',material_id:'same',id:'share',note:'third',created_at:3}]});
+assert.equal(rows.length,2);
+assert.equal(rows[0].actor,'aion');
+assert.equal(rows[0].kind,'收藏 · 共读');
+assert.equal(rows[0].favoriteNote,'first');
+assert.equal(rows[0].shareNote,'third');
+assert.equal(rows[0].shareId,'share');
+assert.equal(rows[1].actor,'connor');
+assert.equal(rows[1].favoriteNote,'second');
+assert.equal(rows[1].shareId,undefined);
+console.log('browsing discoveries: OK');

@@ -101,6 +101,22 @@ class ShareLink(BaseModel):
     note: str=Field(default='',max_length=2000)
 
 
+class RecommendMaterial(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    material_id: str=Field(min_length=1,max_length=64)
+    recipient: str=Field(min_length=1,max_length=32)
+    note: str=Field(default='',max_length=500)
+
+
+@router.post('/recommend')
+async def recommend(body: RecommendMaterial):
+    gate()
+    try:
+        created=await (await room.get_store()).recommend('user',body.recipient,body.material_id,body.note)
+        return {'ok':True,'duplicate':not created}
+    except room.BrowseError as exc:raise HTTPException(422,str(exc)) from None
+
+
 class GroupShare(BaseModel):
     model_config=ConfigDict(extra='forbid')
     material_id: str=Field(min_length=1,max_length=64)
@@ -159,6 +175,32 @@ async def share_link(body: ShareLink):
         return {'ok':True,'material_id':material['id'],'preview':preview}
     except room.BudgetStop as exc:raise HTTPException(429,str(exc)) from None
     except Exception as exc:raise HTTPException(422,room.safe_error(exc)) from None
+
+
+class ShareCached(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    material_id: str=Field(min_length=1,max_length=64)
+    note: str=Field(default='',max_length=2000)
+
+
+@router.post('/share-cached')
+async def share_cached(body: ShareCached):
+    gate()
+    try:
+        sid=await (await room.get_store()).share('user',body.material_id,body.note)
+        return {'ok':True,'share_id':sid}
+    except room.BrowseError as exc:raise HTTPException(422,str(exc)) from None
+
+
+@router.delete('/favorites/{actor}/{mid}')
+async def remove_favorite(actor: str, mid: str):
+    # Removal is local housekeeping; no browse/network permission needed.
+    return {'ok':True,'removed':await (await room.get_store()).remove_favorite(actor,mid)}
+
+
+@router.delete('/shares/{share_id}')
+async def remove_share(share_id: str):
+    return {'ok':True,'removed':await (await room.get_store()).remove_share(share_id)}
 
 
 @router.get('/materials/{mid}')

@@ -5,7 +5,7 @@ const state={data:null,members:[],view:'home',actor:'',tab:'favorites',mode:'pic
 const labels={finished:'已结束',round_limit:'到限后已结束',time_limit:'到限后已结束',budget_limit:'预算到限',failed:'未完成',interrupted:'已中断',disabled:'已关闭',running:'正在浏览',success:'成功',cached:'复用材料'};
 let progressTimer=null;
 async function api(path,body,method='POST'){
- const response=await fetch(path,body===undefined?{cache:'no-store'}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const response=await fetch(path,body===undefined?{cache:'no-store',method:method==='DELETE'?'DELETE':'GET'}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  const data=await response.json();
  if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'请求没有完成，请稍后再试');
  return data;
@@ -27,41 +27,57 @@ function source(item){try{return new URL(item.url).hostname.replace(/^www\./,'')
 function material(id,fallback={}){return {...(state.data.materials.find(x=>x.id===id)||{}),...fallback,id};}
 function statusFor(actor){return state.data.active.includes(actor)?'在外面看看':state.data.sessions.some(x=>x.actor===actor)?'已回到书桌':'在书桌旁';}
 function clear(box){box.replaceChildren();}
-function article(box,item,{actor='',kind='',text='',time=0,share=true}={}){
+function article(box,item,{actor='',kind='',text='',time=0,share=true,favorite=false,shareId='',shareNote='',favoriteNote=''}={}){
  const card=el('article',undefined,'journal');card.dataset.material=item.id;
  const cover=state.data.covers?.[item.id];
  if(cover&&safeURL(cover).startsWith('https://')){const img=el('img');img.src=cover;img.alt=item.title||'来源文章配图';img.loading='lazy';img.referrerPolicy='no-referrer';img.onerror=()=>img.remove();card.append(img);}
  const body=el('div',undefined,'body');body.append(el('div',[actor?member(actor).name:'',kind,stamp(time)].filter(Boolean).join(' · '),'meta'));
  body.append(el('h4',item.title||source(item)));
  if(text)body.append(el('p',text,'reflection'));
+ if(favoriteNote)body.append(el('p','收藏感想：'+favoriteNote,'reflection'));
+ if(shareNote)body.append(el('p','共读留言：'+shareNote,'reflection'));
  const link=el('a',source(item)+' ↗','source');link.href=safeURL(item.url);link.target='_blank';link.rel='noopener noreferrer';body.append(link);
  const actions=el('div',undefined,'card-actions');actions.append(button('读这份材料',()=>read(item.id)));
  if(share)actions.append(button('放入共读',()=>shareExisting(item)));
  actions.append(button('分享到家庭群',()=>openGroupShare(item)));
+ actions.append(button('推荐给家人',()=>openRecommendation(item)));
+ if(favorite)actions.append(button('取消收藏',()=>removeMaterial('/favorites/'+encodeURIComponent(actor)+'/'+encodeURIComponent(item.id),'取消这条收藏？原文和共读记录会保留。')));
+ if(shareId)actions.append(button('移出共读',()=>removeMaterial('/shares/'+encodeURIComponent(shareId),'移出这条共读分享？原文和收藏会保留。')));
  body.append(actions);card.append(body);box.append(card);return card;
+}
+function mergedDiscoveries(data){
+ const map=new Map();
+ function entry(row){const key=row.actor+':'+row.material_id;if(!map.has(key))map.set(key,{actor:row.actor,material_id:row.material_id,title:row.title,url:row.url,time:0});return map.get(key);}
+ for(const row of data.favorites){const e=entry(row);e.favorite=true;e.favoriteNote=row.reflection;e.time=Math.max(e.time,row.saved_at);}
+ for(const row of data.shares){const e=entry(row);if(!e.shareId){e.shareId=row.id;e.shareNote=row.note;}e.time=Math.max(e.time,row.created_at);}
+ return [...map.values()].map(e=>({...e,kind:e.favorite&&e.shareId?'收藏 · 共读':e.favorite?'收藏':'主动分享'})).sort((a,b)=>b.time-a.time);
+}
+async function removeMaterial(path,prompt){
+ if(!confirm(prompt))return;
+ try{await api('/api/browsing-room'+path,undefined,'DELETE');await load();notice('已移出，原文保留。');}catch(e){notice(e.message);}
 }
 function renderHome(){
  clear($('members'));
  for(const person of state.members){const b=button('',()=>navigate('desk',person.id),'member');b.append(portrait(person),el('span',person.name,'member-name'),el('span',statusFor(person.id),'member-state'));b.setAttribute('aria-label',person.name+'的书桌');$('members').append(b);}
  clear($('discoveries'));
- const entries=[...state.data.favorites.map(x=>({...x,kind:'收藏',time:x.saved_at,text:x.reflection})),...state.data.shares.map(x=>({...x,kind:'主动分享',time:x.created_at,text:x.note}))].sort((a,b)=>b.time-a.time);
- const seen=new Set();let shown=0;
- for(const entry of entries){const key=entry.actor+':'+entry.material_id+':'+entry.kind;if(seen.has(key))continue;seen.add(key);article($('discoveries'),material(entry.material_id,entry),entry);if(++shown>=12)break;}
+ const entries=mergedDiscoveries(state.data);let shown=0;
+ for(const entry of entries){article($('discoveries'),material(entry.material_id,entry),entry);if(++shown>=12)break;}
  if(!shown)empty($('discoveries'),'还没有新发现。随便看看，不必急着留下什么。');
 }
 function filters(box,onSelect,selected){clear(box);for(const person of state.members){const b=button('',()=>onSelect(person.id),'member-filter'+(person.id===selected?' on':''));b.append(portrait(person,''),document.createTextNode(person.name));box.append(b);}}
 function renderCollections(){
  filters($('collection-members'),id=>{state.actor=id;renderCollections();},state.actor);
  clear($('collection-content'));const rows=state.data.favorites.filter(x=>x.actor===state.actor);
- for(const row of rows)article($('collection-content'),material(row.material_id,row),{actor:row.actor,kind:'收藏',text:row.reflection,time:row.saved_at});
+ for(const row of rows)article($('collection-content'),material(row.material_id,row),{actor:row.actor,kind:'收藏',text:row.reflection,time:row.saved_at,favorite:true});
  if(!rows.length)empty($('collection-content'),'这张书桌还没有收藏。');
 }
 function renderDesk(){
  const person=member(state.actor);clear($('desk-intro'));const about=el('div');about.append(el('h3',person.name+'的书桌'),el('p',statusFor(person.id),'hint'));$('desk-intro').append(portrait(person),about);
  $('desk-tabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x.dataset.tab===state.tab));
  const box=$('desk-content');clear(box);let count=0;
- if(state.tab==='favorites')for(const row of state.data.favorites.filter(x=>x.actor===state.actor)){article(box,material(row.material_id,row),{actor:row.actor,kind:'收藏',text:row.reflection,time:row.saved_at});count++;}
- if(state.tab==='shares')for(const row of state.data.shares.filter(x=>x.actor===state.actor)){article(box,material(row.material_id,row),{actor:row.actor,kind:'主动分享',text:row.note,time:row.created_at});count++;}
+ if(state.tab==='favorites')for(const row of state.data.favorites.filter(x=>x.actor===state.actor)){article(box,material(row.material_id,row),{actor:row.actor,kind:'收藏',text:row.reflection,time:row.saved_at,favorite:true});count++;}
+ if(state.tab==='shares')for(const row of state.data.shares.filter(x=>x.actor===state.actor)){article(box,material(row.material_id,row),{actor:row.actor,kind:'主动分享',text:row.note,time:row.created_at,shareId:row.id});count++;}
+ if(state.tab==='recommendations')for(const row of (state.data.recommendations||[]).filter(x=>x.recipient===state.actor)){article(box,material(row.material_id,row),{actor:row.sender,kind:'给这张书桌的推荐',text:row.note,time:row.created_at});count++;}
  if(state.tab==='history'){
   for(const event of state.data.events.filter(x=>x.actor===state.actor&&['success','cached'].includes(x.status))){
    let data={};try{data=JSON.parse(event.detail);}catch{}
@@ -69,11 +85,11 @@ function renderDesk(){
    else if(event.kind==='search'){const note=el('div',undefined,'panel history-note');note.append(el('div','搜索过 · '+stamp(event.created_at),'meta'),el('p',data.query||'公开网页搜索'));box.append(note);count++;}
   }
  }
- if(!count)empty(box,state.tab==='history'?'还没有浏览记录。':state.tab==='shares'?'还没有主动分享的材料。':'还没有收藏，不必为了填满书桌而收藏。');
+ if(!count)empty(box,state.tab==='recommendations'?'还没有家人的推荐。':state.tab==='history'?'还没有浏览记录。':state.tab==='shares'?'还没有主动分享的材料。':'还没有收藏，不必为了填满书桌而收藏。');
 }
 function renderShared(){
  const box=$('shared-content');clear(box);
- for(const row of state.data.shares){const item=material(row.material_id,row);const card=article(box,item,{actor:row.actor,kind:'共读材料',text:row.note,time:row.created_at,share:false});card.querySelector('.card-actions').append(button('邀请一起读',()=>openSurf(item.id,item.title)));}
+ for(const row of state.data.shares){const item=material(row.material_id,row);const card=article(box,item,{actor:row.actor,kind:'共读材料',text:row.note,time:row.created_at,share:false,shareId:row.id});card.querySelector('.card-actions').append(button('邀请一起读',()=>openSurf(item.id,item.title)));}
  if(!state.data.shares.length)empty(box,'共读书架还是空的。分享一篇你想一起读的文章就好。');
 }
 function renderSettings(){
@@ -102,6 +118,18 @@ function openSurf(mid='',title=''){
  clear($('surf-members'));for(const person of state.members){const label=el('label');const input=el('input');input.type='checkbox';input.name='surf-member';input.value=person.id;input.checked=person.id===(state.view==='desk'?state.actor:state.members[0]?.id);label.append(input,portrait(person,''),document.createTextNode(person.name));$('surf-members').append(label);}
  $('surf-submit').disabled=!state.data.enabled;if(!state.data.enabled)$('surf-status').textContent='浏览室已关闭，可在右上角设置中开启。';$('surf-dialog').showModal();
 }
+let recommendedMaterial=null;
+function openRecommendation(item){
+ recommendedMaterial=item.id;$('recommend-title').textContent=item.title||'这份材料';$('recommend-note').value='';$('recommend-status').textContent='';clear($('recommend-target'));
+ for(const person of state.members){const option=el('option',person.name);option.value=person.id;$('recommend-target').append(option);}
+ $('recommend-submit').disabled=!state.members.length||!state.data.enabled;$('recommend-dialog').showModal();
+}
+$('recommend-form').onsubmit=async e=>{
+ e.preventDefault();const btn=$('recommend-submit');if(btn.disabled)return;btn.disabled=true;
+ try{const data=await api('/api/browsing-room/recommend',{material_id:recommendedMaterial,recipient:$('recommend-target').value,note:$('recommend-note').value});$('recommend-status').textContent=data.duplicate?'已经推荐过这份材料。':'已放到 TA 的书桌，有空自己翻阅。';try{await load();}catch{}}
+ catch(e){$('recommend-status').textContent=e.message;btn.disabled=false;}
+};
+$('recommend-material').onclick=()=>{if(state.reading)openRecommendation(state.reading);};
 let groupMaterial=null;
 async function openGroupShare(item){
  groupMaterial=item.id;$('group-title').textContent=item.title||'这份材料';$('group-note').value='';$('group-status').textContent='正在读取家庭群列表…';$('group-submit').disabled=true;clear($('group-target'));$('group-dialog').showModal();
@@ -117,7 +145,7 @@ $('group-form').onsubmit=async e=>{
 };
 $('share-group-material').onclick=()=>{if(state.reading)openGroupShare(state.reading);};
 async function shareExisting(item){
- try{await api('/api/browsing-room/share',{url:item.url,note:''});await load();navigate('shared');notice('已放入共读材料，可以邀请家人一起读。');}catch(e){notice(e.message);}
+ try{await api('/api/browsing-room/share-cached',{material_id:item.id,note:''});await load();navigate('shared');notice('已放入共读材料，可以邀请家人一起读。');}catch(e){notice(e.message);}
 }
 async function read(mid){
  try{const data=await api('/api/browsing-room/materials/'+encodeURIComponent(mid));state.reading=data;$('read-title').textContent=data.title;$('read-content').textContent=data.content;$('read-source').href=safeURL(data.url);$('reader-status').textContent='';clear($('save-actor'));for(const person of state.members){const option=el('option',person.name+'的书桌');option.value=person.id;$('save-actor').append(option);}$('save-actor').value=state.actor;$('reader').showModal();}catch(e){notice(e.message);}
@@ -138,7 +166,7 @@ $('share-form').onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.qu
 $('enabled').onchange=async()=>{try{await api('/api/capabilities/browsing_room',{enabled:$('enabled').checked},'PUT');await load();}catch(e){notice(e.message);$('enabled').checked=state.data.enabled;}};
 $('limits-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/browsing-room/limits',{daily_search_credits:Number($('daily-search').value),daily_credits:Number($('daily-total').value),monthly_credits:Number($('monthly-total').value)},'PUT');await load();notice('预算已保存。');}catch(error){notice(error.message);}};
 $('save-material').onclick=async()=>{try{await api('/api/browsing-room/favorites',{actor:$('save-actor').value,material_id:state.reading.id,reflection:''});$('reader-status').textContent='已放到 '+member($('save-actor').value).name+' 的书桌。';await load();}catch(e){$('reader-status').textContent=e.message;}};
-$('share-material').onclick=async()=>{try{await api('/api/browsing-room/share',{url:state.reading.url,note:''});$('reader').close();await load();navigate('shared');}catch(e){$('reader-status').textContent=e.message;}};
+$('share-material').onclick=async()=>{try{await api('/api/browsing-room/share-cached',{material_id:state.reading.id,note:''});$('reader').close();await load();navigate('shared');}catch(e){$('reader-status').textContent=e.message;}};
 $('post-material').onclick=async()=>{if(!confirm('作为你的朋友圈发布这篇公开文章？会沿用平时的朋友圈回复功能。'))return;try{await api('/api/moments',{content:state.reading.title+'\n'+state.reading.url,attachments:[{type:'link_preview',url:state.reading.url,title:state.reading.title}]});$('reader-status').textContent='已发布到你的朋友圈。';}catch(e){$('reader-status').textContent=e.message;}};
 window.onpopstate=()=>{const p=new URLSearchParams(location.search);navigate(['desk','collections','shared','settings'].includes(p.get('view'))?p.get('view'):'home',p.get('actor')||state.actor,false);};
 load().then(()=>{window.onpopstate();const id=new URLSearchParams(location.search).get('material');if(id&&/^[a-f0-9]{32}$/.test(id))return read(id);}).catch(e=>notice(e.message));
