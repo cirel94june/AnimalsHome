@@ -335,6 +335,8 @@
   grid-template-columns: minmax(120px, .9fr) minmax(180px, 1.25fr);
   gap: 7px;
 }
+.model-options .protocol-picker { min-height: 36px; height: auto; }
+.model-options .protocol-hint { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 .model-options {
   display: flex;
   align-items: center;
@@ -1024,6 +1026,8 @@ body[data-theme="light"] .transport-mode-btn.is-active {
 connectCommonWS();
 
 var customModelRoutes = [];
+var protocolSavedModels = new Map();
+var protocolProbeBusy = false;
 var modelTransportRows = [];
 
 function escHtml(value) {
@@ -1081,7 +1085,7 @@ function collectModelTransportModes() {
 }
 
 function newCustomModel() {
-  return { key: "", model: "", vision: true, audio: false, video: false, use_default_reasoning_effort: true, reasoning_effort: "high" };
+  return { key: "", model: "", protocol: "openai", vision: true, audio: false, video: false, use_default_reasoning_effort: true, reasoning_effort: "high" };
 }
 
 function newCustomRoute() {
@@ -1115,6 +1119,8 @@ function normalizeRoutesForUi(routes, collapsedState) {
               key: model.key || model.name || model.model || "",
               model: model.model || model.model_id || "",
               vision: model.vision !== false,
+              protocol: model.protocol === "anthropic" ? "anthropic" : "openai",
+              protocol_verified: model.protocol_verified || undefined,
               image_format: ["jpeg","png"].includes(model.image_format) ? model.image_format : "original",
               audio: model.audio === true,
               video: model.video === true,
@@ -1154,6 +1160,14 @@ function renderCustomRoutes() {
             '<input class="form-input mono-input" type="text" value="' + escAttr(model.model) + '" placeholder="模型 ID，例如 gemini-3.1-pro-high" oninput="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'model\', this.value)">' +
           '</div>' +
           '<div class="model-options">' +
+            '<label class="vision-toggle protocol-picker">接口协议 ' +
+              '<select class="form-input" onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'protocol\', this.value)">' +
+                '<option value="openai" ' + (model.protocol !== "anthropic" ? "selected" : "") + '>OpenAI 兼容</option>' +
+                '<option value="anthropic" ' + (model.protocol === "anthropic" ? "selected" : "") + '>Anthropic 原生</option>' +
+              '</select></label>' +
+            '<button type="button" class="ghost-btn" onclick="probeCustomProtocol(' + routeIndex + ', ' + modelIndex + ', this, false)">智能检测</button>' +
+            '<button type="button" class="ghost-btn" onclick="probeCustomProtocol(' + routeIndex + ', ' + modelIndex + ', this, true)">含缓存检测</button>' +
+            '<span class="hint protocol-hint">' + escHtml(protocolVerifiedLabel(model)) + (model.protocol === "anthropic" ? ' · 原生协议仅文字/图片，思考使用模型默认设置' : '') + '</span>' +
             '<label class="vision-toggle">' +
               '<input type="checkbox" ' + (model.vision !== false ? "checked" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'vision\', this.checked)">' +
               '看图' +
@@ -1165,19 +1179,19 @@ function renderCustomRoutes() {
                 '<option value="png" ' + (model.image_format === "png" ? "selected" : "") + '>兼容 PNG</option>' +
               '</select></label>' +
             '<label class="vision-toggle">' +
-              '<input type="checkbox" ' + (model.audio === true ? "checked" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'audio\', this.checked)">' +
+              '<input type="checkbox" ' + (model.audio === true ? "checked" : "") + (model.protocol === "anthropic" ? " disabled" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'audio\', this.checked)">' +
               '听音频' +
             '</label>' +
             '<label class="vision-toggle">' +
-              '<input type="checkbox" ' + (model.video === true ? "checked" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'video\', this.checked)">' +
+              '<input type="checkbox" ' + (model.video === true ? "checked" : "") + (model.protocol === "anthropic" ? " disabled" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'video\', this.checked)">' +
               '看视频' +
             '</label>' +
             '<div class="reasoning-setting ' + (model.use_default_reasoning_effort !== false ? '' : 'is-custom') + '">' +
               '<label class="vision-toggle" title="使用 API 默认思考程度">' +
-                '<input type="checkbox" ' + (model.use_default_reasoning_effort !== false ? "checked" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'use_default_reasoning_effort\', this.checked); renderCustomRoutes()">' +
+                '<input type="checkbox" ' + (model.use_default_reasoning_effort !== false ? "checked" : "") + (model.protocol === "anthropic" ? " disabled" : "") + ' onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'use_default_reasoning_effort\', this.checked); renderCustomRoutes()">' +
                 '默认思考' +
               '</label>' +
-              (model.use_default_reasoning_effort !== false ? '' :
+              (model.use_default_reasoning_effort !== false || model.protocol === "anthropic" ? '' :
               '<select class="form-input reasoning-select" onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'reasoning_effort\', this.value)">' +
                 '<option value="low" ' + (model.reasoning_effort === "low" ? "selected" : "") + '>低</option>' +
                 '<option value="high" ' + (model.reasoning_effort === "high" ? "selected" : "") + '>高</option>' +
@@ -1241,13 +1255,80 @@ function renderCustomRoutes() {
 
 function updateCustomRoute(routeIndex, field, value) {
   if (!customModelRoutes[routeIndex]) return;
-  customModelRoutes[routeIndex][field] = value;
+  var route = customModelRoutes[routeIndex];
+  if (route[field] !== value && ["base_url","api_key","cache_ttl"].includes(field))
+    for (const model of route.models || []) delete model.protocol_verified;
+  route[field] = value;
 }
 
 function updateCustomRouteModel(routeIndex, modelIndex, field, value) {
   var route = customModelRoutes[routeIndex];
   if (!route || !route.models[modelIndex]) return;
-  route.models[modelIndex][field] = value;
+  var model = route.models[modelIndex];
+  if (model[field] !== value && ["key","model","vision","protocol"].includes(field)) delete model.protocol_verified;
+  model[field] = value;
+  if (field === "protocol") renderCustomRoutes();
+}
+
+function protocolLabel(value) {
+  return value === "anthropic" ? "Anthropic 原生" : "OpenAI 兼容";
+}
+
+function protocolVerifiedLabel(model) {
+  const v = model.protocol_verified;
+  if (!v || v.protocol !== (model.protocol || "openai")) {
+    return "尚未实测；建议 " + protocolLabel(/claude/i.test(model.model || "") ? "anthropic" : "openai");
+  }
+  const when = new Date(v.checked_at * 1000).toLocaleString();
+  const count = n => Number.isInteger(n) ? n.toLocaleString() : "未报告";
+  return (v.mode === "vision" ? "已实测识图" : "已实测文字") + " · " + when +
+    (v.cache ? " · 写缓存 " + count(v.cache.first_write) + " / 读缓存 " + count(v.cache.second_read) : "");
+}
+
+function rememberProtocolProbeRoutes() {
+  protocolSavedModels = new Map();
+  for (const r of customModelRoutes) for (const m of r.models || []) {
+    protocolSavedModels.set(JSON.stringify([r.id,m.key]), {
+      url:(r.base_url||"").trim().replace(/\/+$/,""), key:(r.api_key||"").trim(),
+      model:(m.model||"").trim(), vision:m.vision!==false, ttl:r.cache_ttl||"1h"
+    });
+  }
+}
+
+function probeSnapshotMatches(route,model,saved) {
+  return saved && saved.url === (route.base_url||"").trim().replace(/\/+$/,"")
+    && saved.key === (route.api_key||"").trim() && saved.model === (model.model||"").trim()
+    && saved.vision === (model.vision!==false) && saved.ttl === (route.cache_ttl||"1h");
+}
+
+async function probeCustomProtocol(routeIndex, modelIndex, button, checkCache) {
+  const route=customModelRoutes[routeIndex], model=route?.models?.[modelIndex];
+  if (!model || protocolProbeBusy) return;
+  const saved=protocolSavedModels.get(JSON.stringify([route.id,model.key]));
+  if (!probeSnapshotMatches(route,model,saved)) { alert("请先保存当前线路和模型设置，再检测。"); return; }
+  const note=checkCache ? "最多 4 次真实模型请求（含两次约 8k 输入 token 的合成缓存测试），可能收费。继续？" :
+    "最多 2 次真实模型请求，只发合成测试图或短文字，可能收费。继续？";
+  if (!confirm(note)) return;
+  const original=button.textContent, rev=customRoutesRev, modelKey=model.key;
+  protocolProbeBusy=true;button.disabled=true;button.textContent="正在检测…";
+  try {
+    const result=await api("POST","/api/custom-routes/"+encodeURIComponent(route.id)+"/protocol-probe",
+      {model_key:modelKey,routes_revision:rev,check_cache:!!checkCache},{timeoutMs:checkCache?155000:80000});
+    const lines=(result.attempts||[]).map(a=>protocolLabel(a.protocol)+": "+(a.verified?"验证成功":a.http_status?"HTTP "+a.http_status+"，未验证":"连接未验证"));
+    for(const [i,a] of (result.cache||[]).entries()){
+      const fmt=n=>Number.isInteger(n)?n.toLocaleString():"未报告";
+      lines.push("缓存 "+(i+1)+": 写入 "+fmt(a.cache_write_tokens)+"，读取 "+fmt(a.cache_read_tokens));
+    }
+    if(!result.recommended||!result.verified){alert(lines.join("\n")+"\n未找到已验证的协议，保留原设置。"+(result.mode==="vision"?"\n也可以关闭看图、保存后再检测纯文字。":""));return;}
+    if(customRoutesRev!==rev||!customModelRoutes.includes(route)||!route.models.includes(model)||model.key!==modelKey||!probeSnapshotMatches(route,model,saved)){
+      alert("检测完成，但期间设置已改变；请重新检测。");return;
+    }
+    if(confirm(lines.join("\n")+"\n推荐 "+protocolLabel(result.recommended)+"。应用到此模型？（保存设置后生效）")){
+      model.protocol=result.recommended;model.protocol_verified=result.verified;renderCustomRoutes();
+      showToast("已选择已验证协议，点保存设置生效");
+    }
+  } catch(err){alert(err.message||"检测失败，保留原设置");}
+  finally{protocolProbeBusy=false;button.disabled=false;button.textContent=original;}
 }
 
 function addCustomRoute() {
@@ -1387,6 +1468,8 @@ function collectCustomRoutes() {
         key: key,
         model: modelId,
         vision: model.vision !== false,
+              protocol: model.protocol === "anthropic" ? "anthropic" : "openai",
+              protocol_verified: model.protocol_verified || undefined,
               image_format: ["jpeg","png"].includes(model.image_format) ? model.image_format : "original",
         audio: model.audio === true,
         video: model.video === true,
@@ -1686,6 +1769,7 @@ function updateAsrProviderUi(usePreset) {
   $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   customRoutesRev = s.custom_routes_rev || 0;
+  rememberProtocolProbeRoutes();
   renderCustomRoutes();
   renderImageRouteOptions();
   $('imageGenRouteInput').value = (imageProfiles[imageDisplayedProfile] || {}).route_id || '';
@@ -1812,7 +1896,8 @@ async function saveSettings() {
     return;
   }
   if (saved && typeof saved.custom_routes_rev === "number") customRoutesRev = saved.custom_routes_rev;
-  customModelRoutes = normalizeRoutesForUi(customRoutes, collapsedState);
+  customModelRoutes = normalizeRoutesForUi(saved?.custom_model_routes || customRoutes, collapsedState);
+  rememberProtocolProbeRoutes();
   renderCustomRoutes();
   renderImageRouteOptions();
   showToast("✅ 已保存，模型列表刷新后可选择新模型");

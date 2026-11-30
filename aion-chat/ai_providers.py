@@ -714,7 +714,7 @@ def _observe_relay_cache(cfg: dict, meta: dict, reported: bool):
     snapshot={key:meta[key] for key in ('prompt_tokens','completion_tokens','raw') if key in meta}
     reply_usage.observe(snapshot,reported)
     receipt=reply_usage.attachments(snapshot)[0]
-    key=_relay_feature_key(_openai_chat_completions_url(cfg.get('base_url','')),
+    key=_relay_feature_key(_relay_config_url(cfg),
                            str(cfg.get('model') or '').strip(),str(cfg.get('api_key') or '').strip())
     counts=_CACHE_OBSERVED.setdefault(key,{'calls':0,'reported':0,'hits':0})
     counts['calls']+=1
@@ -734,7 +734,7 @@ def _observe_relay_cache(cfg: dict, meta: dict, reported: bool):
 def relay_cache_diagnostic(cfg: dict) -> dict | None:
     """Owner usage UI: only settings/observed counts, never URLs or credentials."""
     if cfg.get('provider')!='custom_openai':return None
-    key=_relay_feature_key(_openai_chat_completions_url(cfg.get('base_url','')),
+    key=_relay_feature_key(_relay_config_url(cfg),
                            str(cfg.get('model') or '').strip(),str(cfg.get('api_key') or '').strip())
     enabled=cfg.get('cache_marker',True) is not False
     counts=dict(_CACHE_OBSERVED.get(key,{'calls':0,'reported':0,'hits':0}))
@@ -1063,9 +1063,129 @@ RELAY_RETRY_DELAY = 1.5
 RELAY_ATTEMPTS = 3         # 只有还没吐出正文时才重试，不会说两遍
 
 
+def _relay_config_url(cfg):
+    if cfg.get("protocol") == "anthropic":
+        from relay_protocol import protocol_url
+        try:
+            return str(protocol_url(cfg.get("base_url", ""), "anthropic"))
+        except Exception:
+            return ""
+    return _openai_chat_completions_url(cfg.get("base_url", ""))
+
+
+async def call_custom_anthropic(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
+    """Native Messages stream; no automatic protocol switch or duplicate generation."""
+    from relay_protocol import native_payload, headers_for
+    from stream_safety import failure_detail_snippet
+    from cache_request_trace import start, observe_usage
+    model = str(cfg.get("model") or "").strip()
+    url = _relay_config_url(cfg)
+    if not url or not model:
+        if meta is not None:
+            meta["provider_error"] = "缺少 Anthropic API 地址或模型名称"
+        yield "[自定义中转站错误] 缺少 Anthropic API 地址或模型名称"
+        return
+    wire = build_multimodal_messages(messages, include_audio=False, include_video=False,
+                                     image_format=cfg.get("image_format", "original"))
+    ttl = "5m" if cfg.get("cache_ttl") == "5m" else "1h"
+    marked = []
+    if cfg.get("cache_marker", True) is not False:
+        wire, marked = _cache_breakpoint(wire, ttl)
+    payload = native_payload(wire, model, max_tokens=max(1, int(max_tokens or 8192)))
+    # Native adaptive models don't accept OpenAI reasoning_effort; do not inject
+    # sampling/thinking parameters into this protocol by guessing their meaning.
+    headers = headers_for(str(cfg.get("api_key") or "").strip(), "anthropic")
+    completed = False
+    visible_started = False
+    reasoning_status_sent = False
+    api_key = str(cfg.get("api_key") or "").strip()
+    def safe_error(value):
+        return failure_detail_snippet(value.replace(api_key,"[redacted]") if api_key else value, 180)
+    try:
+        async with httpx.AsyncClient(timeout=request_timeout, follow_redirects=False) as client:
+            async with client.stream("POST", url, json=payload, headers=headers) as resp:
+                own_stream(resp)
+                if resp.status_code != 200:
+                    detail = safe_error(_decode_relay_body(await resp.aread()))
+                    error = f"HTTP {resp.status_code}: {detail}"
+                    if meta is not None: meta["provider_error"] = error
+                    yield "[自定义中转站错误] " + error
+                    return
+                if meta is not None:
+                    start(meta, payload)
+                    if marked: meta["cache_ttl"] = ttl
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    try:
+                        event = json.loads(line[5:].strip())
+                    except (ValueError, TypeError):
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    kind = event.get("type")
+                    usage = None
+                    if kind == "message_start":
+                        usage = (event.get("message") or {}).get("usage")
+                    elif kind == "message_delta":
+                        usage = event.get("usage")
+                    if isinstance(usage, dict):
+                        usage = dict(usage)
+                        details = usage.get("output_tokens_details")
+                        if isinstance(details, dict) and _valid_usage_int(details.get("thinking_tokens")) is not None:
+                            usage["reasoning_output_tokens"] = details["thinking_tokens"]
+                        _apply_openai_compatible_usage_meta(meta, usage)
+                        if meta is not None: observe_usage(meta, usage)
+                    if kind == "error":
+                        error = safe_error(json.dumps(event.get("error") or {}, ensure_ascii=False))
+                        if meta is not None: meta["provider_error"] = error or "Anthropic stream error"
+                        yield "[自定义中转站错误] " + (error or "Anthropic stream error")
+                        return
+                    if kind == "message_stop":
+                        completed = True
+                        break
+                    if kind == "content_block_start":
+                        block = event.get("content_block") or {}
+                        if block.get("type") == "text" and isinstance(block.get("text"),str) and block["text"]:
+                            visible_started = True
+                            yield block["text"]
+                        if block.get("type") in ("thinking","redacted_thinking"):
+                            if meta is not None and isinstance(block.get("thinking"),str):
+                                meta["reasoning_content"] = meta.get("reasoning_content","") + block["thinking"]
+                            if not visible_started and not reasoning_status_sent:
+                                reasoning_status_sent = True
+                                yield f"{CLI_STATUS_PREFIX}正在思考..."
+                            yield StreamActivity()
+                    if kind == "content_block_delta":
+                        delta = event.get("delta") or {}
+                        if delta.get("type") == "thinking_delta":
+                            if meta is not None and isinstance(delta.get("thinking"),str):
+                                meta["reasoning_content"] = meta.get("reasoning_content","") + delta["thinking"]
+                            if not visible_started and not reasoning_status_sent:
+                                reasoning_status_sent = True
+                                yield f"{CLI_STATUS_PREFIX}正在思考..."
+                            yield StreamActivity()
+                        elif delta.get("type") == "text_delta" and isinstance(delta.get("text"),str) and delta["text"]:
+                            visible_started = True
+                            yield delta["text"]
+                    elif kind == "ping":
+                        yield StreamActivity()
+        if not completed:
+            if meta is not None: meta["provider_error"] = "Anthropic stream connection ended before message_stop"
+            yield "[自定义中转站错误] 原生协议连接提前结束"
+    except httpx.TimeoutException:
+        if meta is not None: meta["provider_timeout"] = request_timeout
+        raise
+
+
 async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
     """中转站线路。11-08 小猫：线路一天断好几次。还没吐出正文就断线时自动再试一次；已经说了一半不重发。"""
     from contextlib import aclosing
+    if cfg.get("protocol") == "anthropic":
+        async with aclosing(call_custom_anthropic(messages, cfg, meta, temperature, max_tokens, request_timeout)) as native:
+            async for chunk in native:
+                yield chunk
+        return
     from urllib.parse import urlsplit
     host = urlsplit(str(cfg.get("base_url") or "")).netloc or "?"
     request_messages = messages
@@ -2553,7 +2673,7 @@ async def _stream_ai(messages: list, model_key: str, meta: dict | None = None, t
         provider_name = cfg.get("provider", "")
         route_identity = (
             repr(_relay_feature_key(
-                _openai_chat_completions_url(cfg.get("base_url", "")),
+                _relay_config_url(cfg),
                 str(cfg.get("model") or "").strip(),
                 str(cfg.get("api_key") or "").strip(),
             ))
