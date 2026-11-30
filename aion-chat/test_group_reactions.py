@@ -80,3 +80,37 @@ def test_reaction_context_and_legacy():
     assert gr.extract("[群表情:#1|]")[1]==[("#1","")]
     for f in (gr.ReactionStreamFilter(), KnownCommandStreamFilter()):
         assert "".join(f.feed(x) for x in ("哈","[群","表情:#1|","😂","]","哈"))=="哈哈"
+
+
+def test_owner_route_cannot_impersonate_animal_and_parallel_updates(tmp_path,monkeypatch):
+    import routes.chatroom as routes
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    path=tmp_path/"chat.db"
+    async def setup():
+        async with aiosqlite.connect(path) as db:
+            await db.execute("CREATE TABLE chatroom_rooms(id TEXT PRIMARY KEY,type TEXT)")
+            await db.execute("CREATE TABLE chatroom_messages(id TEXT PRIMARY KEY,room_id TEXT,sender TEXT,content TEXT,attachments TEXT)")
+            await db.executemany("INSERT INTO chatroom_rooms VALUES (?,?)",[("g","group"),("p","private")])
+            await db.executemany("INSERT INTO chatroom_messages VALUES (?,?,?,?,?)",[("m","g","aion","hi","[]"),("p","p","aion","private","[]")])
+            await db.commit()
+    asyncio.run(setup())
+    monkeypatch.setattr(routes,"get_db",lambda:aiosqlite.connect(path))
+    async def publish(*args): pass
+    monkeypatch.setattr(routes,"broadcast_synced",publish)
+    app=FastAPI()
+    app.include_router(routes.router)
+    client=TestClient(app)
+    url="/api/chatroom/rooms/g/messages/m/reaction"
+    result=client.put(url,json={"emoji":"(>_<)","actor":"connor"})
+    assert result.status_code==200, result.text
+    assert gr.entries(result.json()["message"]["attachments"])=={"user":"(>_<)"}
+    assert client.put("/api/chatroom/rooms/p/messages/p/reaction",json={"emoji":"😂"}).status_code==404
+    assert client.put(url,json={"emoji":"a"*41}).status_code==400
+    async def parallel():
+        async def cast(speaker,emoji):
+            return await gr.set_reaction(room_id="g",msg_id="m",speaker=speaker,emoji=emoji,get_db=routes.get_db,publish=publish)
+        assert all(await asyncio.gather(cast("connor","😂"),cast("ai3","🐔")))
+    asyncio.run(parallel())
+    result=client.put(url,json={"emoji":""})
+    assert gr.entries(result.json()["message"]["attachments"])=={"connor":"😂","ai3":"🐔"}
