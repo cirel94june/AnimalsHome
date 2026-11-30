@@ -33,11 +33,10 @@ def test_model_card_probe_and_apply():
         }
         """+js+"""
         customModelRoutes=normalizeRoutesForUi([{id:'r',name:'test',base_url:'https://example.com',api_key:'unit',models:[{key:'unit',model:'claude-unit',vision:true},{key:'other',model:'gpt-unit'}]}],{r:false});
-        rememberProtocolProbeRoutes();renderCustomRoutes();
+        customRoutesRev=4;rememberProtocolProbeRoutes();renderCustomRoutes();
         """)
         card=page.locator(".model-card").first
         card.get_by_role("button",name="智能检测",exact=True).click()
-        card.locator(".protocol-hint").get_by_text("已实测识图",exact=False).wait_for() if False else None
         page.wait_for_function("customModelRoutes[0].models[0].protocol==='anthropic'")
         assert "已实测识图" in card.locator(".protocol-hint").inner_text()
         data=page.evaluate("collectCustomRoutes()")
