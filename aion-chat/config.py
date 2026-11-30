@@ -424,6 +424,9 @@ def normalize_custom_model_routes(value) -> list[dict]:
                         and type(checked_at) is int and 0 < checked_at <= int(time.time()) + 60
                         and protocol_verified.get("fingerprint") == fingerprint(base_url, api_key, model_id)):
                     verified = {k: protocol_verified[k] for k in ("protocol", "mode", "checked_at", "fingerprint")}
+                    cache = protocol_verified.get("cache")
+                    if isinstance(cache,dict):
+                        verified["cache"] = {k: cache.get(k) if type(cache.get(k)) is int and 0 <= cache[k] <= 10**9 else None for k in ("first_write", "second_read")}
             models.append({
                 "key": model_key,
                 "model": model_id,
