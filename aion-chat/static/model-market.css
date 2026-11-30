@@ -104,3 +104,9 @@ html[data-theme="dark"] .market-hero, body[data-theme="dark"] .market-hero { bac
 html[data-theme="dark"] .market-search-panel, html[data-theme="dark"] .market-results-section, html[data-theme="dark"] .market-provider-section, html[data-theme="dark"] .market-disclaimer { background:rgba(31,34,49,.78); border-color:rgba(255,255,255,.08); }
 html[data-theme="dark"] .market-card, html[data-theme="dark"] .provider-item { background:rgba(38,41,58,.72); }
 html[data-theme="dark"] .market-quick-search button, html[data-theme="dark"] .market-refresh { background:rgba(38,41,58,.7); }
+
+.market-filter input[type=number] { width:100%; min-width:0; height:36px; border:1px solid var(--border); border-radius:9px; padding:0 10px; box-sizing:border-box; color:var(--text); background:var(--surface); font:inherit; font-size:12px; }
+.market-price-unit { color:var(--text3); font-size:11px; margin:4px 0; }
+.market-price-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.market-price-grid span { display:flex; flex-direction:column; gap:3px; background:var(--surface2); padding:7px; border-radius:8px; color:var(--text2); font-size:11px; }
+.market-price-grid strong { font-size:16px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }

@@ -43,6 +43,9 @@
         <label class="market-filter"><span>中转站</span><select id="providerFilter"><option value="all">全部站点</option></select></label>
         <label class="market-filter"><span>计费方式</span><select id="billingFilter"><option value="all">全部方式</option><option value="token">按量计费</option><option value="request">按次计费</option></select></label>
         <label class="market-filter"><span>监控状态</span><select id="statusFilter"><option value="all">全部状态</option><option value="healthy">正常</option><option value="warning">波动</option><option value="error">异常</option><option value="unknown">未匹配监控</option></select></label>
+        <label class="market-filter"><span>价格口径</span><select id="currencyFilter"><option value="cny">人民币充值参考价</option><option value="nominal">名义美元额度价</option></select></label>
+        <label class="market-filter"><span>按价格排序</span><select id="priceSort"><option value="input-asc">输入：低到高</option><option value="input-desc">输入：高到低</option><option value="output-asc">输出：低到高</option><option value="output-desc">输出：高到低</option><option value="cache_read-asc">缓存读：低到高</option><option value="cache_read-desc">缓存读：高到低</option><option value="cache_write-asc">缓存写：低到高</option><option value="cache_write-desc">缓存写：高到低</option><option value="request-asc">每次：低到高</option><option value="request-desc">每次：高到低</option></select></label>
+        <label class="market-filter"><span>所选单价最高不超过（选定币种）</span><input id="maxPrice" type="number" min="0" step="any" inputmode="decimal" placeholder="不限"></label>
         <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看我已配置的同名模型</span></label>
       </div>
     </section>
@@ -74,7 +77,7 @@
     <aside class="market-disclaimer">
       <strong>先说明两件事</strong>
       <p>「价格目录有收录」不代表模型此刻一定能成功调用。公开监控链接会单独打开；实时模型状态尚未全部接入；已配置指同地址同模型名，不代表已购买对应分组。</p>
-      <p>各站币种、倍率、分组折扣和按次单位可能不同。本版保留站点原始计价规则，不把不同单位的数字硬排成最低价。后续核实换算规则后，再增加统一人民币成本估算。</p>
+      <p>普通按量、按次及可完整识别的单档计费公式已计算分组单价。人民币使用站点公开充值参考价，不含个人充值优惠、订阅或专属分组倍率。自定义积分或缺少公开换算的站点只显示名义美元额度价；复杂阶梯价、未知、旧报价不参与当前单价排序及价格上限筛选。</p>
       <p>此页面只读取固定名单里的公开价格目录，不发送聊天请求、不读取或保存中转站密码和 Cookie，也不会切换动物当前线路。</p>
     </aside>
   </main>

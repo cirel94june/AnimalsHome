@@ -1,35 +1,39 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', shown: 80, busy: false };
+  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'input-asc', maxPrice: '', shown: 80, busy: false };
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
   const fmt = value => { const n = number(value); return n === null ? '未公布' : n.toLocaleString('zh-CN',{maximumFractionDigits:4}); };
   const date = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '未获取';
   const link = (url,label) => /^https?:\/\//i.test(String(url || '')) ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>' : '';
-  function formulaSummary(expr) {
-    if (!expr) return '';
-    const vars = [['cc1h','缓存写入 1h'],['cr','缓存读取'],['cc','缓存写入'],['p','输入'],['c','输出']];
-    const found = [];
-    for (const pair of vars) {
-      const re = new RegExp('(?:^|[^A-Za-z0-9_])' + pair[0] + '\\s*\\*\\s*([0-9]+(?:\\.[0-9]+)?)','i');
-      const match = String(expr).match(re);
-      if (match) found.push(pair[1] + ' × ' + match[1]);
-    }
-    return found.join(' · ');
+  function quoted(row, currency) {
+    return row.price_quote && row.price_quote[currency] || null;
+  }
+  function metricValue(row, metric, currency) {
+    if (providerById(row.provider_id).status !== 'ok') return null;
+    const values = quoted(row, currency);
+    const n = values ? number(values[metric]) : null;
+    return n !== null && n >= 0 ? n : null;
+  }
+  function money(n, currency) {
+    const v = number(n);
+    if (v === null || v < 0) return '未公布';
+    const prefix = currency === 'cny' ? '¥' : '$';
+    return prefix + (v > 0 && v < 0.000001 ? v.toExponential(3) : v.toLocaleString('zh-CN',{maximumFractionDigits:6}));
   }
   function priceText(row) {
-    if (row.pricing_available === false) return '暂无公开报价（价格接口尚未公开读取）';
-    if (row.quota_type === 1) return '按次标价 ' + fmt(row.model_price) + '（站点计价单位）';
-    if (row.billing_expr) {
-      return '站点提供专属计费公式（展开查看原始规则）';
-    }
-    const parts = [];
-    if (row.model_ratio !== null) parts.push('模型倍率 ' + fmt(row.model_ratio) + '×');
-    if (row.completion_ratio !== null) parts.push('输出倍率 ' + fmt(row.completion_ratio) + '×');
-    if (row.cache_ratio !== null) parts.push('缓存读 ' + fmt(row.cache_ratio) + '×');
-    if (row.create_cache_ratio !== null) parts.push('缓存写 ' + fmt(row.create_cache_ratio) + '×');
-    return parts.length ? '站点倍率：' + parts.join(' · ') : '计价规则未公布';
+    if (row.pricing_available === false) return '暂无公开报价';
+    const selected = state.currency;
+    const values = quoted(row, selected);
+    const currency = values ? selected : 'nominal';
+    const rates = values || quoted(row, currency);
+    if (!rates) return row.billing_expr ? '动态/专属计费，需看具体规则，不参与单价排序' : '未核实单价，不参与价格排序';
+    const labels = [['input','输入'],['output','输出'],['cache_read','缓存读'],['cache_write','缓存写'],['cache_write_1h','缓存写 1h'],['cache_write_12h','缓存写 12h']];
+    const unit = currency === 'cny' ? '人民币充值参考价' : '名义美元额度价';
+    const suffix = selected !== currency ? ' · 人民币折算未知，不参与当前价格排序' : '';
+    if (row.quota_type === 1) return '<div class="market-price-unit">' + unit + ' / 次' + suffix + '</div><div class="market-price-grid"><span>每次<strong>' + esc(money(rates.request,currency)) + '</strong></span></div>';
+    return '<div class="market-price-unit">' + unit + ' / 百万 Token' + suffix + '</div><div class="market-price-grid">' + labels.filter(([key]) => ['input','output','cache_read','cache_write'].includes(key) || rates[key] != null).map(([key,label]) => '<span>' + label + '<strong>' + esc(money(rates[key],currency)) + '</strong></span>').join('') + '</div>';
   }
   function providerById(id) { return state.providers.find(p => p.id === id) || {}; }
   function filteredRows() {
@@ -42,20 +46,27 @@
       if (state.billing === 'request' && row.quota_type !== 1) return false;
       if (state.status === 'unknown' && row.monitor && row.monitor.status !== 'unknown') return false;
       if (state.status !== 'all' && state.status !== 'unknown' && (!row.monitor || row.monitor.status !== state.status)) return false;
+      const metric = state.priceSort.split('-')[0];
+      if (state.maxPrice !== '') {
+        const cap = number(state.maxPrice);
+        const value = metricValue(row, metric, state.currency);
+        if (cap === null || cap < 0 || value === null || value > cap) return false;
+      }
       return true;
-    }).sort((a,b) => a.provider.localeCompare(b.provider,'zh-CN') || a.model_name.localeCompare(b.model_name) || a.group.localeCompare(b.group,'zh-CN'));
+    }).sort((a,b) => {
+      const [metric, direction] = state.priceSort.split('-');
+      const av = metricValue(a,metric,state.currency), bv = metricValue(b,metric,state.currency);
+      if (av === null && bv !== null) return 1;
+      if (av !== null && bv === null) return -1;
+      if (av !== null && bv !== null && av !== bv) return direction === 'desc' ? bv-av : av-bv;
+      return a.provider.localeCompare(b.provider,'zh-CN') || a.model_name.localeCompare(b.model_name) || a.group.localeCompare(b.group,'zh-CN');
+    });
   }
   function renderResults() {
     const rows = filteredRows();
-    const grouped = new Map();
-    for (const row of rows) {
-      const key = row.provider_id + '\u0000' + row.model_name;
-      if (!grouped.has(key)) grouped.set(key,[]);
-      grouped.get(key).push(row);
-    }
-    const cards = Array.from(grouped.values());
-    $('resultCount').textContent = rows.length + ' 个分组报价';
-    $('resultCaption').textContent = state.query ? '搜索「' + state.query + '」 · ' + cards.length + ' 个模型条目' : cards.length + ' 个模型条目';
+    const cards = rows.map(row => [row]);
+    $('resultCount').textContent = rows.length + ' 条线路报价';
+    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '按站点、模型、分组逐条比较；未核实的单价排在末尾。';
     $('marketEmpty').hidden = cards.length !== 0;
     $('marketResults').innerHTML = cards.slice(0,state.shown).map(groupRows => {
       const first = groupRows[0];
@@ -82,7 +93,7 @@
       if (monitor) {
         const bits = [monitor.label || '已监控'];
         if (monitor.group) bits.push('监控组 ' + monitor.group);
-        bits.push('公开监控，非本 Key 实测');
+        bits.push('公开模型监控，非本 Key 或分组实测');
         if (monitor.status !== 'unknown' && number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + '% 成功率');
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
@@ -97,7 +108,7 @@
       return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div><div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
     }).join('');
     $('showMore').hidden = cards.length <= state.shown;
-    $('showMore').textContent = '再显示 ' + Math.min(80,cards.length-state.shown) + ' 个模型';
+    $('showMore').textContent = '再显示 ' + Math.min(80,cards.length-state.shown) + ' 条线路';
   }
   function providerState(provider) {
     const labels = {
@@ -173,8 +184,25 @@
   }
   $('modelSearch').addEventListener('input', e => { state.query = e.target.value; state.shown = 80; renderResults(); });
   $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.shown = 80; renderResults(); });
-  $('billingFilter').addEventListener('change', e => { state.billing = e.target.value; state.shown = 80; renderResults(); });
+  $('billingFilter').addEventListener('change', e => {
+    state.billing = e.target.value;
+    if (state.billing === 'request' && !state.priceSort.startsWith('request-')) {
+      state.priceSort = 'request-asc'; $('priceSort').value = state.priceSort; resetPriceCap();
+    } else if (state.billing === 'token' && state.priceSort.startsWith('request-')) {
+      state.priceSort = 'input-asc'; $('priceSort').value = state.priceSort; resetPriceCap();
+    }
+    state.shown = 80; renderResults();
+  });
   $('statusFilter').addEventListener('change', e => { state.status = e.target.value; state.shown = 80; renderResults(); });
+  function resetPriceCap() { state.maxPrice = ''; $('maxPrice').value = ''; }
+  $('currencyFilter').addEventListener('change', e => { state.currency = e.target.value; resetPriceCap(); state.shown = 80; renderResults(); });
+  $('priceSort').addEventListener('change', e => {
+    state.priceSort = e.target.value;
+    state.billing = state.priceSort.startsWith('request-') ? 'request' : 'token';
+    $('billingFilter').value = state.billing;
+    resetPriceCap(); state.shown = 80; renderResults();
+  });
+  $('maxPrice').addEventListener('input', e => { state.maxPrice = e.target.value; state.shown = 80; renderResults(); });
   $('onlyConfigured').addEventListener('change', e => { state.onlyConfigured = e.target.checked; state.shown = 80; renderResults(); });
   $('clearSearch').addEventListener('click', () => { $('modelSearch').value = ''; state.query = ''; state.shown = 80; renderResults(); $('modelSearch').focus(); });
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {

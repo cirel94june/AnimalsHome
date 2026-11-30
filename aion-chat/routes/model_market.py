@@ -108,7 +108,84 @@ def _configured_routes() -> dict[str, set[str]]:
     return configured
 
 
-def _normalize_payload(provider: dict, payload: dict, fetched_at: int) -> list[dict]:
+def _nonnegative(value):
+    n = _number(value)
+    return n if n is not None and n >= 0 else None
+
+
+def _price_basis(status: dict) -> dict | None:
+    data = status.get("data") if isinstance(status, dict) else None
+    if not isinstance(data, dict) or _number(data.get("quota_per_unit")) != 500000:
+        return None
+    # Public New API top-up reference, not the user's coupon/subscription price.
+    rate = _nonnegative(data.get("price"))
+    return {"cny_rate": rate if data.get("quota_display_type") == "CNY" and rate and rate > 0 else None}
+
+
+def _line_quote(row: dict, basis: dict | None, raw_expr) -> dict | None:
+    """Only uniform New API rates or fully recognized single-tier expressions.
+    Never evaluate upstream expressions or infer a missing coefficient as zero.
+    """
+    group = _nonnegative(row.get("group_ratio"))
+    # auto_groups lists concrete groups eligible for an automatic chain.
+    # Their concrete quotes are valid; only the automatic pseudo-group itself is ambiguous.
+    if basis is None or group is None or row.get("group") in ("auto", "未注明分组"):
+        return None
+    kind = row.get("quota_type")
+    mode = row.get("billing_mode")
+    rates = {}
+    if raw_expr not in (None, ""):
+        if not isinstance(raw_expr, str) or len(raw_expr) > 2000 or mode not in ("", "tiered_expr"):
+            return None
+        match = re.fullmatch(r'\s*(?:v1:\s*)?tier\(\s*"[^"\\]{1,120}"\s*,\s*(.*?)\s*\)\s*', raw_expr, re.DOTALL)
+        if not match:
+            return None
+        expression = match.group(1)
+        decimal = r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)'
+        fixed = re.fullmatch(r'fixed\(\s*(' + decimal + r')\s*\)', expression)
+        if fixed and kind == 1:
+            rates["request"] = _nonnegative(fixed.group(1))
+        elif kind == 0 and not fixed:
+            names = {"p": "input", "c": "output", "cr": "cache_read",
+                     "cc": "cache_write", "cc1h": "cache_write_1h", "cc12h": "cache_write_12h",
+                     "img": "image_input", "img_cr": "image_cache", "img_o": "image_output",
+                     "ai": "audio_input", "ao": "audio_output"}
+            for term in expression.split("+"):
+                part = re.fullmatch(r'\s*([a-z0-9_]+)\s*\*\s*(' + decimal + r')\s*', term)
+                if not part or part.group(1) not in names:
+                    return None
+                name = names[part.group(1)]
+                if name in rates:
+                    return None
+                rates[name] = _nonnegative(part.group(2))
+            if "input" not in rates or "output" not in rates:
+                return None
+        else:
+            return None
+    elif mode:
+        return None
+    elif kind == 1:
+        rates["request"] = _nonnegative(row.get("model_price"))
+    elif kind == 0:
+        model = _nonnegative(row.get("model_ratio"))
+        if model is None:
+            return None
+        rates["input"] = model * 2
+        for key, field in (("output", "completion_ratio"), ("cache_read", "cache_ratio"),
+                           ("cache_write", "create_cache_ratio")):
+            ratio = _nonnegative(row.get(field))
+            rates[key] = model * 2 * ratio if ratio is not None else None
+    else:
+        return None
+    nominal = {key: _nonnegative(value * group) if value is not None else None for key, value in rates.items()}
+    if not any(value is not None for value in nominal.values()):
+        return None
+    rate = basis["cny_rate"]
+    cny = {key: _nonnegative(value * rate) if value is not None else None for key, value in nominal.items()} if rate else None
+    return {"nominal": nominal, "cny": cny, "cny_rate": rate}
+
+
+def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: dict | None = None) -> list[dict]:
     raw_rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(raw_rows, list):
         raise ValueError("价格接口没有返回模型目录")
@@ -176,6 +253,7 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int) -> list[d
                 "price_url": provider["price_url"],
                 "monitor_url": provider["monitor_url"],
             })
+            rows[-1]["price_quote"] = _line_quote(rows[-1], basis, item.get("billing_expr"))
     return rows
 
 
@@ -315,7 +393,14 @@ async def _load_provider(provider: dict, force: bool) -> dict:
         try:
             payload = await _read_public_json(provider["pricing_api"])
             fetched_at = int(time.time())
-            rows = _normalize_payload(provider, payload, fetched_at)
+            basis = None
+            try:
+                status_payload = await asyncio.wait_for(_read_public_json(provider["base"] + "/api/status"), timeout=5)
+                basis = _price_basis(status_payload)
+            except Exception:
+                # A pricing source remains usable even if its display/top-up metadata fails.
+                pass
+            rows = _normalize_payload(provider, payload, fetched_at, basis)
             result = {"provider_id": provider_id, "status": "ok", "message": "",
                       "rows": rows, "fetched_at": fetched_at,
                       "model_count": len({row["model_name"] for row in rows}),
@@ -633,7 +718,7 @@ async def build_catalog(force: bool = False) -> dict:
             "generated_at": int(time.time()),
             "cache_seconds": CACHE_SECONDS,
             "refresh_limited": limited,
-            "note": "报价保留站点原始计价规则；不同站点的币种、倍率和计费单位未必相同，不能直接按数字排名。",
+            "note": "单价按公开 New API 规则和分组计算；人民币仅为公开充值参考价，不含账户优惠；未知和条件价格不排名。",
         }
 
 @router.get("/api/model-market/catalog")
