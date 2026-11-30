@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+<defs>
+  <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".94"/><stop offset="1" stop-color="#dcecff" stop-opacity=".58"/></linearGradient>
+  <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#91c9ed"/><stop offset="1" stop-color="#7898d8"/></linearGradient>
+  <linearGradient id="orange" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc6a7"/><stop offset="1" stop-color="#f38c75"/></linearGradient>
+  <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/></filter>
+</defs>
+<rect x="20" y="22" width="152" height="148" rx="38" fill="#91b9df" opacity=".18" filter="url(#shadow)"/>
+<rect x="17" y="15" width="158" height="158" rx="42" fill="url(#glass)" stroke="#fff" stroke-opacity=".88" stroke-width="3"/>
+<rect x="34" y="34" width="124" height="124" rx="30" fill="#fff" fill-opacity=".36" stroke="#fff" stroke-opacity=".56"/>
+<path d="M55 125V101h16v24M88 125V78h16v47M121 125V57h16v68" fill="url(#blue)" stroke="#628ebd" stroke-opacity=".35" stroke-width="2" stroke-linejoin="round"/>
+<path d="M51 67l28-14 24 8 31-22" fill="none" stroke="url(#orange)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="51" cy="67" r="5" fill="#f5a184"/><circle cx="79" cy="53" r="5" fill="#f5a184"/><circle cx="103" cy="61" r="5" fill="#f5a184"/><circle cx="134" cy="39" r="5" fill="#f5a184"/>
+<path d="M48 139h95" stroke="#6e93bc" stroke-opacity=".38" stroke-width="3" stroke-linecap="round"/>
+</svg>
