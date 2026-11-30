@@ -3141,9 +3141,12 @@ async def perform_private_memory_search(
 ):
     import hub_active_search
     hub_private = hub_active_search.enabled()
+    hub_session = None
     try:
+        if hub_private:
+            hub_session = hub_active_search.LookupSession("aion")
         results = await asyncio.wait_for(
-            search_actor_memories("aion", requests, hub_private=hub_private), timeout=30.0
+            search_actor_memories("aion", requests, hub_private=hub_private, hub_session=hub_session), timeout=30.0
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
@@ -3202,6 +3205,8 @@ async def perform_private_memory_search(
     async def generate_search_reply(search_messages):
         nonlocal full_text
         full_text = ''
+        if hub_session is not None:
+            hub_session.validate("aion")
         async for chunk in stream_ai(search_messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
@@ -3209,9 +3214,19 @@ async def perform_private_memory_search(
         return full_text
 
     try:
-        full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question,
-                                                 hub_private=hub_private)
+        if hub_private and hub_session is None:
+            full_text = "暂时无法确认当前记忆身份，这次没有继续检索。"
+        else:
+            full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question,
+                                                     hub_private=hub_private, hub_session=hub_session)
+        if hub_session is not None:
+            hub_session.validate("aion")
     except Exception as exc:
+        if hub_session is not None:
+            try:
+                hub_session.validate("aion")
+            except Exception:
+                full_text = ""  # never persist a reply tied to a revoked member
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
 
