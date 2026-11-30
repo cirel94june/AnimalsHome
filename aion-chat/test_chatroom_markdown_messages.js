@@ -264,3 +264,11 @@ test('family group uses multiple bubbles and preserves structured Markdown', () 
   assert.equal((html.match(/class="bubble markdown-body"/g)||[]).length,2);
   assert.match(renderStreamingMessage('aion','group'),/message-live-content bubble markdown-body/);
 });
+
+
+test('stored likes are displayed on the original message, only in the group', () => {
+  const msg={id:'liked',sender:'aion',created_at:1,content:'哈哈',attachments:[{type:'group_likes',actors:['connor','connor','unknown']}]};
+  const group=loadMessageRenderer('group')(msg);
+  assert.match(group,/class="group-likes"[^>]*>♥ Second AI<\/div>/);
+  assert.doesNotMatch(loadMessageRenderer('connor_1v1')(msg),/class="group-likes"/);
+});
