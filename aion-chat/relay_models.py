@@ -36,8 +36,10 @@ class RelayModelsError(Exception):
 def models_url(base_url: str) -> httpx.URL:
     """和发聊天请求同一套补全规则：…/v1 → …/v1/models，否则补 /v1/models。"""
     base = (base_url or "").strip().rstrip("/")
-    if base.endswith("/chat/completions"):
-        base = base[: -len("/chat/completions")].rstrip("/")
+    for suffix in ("/chat/completions", "/messages"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)].rstrip("/")
+            break
     try:
         parsed = httpx.URL(base)
     except httpx.InvalidURL:
