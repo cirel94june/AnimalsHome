@@ -2125,6 +2125,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         pinned = model_snapshot(model_key)  # 在任何等待之前固定线路
     import hub_active_search
     hub_private = False
+    hub_session = None
     if hub_active_search.enabled():
         # Resolve identity from the actual room before selecting ANY lookup.
         # A missing/invalid room or DB failure must not fall back to local history.
@@ -2146,8 +2147,10 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
             await _complete_chatroom_memory_search_status(room_id, str(payload.get("system_msg_id") or ""), actor)
             return
     try:
+        if hub_private:
+            hub_session = hub_active_search.LookupSession(actor)
         results = await asyncio.wait_for(
-            search_actor_memories(actor, requests, hub_private=hub_private), timeout=30.0
+            search_actor_memories(actor, requests, hub_private=hub_private, hub_session=hub_session), timeout=30.0
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
@@ -2209,6 +2212,12 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     async def generate_search_reply(search_messages):
         nonlocal full_text
         full_text = ''
+        if hub_session is not None:
+            hub_session.validate(actor)
+            room_kind = await _get_room_type(room_id)
+            if not ((room_kind == "seat_1v1" and await _room_seat(room_id) == actor)
+                    or (room_kind == "connor_1v1" and actor == "connor")):
+                raise RuntimeError("private room changed")
         if is_seat:
             from config import ensure_model_unchanged
             if not _seat_still_ready(actor, model_key):
@@ -2228,8 +2237,11 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         return full_text
 
     try:
-        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question,
-                                                 hub_private=hub_private)
+        if hub_private and hub_session is None:
+            full_text = "暂时无法确认当前记忆身份，这次没有继续检索。"
+        else:
+            full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question,
+                                                     hub_private=hub_private, hub_session=hub_session)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
@@ -2237,6 +2249,15 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
 
     await _complete_chatroom_memory_search_status(room_id, str(payload.get("system_msg_id") or ""), actor)
 
+    if hub_session is not None:
+        try:
+            hub_session.validate(actor)
+            room_kind = await _get_room_type(room_id)
+            if not ((room_kind == "seat_1v1" and await _room_seat(room_id) == actor)
+                    or (room_kind == "connor_1v1" and actor == "connor")):
+                return
+        except Exception:
+            return
     full_text, _ignored = extract_memory_search_requests(full_text, enabled=True)
     if not full_text.strip():
         return
