@@ -47,6 +47,7 @@ def test_normalize_preserves_model_variants_groups_and_billing_expression(monkey
     assert all(r["vendor"] == "Anthropic" for r in rows)
     assert all(r["billing_expr"].startswith('tier("standard"') for r in rows)
     assert all("api_key" not in r for r in rows)
+    assert all(r["pricing_available"] is True and r["monitor"] is None for r in rows)
 
 
 def test_configured_matching_uses_exact_host_and_model_without_returning_secrets(monkeypatch):
@@ -101,3 +102,58 @@ def test_catalog_endpoints_require_same_origin_browser_marker(monkeypatch):
         "X-AH-Request": "1", "Sec-Fetch-Site": "same-origin",
     })
     assert post.status_code == 200
+
+
+def test_dzzi_public_monitor_maps_exact_model_and_does_not_cross_groups(monkeypatch):
+    provider = next(p for p in market.PROVIDERS if p["id"] == "dzzi")
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    async def fake_read(url):
+        if url.endswith("/api/status-page/a"):
+            return {"publicGroupList": [{"name": "官KEY-Claude", "monitorList": [
+                {"id": 17, "name": "opus-4-6", "type": "http"},
+                {"id": 18, "name": "Claude", "type": "group"},
+            ]}]}
+        if url.endswith("/api/status-page/heartbeat/a"):
+            return {"heartbeatList": {"17": [
+                {"status": 1, "time": "2026-11-30 10:00:00", "ping": 1000},
+                {"status": 0, "time": "2026-11-30 10:05:00", "ping": None},
+            ]}}
+        raise AssertionError(url)
+    monkeypatch.setattr(market, "_read_public_json", fake_read)
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert result["status"] == "ok"
+    assert result["rows"][0]["status"] == "error"
+    assert result["rows"][0]["success_rate"] == 50.0
+    assert market._match_monitor("dzzi", "[官KEY]claude-opus-4-6", result["rows"])["label"] == "异常"
+    assert market._match_monitor("dzzi", "[正价kiro]claude-opus-4-6", result["rows"]) is None
+
+
+def test_jumeng_public_monitor_can_list_models_without_public_prices(monkeypatch):
+    provider = next(p for p in market.PROVIDERS if p["id"] == "jumeng")
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    async def fake_read(url):
+        assert "window=6h" in url
+        return {"updated_at": 1796032708, "time_window": "6h", "data": [{
+            "model_name": "[K2-个人]claude-opus-4-6",
+            "current_status": "warning",
+            "current_status_label": "波动",
+            "success_rate": 89.0,
+            "total_requests": 4348,
+            "average_use_time_sec": 56,
+            "quota_type": 0,
+            "enable_groups": ["default"],
+        }]}
+    monkeypatch.setattr(market, "_read_public_json", fake_read)
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert result["status"] == "ok"
+    assert result["rows"][0]["success_rate"] == 89.0
+    rows = market._monitor_only_rows(provider, result["rows"], set())
+    assert len(rows) == 1
+    assert rows[0]["pricing_available"] is False
+    assert rows[0]["monitor"]["label"] == "波动"
+
+
+def test_monitor_name_matching_does_not_collapse_thinking_variant():
+    monitor = [{"model_name": "opus-4-6", "group": "官KEY-Claude", "status": "error", "label": "异常"}]
+    assert market._monitor_match_key("[官KEY]claude-opus-4-6") == market._monitor_match_key("opus-4-6")
+    assert market._monitor_match_key("[官KEY]claude-opus-4-6-thinking") != market._monitor_match_key("opus-4-6")
