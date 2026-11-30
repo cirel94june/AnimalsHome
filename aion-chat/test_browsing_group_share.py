@@ -161,3 +161,58 @@ class BrowsingGroupShareTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ask.await_count,3)
             self.assertEqual((await self.store.snapshot())["budget"]["daily_reserved"],0)
             self.assertEqual(await self.messages(),[])
+
+    async def test_shared_annotations_versions_and_replies(self):
+        from browsing_annotations import add,listing,version
+        v=version("Cached body")
+        note=await add(self.store,"user",self.mid,v,quote="Cached",start=0,end=6,body="hello")
+        self.assertFalse(note["duplicate"])
+        self.assertTrue((await add(self.store,"user",self.mid,v,quote="Cached",start=0,end=6,body="hello"))["duplicate"])
+        await add(self.store,"aion",self.mid,v,quote="Cached body",body="overlap")
+        await add(self.store,"connor",self.mid,v,parent_id=note["id"],body="reply")
+        rows=(await listing(self.store,self.mid))["annotations"]
+        self.assertEqual(len(rows),3)
+        self.assertEqual(rows[-1]["parent_id"],note["id"])
+        self.assertEqual(rows[-1]["quote"],"Cached")
+        for mid,ver,kwargs in [(self.other,v,{"parent_id":note["id"],"body":"cross"}),(self.mid,"0"*64,{"quote":"Cached"}),(self.mid,v,{"quote":"body","start":0,"end":4})]:
+            with self.assertRaises(room.BrowseError):await add(self.store,"user",mid,ver,**kwargs)
+        async with self.store.db() as db:
+            await db.execute("UPDATE browsing_materials SET content=? WHERE id=?",("🦊 repeated repeated",self.mid))
+            await db.commit()
+        new=await listing(self.store,self.mid)
+        self.assertEqual(new["annotations"],[])
+        with self.assertRaises(room.BrowseError):
+            await add(self.store,"user",self.mid,new["version"],quote="repeated")
+        await add(self.store,"user",self.mid,new["version"],quote="🦊",start=0,end=1)
+        self.assertEqual(len((await listing(self.store,self.mid))["annotations"]),1)
+
+    async def test_annotation_api_user_identity_and_cached_material(self):
+        app=FastAPI()
+        app.include_router(router)
+        with patch.object(room,"get_store",AsyncMock(return_value=self.store)):
+            with TestClient(app) as client:
+                path="/api/browsing-room/materials/"+self.mid
+                version=client.get(path).json()["version"]
+                body={"version":version,"quote":"Cached","start":0,"end":6,"body":"comment"}
+                self.assertEqual(client.post(path+"/annotations",json={**body,"actor":"connor"}).status_code,422)
+                self.assertEqual(client.post(path+"/annotations",json=body).status_code,200)
+                self.assertEqual(client.get(path+"/annotations").json()["annotations"][0]["actor"],"user")
+
+    async def test_animal_optional_annotation_no_extra_calls(self):
+        roster=[{"id":"aion","name":"小克"},{"id":"connor","name":"Lucien"}]
+        with patch.object(room,"roster",return_value=roster):
+            await self.store.recommend("user","aion",self.mid)
+            ask=AsyncMock(side_effect=[
+                {"action":"read","material_id":self.mid},
+                {"action":"annotate","material_id":self.mid,"quote":"Cached","body":"interesting"},
+                {"action":"annotate","material_id":self.mid,"quote":"body"},
+                {"action":"end"},
+            ])
+            await room.run_session("aion",ask,store=self.store,tools=object(),is_enabled=lambda:True)
+            from browsing_annotations import listing
+            rows=(await listing(self.store,self.mid))["annotations"]
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0]["actor"],"aion")
+            self.assertEqual(ask.await_count,4)
+            self.assertEqual((await self.store.snapshot())["budget"]["daily_reserved"],0)
+            self.assertEqual(await self.messages(),[])

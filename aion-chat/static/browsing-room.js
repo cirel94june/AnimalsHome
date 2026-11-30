@@ -147,8 +147,71 @@ $('share-group-material').onclick=()=>{if(state.reading)openGroupShare(state.rea
 async function shareExisting(item){
  try{await api('/api/browsing-room/share-cached',{material_id:item.id,note:''});await load();navigate('shared');notice('已放入共读材料，可以邀请家人一起读。');}catch(e){notice(e.message);}
 }
+let annotationDraft=null, selectionDraft=null, readGeneration=0;
+const noteColors=['#f6d4df','#cce1fa','#f9d9b0','#d3e8c7'];
+function noteColor(actor){
+ if(actor==='user')return noteColors[0];
+ const i=state.members.findIndex(m=>m.id===actor);
+ return i<0?'#e4e4e4':noteColors[1+i%3];
+}
+function annotationSegments(content,notes){
+ const chars=Array.from(content),points=new Set([0,chars.length]);
+ const roots=notes.filter(n=>!n.parent_id&&Number.isInteger(n.start_offset)&&Number.isInteger(n.end_offset)&&n.start_offset>=0&&n.end_offset<=chars.length&&n.start_offset<n.end_offset&&chars.slice(n.start_offset,n.end_offset).join('')===n.quote);
+ for(const n of roots){points.add(n.start_offset);points.add(n.end_offset);}
+ const ordered=[...points].sort((a,b)=>a-b);
+ return ordered.slice(0,-1).map((start,i)=>({text:chars.slice(start,ordered[i+1]).join(''),actors:[...new Set(roots.filter(n=>n.start_offset<=start&&n.end_offset>=ordered[i+1]).map(n=>n.actor))]}));
+}
+function captureSelection(){
+ const root=$('read-content'),sel=window.getSelection();
+ if(!state.reading||!sel||sel.rangeCount!==1||sel.isCollapsed)return null;
+ const range=sel.getRangeAt(0);
+ if(!root.contains(range.startContainer)||!root.contains(range.endContainer))return null;
+ const prefix=document.createRange();prefix.selectNodeContents(root);prefix.setEnd(range.startContainer,range.startOffset);
+ const start=Array.from(prefix.toString()).length,quote=range.toString(),end=start+Array.from(quote).length;
+ if(!quote.trim()||end-start>500||Array.from(state.reading.content).slice(start,end).join('')!==quote)return null;
+ return {quote,start,end,version:state.reading.version,parent_id:''};
+}
+document.addEventListener('selectionchange',()=>{const draft=captureSelection();if(draft)selectionDraft=draft;else if(!window.getSelection()?.isCollapsed)selectionDraft=null;});
+$('mark-selection').addEventListener('pointerdown',()=>{const draft=captureSelection();if(draft)selectionDraft=draft;});
+function editAnnotation(draft){
+ annotationDraft=draft;$('annotation-quote').textContent=draft.quote;
+ $('annotation-body').value='';$('annotation-body').required=!!draft.parent_id;
+ $('annotation-form').hidden=false;$('annotation-status').textContent='';
+}
+$('mark-selection').onclick=()=>{
+ const draft=captureSelection()||selectionDraft;
+ if(!draft||draft.version!==state.reading?.version){$('annotation-status').textContent='请先选择文章中的一段文字（最多500字）。';return;}
+ editAnnotation(draft);selectionDraft=null;window.getSelection()?.removeAllRanges();
+};
+$('annotation-cancel').onclick=()=>{annotationDraft=null;$('annotation-form').hidden=true;};
+async function refreshAnnotations(mid,generation){
+ const data=await api('/api/browsing-room/materials/'+encodeURIComponent(mid)+'/annotations');
+ if(generation!==readGeneration||state.reading?.id!==mid)return;
+ if(data.version!==state.reading.version){$('annotation-status').textContent='正文版本已变，请关闭后重新阅读。';return;}
+ const notes=data.annotations,root=$('read-content');clear(root);selectionDraft=null;
+ for(const seg of annotationSegments(state.reading.content,notes)){
+  if(!seg.actors.length){root.append(document.createTextNode(seg.text));continue;}
+  const mark=el('mark',seg.text,'article-highlight');mark.title=seg.actors.map(a=>member(a).name).join('、');
+  mark.style.background=seg.actors.length===1?noteColor(seg.actors[0]):'linear-gradient(180deg,'+seg.actors.map((a,i)=>noteColor(a)+' '+(i*100/seg.actors.length)+'% '+((i+1)*100/seg.actors.length)+'%').join(',')+')';root.append(mark);
+ }
+ const list=$('annotation-list');clear(list);
+ for(const n of notes.filter(x=>!x.parent_id)){
+  const card=el('article',undefined,'panel reading-note');const who=el('p',member(n.actor).name+' · '+stamp(n.created_at),'meta');who.style.borderLeft='4px solid '+noteColor(n.actor);
+  card.append(who,el('blockquote',n.quote),el('p',n.body||'仅划线'));
+  for(const reply of notes.filter(x=>x.parent_id===n.id)){const line=el('div',undefined,'reading-reply');line.append(el('p',member(reply.actor).name+' · '+stamp(reply.created_at),'meta'),el('p',reply.body));card.append(line);}
+  card.append(button('回复',()=>editAnnotation({quote:n.quote,version:data.version,parent_id:n.id})));list.append(card);
+ }
+ if(!notes.length)empty(list,'还没有划线，想写时再写。');
+}
+$('annotation-form').onsubmit=async e=>{
+ e.preventDefault();const draft=annotationDraft,mid=state.reading?.id,generation=readGeneration,btn=$('annotation-submit');
+ if(!draft||!mid||btn.disabled)return;btn.disabled=true;
+ try{await api('/api/browsing-room/materials/'+encodeURIComponent(mid)+'/annotations',{...draft,body:$('annotation-body').value});if(generation!==readGeneration)return;annotationDraft=null;$('annotation-form').hidden=true;$('annotation-status').textContent='已保存到共读原文。';await refreshAnnotations(mid,generation);}
+ catch(err){if(generation===readGeneration)$('annotation-status').textContent=err.message;}finally{btn.disabled=false;}
+};
 async function read(mid){
- try{const data=await api('/api/browsing-room/materials/'+encodeURIComponent(mid));state.reading=data;$('read-title').textContent=data.title;$('read-content').textContent=data.content;$('read-source').href=safeURL(data.url);$('reader-status').textContent='';clear($('save-actor'));for(const person of state.members){const option=el('option',person.name+'的书桌');option.value=person.id;$('save-actor').append(option);}$('save-actor').value=state.actor;$('reader').showModal();}catch(e){notice(e.message);}
+ const generation=++readGeneration;
+ try{const data=await api('/api/browsing-room/materials/'+encodeURIComponent(mid));if(generation!==readGeneration)return;state.reading=data;annotationDraft=null;selectionDraft=null;$('annotation-form').hidden=true;$('annotation-status').textContent='';clear($('annotation-list'));$('read-title').textContent=data.title;$('read-content').textContent=data.content;$('read-source').href=safeURL(data.url);$('reader-status').textContent='';clear($('save-actor'));for(const person of state.members){const option=el('option',person.name+'的书桌');option.value=person.id;$('save-actor').append(option);}$('save-actor').value=state.actor;$('reader').showModal();try{await refreshAnnotations(mid,generation);}catch(e){if(generation===readGeneration)$('annotation-status').textContent=e.message;}}catch(e){if(generation===readGeneration)notice(e.message);}
 }
 $('back').onclick=()=>state.view==='home'?location.assign('/'):navigate('home');$('settings').onclick=()=>navigate('settings');$('open-surf').onclick=()=>openSurf();$('open-share').onclick=()=>{$('share-status').textContent='';$('share-dialog').showModal();};$('open-collections').onclick=()=>navigate('collections');$('open-shared').onclick=()=>navigate('shared');
 $('desk-tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(b){state.tab=b.dataset.tab;renderDesk();}};

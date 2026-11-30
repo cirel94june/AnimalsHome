@@ -203,9 +203,37 @@ async def remove_share(share_id: str):
     return {'ok':True,'removed':await (await room.get_store()).remove_share(share_id)}
 
 
+class AnnotationCreate(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    version: str=Field(min_length=64,max_length=64)
+    quote: str=Field(default='',max_length=500)
+    start: int|None=None
+    end: int|None=None
+    body: str=Field(default='',max_length=1000)
+    parent_id: str=Field(default='',max_length=64)
+
+
+@router.get('/materials/{mid}/annotations')
+async def annotations(mid: str):
+    from browsing_annotations import listing
+    try:return await listing(await room.get_store(),mid)
+    except room.BrowseError as exc:raise HTTPException(404,str(exc)) from None
+
+
+@router.post('/materials/{mid}/annotations')
+async def annotate(mid: str, body: AnnotationCreate):
+    from browsing_annotations import add
+    try:return await add(await room.get_store(),'user',mid,body.version,quote=body.quote,
+                         start=body.start,end=body.end,body=body.body,parent_id=body.parent_id)
+    except room.BrowseError as exc:raise HTTPException(422,str(exc)) from None
+
+
 @router.get('/materials/{mid}')
 async def material(mid: str):
-    try:return await (await room.get_store()).material(mid)
+    try:
+        from browsing_annotations import version
+        data=await (await room.get_store()).material(mid)
+        return {**data,'version':version(data['content'])}
     except room.BrowseError as exc:raise HTTPException(404,str(exc)) from None
 
 
