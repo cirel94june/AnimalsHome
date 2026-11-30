@@ -359,3 +359,22 @@ html[data-skin="ib"] .app-pages { flex-shrink: 0; min-height: calc(2 * 82px + 14
 .widget-resize-handle { position:absolute; right:3px; bottom:3px; z-index:5; width:34px; height:34px; border-radius:11px; border:1px solid #fff; color:white; background:#527fae; box-shadow:0 2px 8px #26466a44; font-size:23px; font-weight:bold; line-height:1; touch-action:none; cursor:nwse-resize; padding:0; }
 .widget-resize-hint { position:absolute; left:6px; bottom:6px; z-index:4; border-radius:8px; background:#527fae; color:#fff; padding:3px 7px; font-size:12px; pointer-events:none; }
 .widget-resize-preview { position:fixed; z-index:3100; box-sizing:border-box; border:2px dashed #527fae; background:#b2cbea66; color:#234b73; border-radius:18px; display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:600; pointer-events:none; }
+
+/* One-cell and narrow cards: the same underlying data, a readable summary. */
+.widget-mini { display:none; }
+:is(#ib-desk,.ib-desk-scope) .wgt:is([data-grid-width="1"],[data-grid-height="1"]), :is(#ib-desk,.ib-desk-scope) .ib-cal[data-grid-width="2"] {
+  min-height:0; padding:6px; overflow:hidden; box-sizing:border-box;
+}
+:is(#ib-desk,.ib-desk-scope) .wgt:is([data-grid-width="1"],[data-grid-height="1"]):has(.widget-mini) > :not(.widget-mini,.widget-resize-handle,.widget-resize-hint),
+:is(#ib-desk,.ib-desk-scope) .ib-cal[data-grid-width="2"]:has(.widget-mini) > :not(.widget-mini,.widget-resize-handle,.widget-resize-hint) { display:none; }
+:is(#ib-desk,.ib-desk-scope) .wgt:is([data-grid-width="1"],[data-grid-height="1"]) .widget-mini,
+:is(#ib-desk,.ib-desk-scope) .ib-cal[data-grid-width="2"] .widget-mini {
+  display:flex; position:relative; flex-direction:column; align-items:center; justify-content:center; height:100%; width:100%; min-width:0; gap:4px; text-align:center;
+}
+.widget-mini-title { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color:var(--ib-tx3); }
+.widget-mini-value { max-width:100%; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; font-size:13px; line-height:1.25; color:var(--ib-tx); }
+.ib-meet .widget-mini-value,.ib-cal .widget-mini-value { font-size:19px; font-weight:600; }
+:is(#ib-desk,.ib-desk-scope) .ib-deco:is([data-grid-width="1"],[data-grid-height="1"]) .deco-img { max-width:100%; max-height:55%; min-height:0; }
+:is(#ib-desk,.ib-desk-scope) .ib-deco:is([data-grid-width="1"],[data-grid-height="1"]) .deco-text { font-size:10px; line-height:1.15; max-height:30%; overflow:hidden; }
+:is(#ib-desk,.ib-desk-scope) .ib-photo:is([data-grid-width="1"],[data-grid-height="1"]) .ph-empty { padding:8px 0; font-size:10px; line-height:1.2; }
+.widget-slot .widget-resize-selected .widget-resize-handle { width:30px; height:30px; }
