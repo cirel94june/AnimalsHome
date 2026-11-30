@@ -1,0 +1,103 @@
+import asyncio
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import model_market as market
+
+
+def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
+    assert len(market.PROVIDERS) == 20
+    public = [p for p in market.PROVIDERS if p.get("pricing_api")]
+    assert len(public) == 14
+    for provider in market.PROVIDERS:
+        assert provider["base"].startswith("https://")
+        assert provider["price_url"].startswith(("https://", "http://"))
+        if provider.get("pricing_api"):
+            assert provider["pricing_api"].startswith("https://")
+            assert provider["pricing_api"].split("/")[2] == provider["base"].split("/")[2]
+
+
+def test_normalize_preserves_model_variants_groups_and_billing_expression(monkeypatch):
+    monkeypatch.setattr(market, "SETTINGS", {})
+    payload = {
+        "data": [{
+            "model_name": "[MAX-CC]claude-opus-4-6",
+            "vendor_id": 10,
+            "quota_type": 0,
+            "model_ratio": 2.5,
+            "completion_ratio": 5,
+            "cache_ratio": 0.1,
+            "create_cache_ratio": 1.25,
+            "enable_groups": ["default", "MAX-CC"],
+            "supported_endpoint_types": ["anthropic", "openai"],
+            "billing_mode": "tiered_expr",
+            "billing_expr": 'tier("standard", p * 5 + c * 25 + cr * 0.5)',
+        }],
+        "group_ratio": {"default": 1, "MAX-CC": 0.7},
+        "usable_group": {"default": "默认组", "MAX-CC": "MAX 专用组"},
+        "auto_groups": ["default"],
+        "vendors": [{"id": 10, "name": "Anthropic"}],
+    }
+    rows = market._normalize_payload(market.PROVIDERS[0], payload, 123)
+    assert len(rows) == 2
+    assert {r["group"] for r in rows} == {"default", "MAX-CC"}
+    assert next(r for r in rows if r["group"] == "MAX-CC")["group_ratio"] == 0.7
+    assert next(r for r in rows if r["group"] == "default")["auto_group"] is True
+    assert all(r["model_name"] == "[MAX-CC]claude-opus-4-6" for r in rows)
+    assert all(r["vendor"] == "Anthropic" for r in rows)
+    assert all(r["billing_expr"].startswith('tier("standard"') for r in rows)
+    assert all("api_key" not in r for r in rows)
+
+
+def test_configured_matching_uses_exact_host_and_model_without_returning_secrets(monkeypatch):
+    monkeypatch.setattr(market, "SETTINGS", {
+        "custom_model_routes": [{
+            "id": "private-route",
+            "name": "my relay",
+            "base_url": "https://api.shuaiapi.com/v1",
+            "api_key": "sk-super-secret-test",
+            "models": [{"key": "my-opus", "model": "claude-opus-4-6"}],
+        }]
+    })
+    payload = {"data": [{"model_name": "claude-opus-4-6", "enable_groups": ["Claude-标准"]}]}
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    row = market._normalize_payload(provider, payload, 123)[0]
+    assert row["configured"] is True
+    assert "sk-super-secret-test" not in repr(row)
+    assert "api_key" not in row
+    other = market._normalize_payload(market.PROVIDERS[0], payload, 123)[0]
+    assert other["configured"] is False
+
+
+def test_bad_payload_is_not_treated_as_empty_success():
+    provider = market.PROVIDERS[0]
+    try:
+        market._normalize_payload(provider, {"data": "not-a-list"}, 123)
+    except ValueError as error:
+        assert "模型目录" in str(error)
+    else:
+        raise AssertionError("invalid provider payload must be rejected")
+
+
+def test_catalog_endpoints_require_same_origin_browser_marker(monkeypatch):
+    async def fake_catalog(force=False):
+        return {"providers": [], "models": [], "generated_at": 123}
+    monkeypatch.setattr(market, "build_catalog", fake_catalog)
+    app = FastAPI()
+    app.include_router(market.router)
+    client = TestClient(app)
+    denied = client.get("/api/model-market/catalog")
+    assert denied.status_code == 403
+    cross = client.get("/api/model-market/catalog", headers={
+        "X-AH-Request": "1", "Sec-Fetch-Site": "cross-site",
+    })
+    assert cross.status_code == 403
+    ok = client.get("/api/model-market/catalog", headers={
+        "X-AH-Request": "1", "Sec-Fetch-Site": "same-origin",
+    })
+    assert ok.status_code == 200
+    assert ok.json()["generated_at"] == 123
+    post = client.post("/api/model-market/refresh", headers={
+        "X-AH-Request": "1", "Sec-Fetch-Site": "same-origin",
+    })
+    assert post.status_code == 200
