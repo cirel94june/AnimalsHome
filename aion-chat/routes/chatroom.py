@@ -2852,6 +2852,10 @@ class DigestTrigger(BaseModel):
     connor_model: Optional[str] = None
 
 
+class GroupReactionUpdate(BaseModel):
+    emoji: str
+
+
 class MessageFeedbackUpdate(BaseModel):
     rating: str
     reason: str
@@ -3531,6 +3535,27 @@ async def update_message(msg_id: str, body: MsgUpdate):
         data["content"] = body.content
     await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
     return {"ok": True, "message": data}
+
+
+@router.put("/rooms/{room_id}/messages/{msg_id}/reaction")
+async def update_group_reaction(room_id: str, msg_id: str, body: GroupReactionUpdate):
+    """Owner reaction. Identity is always user, never supplied by client."""
+    async def publish(msg):
+        await broadcast_synced(manager, {"type":"chatroom_msg_updated","data":msg})
+    try:
+        ok = await group_reactions.set_reaction(room_id=room_id, msg_id=msg_id, speaker="user",
+                                               emoji=body.emoji, get_db=get_db, publish=publish)
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    if not ok:
+        raise HTTPException(404, "该群消息不能回应")
+    # Read current row after commit (including concurrently added reactions).
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        row = await (await db.execute("SELECT * FROM chatroom_messages WHERE id=? AND room_id=?", (msg_id,room_id))).fetchone()
+    if not row:
+        raise HTTPException(404, "消息已删除")
+    return {"ok":True,"message":_chatroom_message_dict(row)}
 
 
 @router.patch("/messages/{msg_id}/feedback")
@@ -4713,12 +4738,22 @@ def _spawn_seat_followups(room_id: str, actor_id: str, model_key: str, triggered
                                                       {**triggered["memory_search"], "pinned": pinned}))
 
 
+def _group_reaction_names():
+    return {actor: _name_for_identity(actor) for actor in {"user", "aion", "connor", *seat_chat.SEAT_ACTORS}}
+
+
+def _group_reaction_context(room_id, msgs):
+    if room_id.startswith("billiards_"):
+        return ""
+    return group_reactions.prompt_context(msgs, room_id, _group_reaction_names())
+
+
 async def _apply_group_likes(text, room_id, speaker, msgs, allowed):
     if not group_reactions.TOKEN.search(text or ""):
         return text, False
     if not allowed:
         return group_reactions.extract(text)[0], False
-    names = {actor: _name_for_identity(actor) for actor in {"user", "aion", "connor", *seat_chat.SEAT_ACTORS}}
+    names = _group_reaction_names()
     async def publish(msg):
         await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": msg})
     try:
@@ -4770,7 +4805,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                     trigger_msg["attachments"] = list(extra_attachments)
                 messages.append(trigger_msg)
             if group:
-                append_group_turn_style(messages)
+                append_group_turn_style(messages, _group_reaction_context(room_id, msgs))
             stream_filter = KnownCommandStreamFilter()
             if proceed_check is not None and not proceed_check():  # 比如主动陪伴在等待期间被关掉
                 await _q.put({"type": "seat_done", "actor": actor_id, "message": None})
@@ -5141,7 +5176,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     if ambient_context:
         aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     _process_voice_attachments(aion_history)
-    append_group_turn_style(aion_history)
+    append_group_turn_style(aion_history, _group_reaction_context(room_id, msgs))
     aion_msg_id = f"cm_{int(time.time() * 1000)}_a"
     await _q.put({"type": "aion_start", "id": aion_msg_id})
 
@@ -5295,7 +5330,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     if ambient_context:
         connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     _process_voice_attachments(connor_history)
-    append_group_turn_style(connor_history)
+    append_group_turn_style(connor_history, _group_reaction_context(room_id, msgs))
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
     await _q.put({"type": "connor_start", "id": connor_msg_id})
 
