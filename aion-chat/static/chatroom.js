@@ -3376,10 +3376,13 @@ function openCrReaction(ev, msgId) {
   if (currentRoom?.type !== 'group' || currentRoom.id.startsWith('billiards_')) return;
   const msg = crMessagesById[msgId];
   if (!msg || msg.sender === 'system' || (msg.attachments || []).some(a=>a?.type==='chatroom_reply_failure')) return;
+  if(crReactionPopover?.dataset.msgId===msgId)return;
   closeMsgMenus(); closeCrReaction();
   const roomId=currentRoom.id, entries=crReactionEntries(msg.attachments), mine=entries.get('user')||'';
   const backdrop=document.createElement('div'); backdrop.className='cr-reaction-backdrop';
   const pop=document.createElement('section'); pop.className='cr-reaction-popover'; pop.setAttribute('role','dialog'); pop.setAttribute('aria-label','消息表情回应');
+  backdrop.dataset.msgId=msgId;
+  const openedAt=Date.now();
   backdrop.appendChild(pop); document.body.appendChild(backdrop); crReactionPopover=backdrop;
   const make=(tag,text,cls)=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el;};
   pop.appendChild(make('h3','表情回应'));
@@ -3395,7 +3398,7 @@ function openCrReaction(ev, msgId) {
       try{
         const result=await api('/rooms/'+encodeURIComponent(roomId)+'/messages/'+encodeURIComponent(msgId)+'/reaction',{method:'PUT',body:JSON.stringify({emoji})});
         if(!result?.ok || !result.message)throw Error(typeof result?.detail==='string'?result.detail:'保存失败');
-        if(currentRoom?.id===roomId && crMessagesById[msgId]){
+        if(currentRoom?.id===roomId && crMessagesById[msgId]===msg){
           // Refresh only this row; existing websocket sync also carries the update.
           crMessagesById[msgId]=result.message;crMessageRevision++;
           const row=[...document.querySelectorAll('[data-msg-id]')].find(n=>n.dataset.msgId===msgId);
@@ -3418,7 +3421,7 @@ function openCrReaction(ev, msgId) {
     actions.append(send,remove);pop.append(actions,status);
   }
   const close=make('button','关闭','cr-reaction-close');close.type='button';close.onclick=closeCrReaction;pop.appendChild(close);
-  backdrop.addEventListener('click',e=>{if(e.target===backdrop&&!crReactionBusy)closeCrReaction();});
+  backdrop.addEventListener('click',e=>{if(e.target===backdrop&&!crReactionBusy&&Date.now()-openedAt>350)closeCrReaction();});
 }
 let crReactionPress=null;
 function cancelCrReactionPress(){if(crReactionPress)clearTimeout(crReactionPress.timer);crReactionPress=null;}
