@@ -42,6 +42,7 @@ PROVIDERS = (
 )
 
 CACHE_SECONDS = 600
+MONITOR_CACHE_SECONDS = 90
 MAX_BYTES = 3 * 1024 * 1024
 MAX_MODELS = 2500
 TOTAL_SECONDS = 10
@@ -295,7 +296,7 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
     now = int(time.time())
     if not monitor_type:
         return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
-    if not force and cached and now - cached.get("fetched_at", 0) < CACHE_SECONDS:
+    if not force and cached and now - cached.get("fetched_at", 0) < MONITOR_CACHE_SECONDS:
         return cached
     try:
         async with _fetch_semaphore:
