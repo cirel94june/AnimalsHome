@@ -48,6 +48,10 @@
 .market-pill { display:inline-flex; align-items:center; border-radius:999px; padding:3px 7px; font-size:10px; background:var(--surface2); color:var(--text2); }
 .market-pill.good { background:rgba(52,153,112,.11); color:#27835d; }
 .market-pill.warn { background:rgba(207,144,62,.12); color:#a46b22; }
+.market-pill.status-healthy { background:rgba(52,153,112,.13); color:#27835d; }
+.market-pill.status-warning { background:rgba(207,144,62,.14); color:#a46b22; }
+.market-pill.status-error { background:rgba(207,74,74,.12); color:#bd4545; }
+.market-pill.status-unknown { background:var(--surface2); color:var(--text3); }
 .market-groups { margin-top:11px; border-top:1px solid var(--border); }
 .market-group { padding:10px 0 2px; }
 .market-group + .market-group { border-top:1px dashed var(--border); margin-top:8px; }
