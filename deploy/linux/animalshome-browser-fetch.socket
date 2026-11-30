@@ -1,0 +1,14 @@
+[Unit]
+Description=Private browser resource broker socket
+
+[Socket]
+ListenStream=/run/animalshome-browser-fetch.sock
+SocketUser=root
+SocketGroup=animalshome-browser-fetch
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+Backlog=8
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=120
+RemoveOnStop=yes

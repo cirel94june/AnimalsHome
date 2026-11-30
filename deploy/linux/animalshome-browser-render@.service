@@ -1,0 +1,29 @@
+[Unit]
+Description=Isolated Chromium public-reading request
+Requires=animalshome-browser-fetch.socket
+After=animalshome-browser-fetch.socket
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=animalshome-browser-fetch
+Environment=HOME=/tmp XDG_CACHE_HOME=/tmp/browser-cache PLAYWRIGHT_BROWSERS_PATH=/opt/animalshome-browser-pilot/browsers
+ExecStart=/opt/animalshome-browser-pilot/venv/bin/python -B /opt/animalshome-browser-pilot/service/browser_service.py render /opt/animalshome-browser-pilot/service/config.json
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateNetwork=yes
+IPAddressDeny=any
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/srv -/opt/aionshome -/var/lib/sentinelx -/etc/sentinelx -/opt/sentinelx-cloud-core
+UMask=0077
+MemoryMax=1G
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=160
+RuntimeMaxSec=45s
+TimeoutStopSec=3s
+KillMode=control-group
