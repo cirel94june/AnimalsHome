@@ -66,9 +66,36 @@ def _time(value):
         return 0.0
 
 
+def verified_identity(actor, cfg):
+    """Owner-authenticated lookup must not trust stale legacy seat overrides.
+
+    Refuse disabled seats and aliases assigned to more than one seat (even
+    disabled seats). An override must agree with the current registry.
+    """
+    from actors import list_actors, _hub_identity
+    roster = list_actors(include_disabled=True)
+    matches = [row for row in roster if row.get("id") == actor]
+    if len(matches) != 1 or not matches[0].get("enabled"):
+        raise RuntimeError("inactive or unknown memory member")
+    identity = _hub_identity(matches[0].get("memory_hub"))
+    if not identity:
+        raise RuntimeError("Hub identity missing")
+    if _hub_identity(bridge.source_ai_for(actor, cfg)) != identity:
+        raise RuntimeError("Hub identity configuration mismatch")
+    if any(row.get("id") != actor and _hub_identity(row.get("memory_hub")) == identity
+           for row in roster):
+        raise RuntimeError("Hub identity assigned to multiple seats")
+    legacy = cfg.get("actors") or {}
+    if not isinstance(legacy, dict) or any(
+        key != actor and _hub_identity(value) == identity for key, value in legacy.items()
+    ):
+        raise RuntimeError("Hub legacy identity collision")
+    return identity
+
+
 async def search(actor, requests, result_type, now=None):
     cfg=bridge.load_config()
-    identity=bridge.source_ai_for(actor,cfg)
+    identity=verified_identity(actor,cfg)
     rest=bridge._owner_rest(cfg) if bridge._is_active(cfg) else None
     if not identity or not rest:
         raise RuntimeError("Hub private lookup not configured")
