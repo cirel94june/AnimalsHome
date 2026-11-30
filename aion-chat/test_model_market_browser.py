@@ -11,12 +11,12 @@ def test_market_page_search_and_configured_filter():
     js = (ROOT / "static" / "model-market.js").read_text()
     fixture = {
         "providers": [
-            {"id":"kbq","name":"空悲切","price_url":"https://example.com/pricing","monitor_url":"https://example.com/status","status":"ok","model_count":2,"fetched_at":1796000000,"configured":True},
-            {"id":"shuaiapi","name":"帅API","price_url":"https://example.org/pricing","monitor_url":"https://example.org/status","status":"ok","model_count":1,"fetched_at":1796000000,"configured":False},
+            {"id":"kbq","name":"空悲切","price_url":"https://example.com/pricing","monitor_url":"https://example.com/status","status":"ok","model_count":2,"fetched_at":1796000000,"configured":True,"monitor_status":"ok","monitor_count":2},
+            {"id":"shuaiapi","name":"帅API","price_url":"https://example.org/pricing","monitor_url":"https://example.org/status","status":"ok","model_count":1,"fetched_at":1796000000,"configured":False,"monitor_status":"not_integrated","monitor_count":0},
         ],
         "models": [
-            {"id":"a","provider_id":"kbq","provider":"空悲切","model_name":"[MAX-CC]claude-opus-4-6","group":"default","group_ratio":1,"group_description":"默认分组","auto_group":True,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"tier(base, p * 5 + c * 25)","protocols":["anthropic"],"configured":True,"price_url":"https://example.com/pricing","monitor_url":"https://example.com/status","vendor":"Anthropic"},
-            {"id":"b","provider_id":"shuaiapi","provider":"帅API","model_name":"claude-opus-4-6","group":"Claude-标准","group_ratio":1,"group_description":"标准组","auto_group":False,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"","protocols":["openai","anthropic"],"configured":False,"price_url":"https://example.org/pricing","monitor_url":"https://example.org/status","vendor":"Anthropic"},
+            {"id":"a","provider_id":"kbq","provider":"空悲切","model_name":"[MAX-CC]claude-opus-4-6","group":"default","group_ratio":1,"group_description":"默认分组","auto_group":True,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"tier(base, p * 5 + c * 25)","protocols":["anthropic"],"configured":True,"price_url":"https://example.com/pricing","monitor_url":"https://example.com/status","vendor":"Anthropic","pricing_available":True,"monitor":{"status":"warning","label":"波动","success_rate":89.0,"total_requests":4348,"average_use_time_sec":56,"time_window":"6h","updated_at":1796000000}},
+            {"id":"b","provider_id":"shuaiapi","provider":"帅API","model_name":"claude-opus-4-6","group":"Claude-标准","group_ratio":1,"group_description":"标准组","auto_group":False,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"","protocols":["openai","anthropic"],"configured":False,"price_url":"https://example.org/pricing","monitor_url":"https://example.org/status","vendor":"Anthropic","pricing_available":True,"monitor":None},
         ],
         "generated_at":1796000000,
         "refresh_limited":False,
@@ -33,6 +33,10 @@ def test_market_page_search_and_configured_filter():
         page.locator(".market-card").first.wait_for()
         assert page.locator(".market-card").count()==2
         assert "空悲切" in page.locator(".market-card").first.inner_text()
+        assert "89% 成功率" in page.locator(".market-card").first.inner_text()
+        page.locator("#statusFilter").select_option("warning")
+        assert page.locator(".market-card").count()==1
+        page.locator("#statusFilter").select_option("all")
         page.locator("#onlyConfigured").check()
         assert page.locator(".market-card").count()==1
         assert "空悲切" in page.locator(".market-card").first.inner_text()
