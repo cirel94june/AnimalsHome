@@ -2472,6 +2472,7 @@ async function deleteRoom(roomId) {
 }
 
 async function selectRoom(roomId) {
+  closeCrReaction(); cancelCrReactionPress();
   document.getElementById('chatroomReplyPreparation')?.remove();
   const room = rooms.find(r => r.id === roomId);
   if (!room) return;
@@ -2948,6 +2949,31 @@ function renderMessages(msgs) {
   crApplySongGenIndicator();
 }
 
+function crReactionEntries(atts) {
+  const entries = new Map(), allowed = ['user','aion','connor','ai3','ai4','ai5','ai6'];
+  for (const a of atts || []) {
+    if (a?.type === 'group_likes' && Array.isArray(a.actors))
+      for (const actor of a.actors) if (allowed.includes(actor)) entries.set(actor,'❤️');
+  }
+  for (const a of atts || []) {
+    if (a?.type === 'group_reactions' && Array.isArray(a.items))
+      for (const item of a.items) if (allowed.includes(item?.actor) && typeof item.emoji === 'string' && item.emoji)
+        entries.set(item.actor,item.emoji);
+  }
+  return entries;
+}
+function crReactionHtml(atts) {
+  const groups = new Map();
+  for (const [actor,emoji] of crReactionEntries(atts)) {
+    if (!groups.has(emoji)) groups.set(emoji,[]);
+    groups.get(emoji).push(actor);
+  }
+  if (!groups.size) return '';
+  return '<div class="group-reactions">' + [...groups].map(([emoji,actors]) =>
+    '<button type="button" class="group-reaction-chip'+(actors.includes('user')?' mine':'')+
+    '" title="'+esc(actors.map(a=>crName(a)).join(' · '))+'" data-emoji="'+esc(emoji)+
+    '" onclick="openCrReaction(event,this.closest(\'[data-msg-id]\').dataset.msgId)">'+esc(emoji)+' '+actors.length+'</button>').join('')+'</div>';
+}
 function crMsgMenuHtml(sender, msgId, opts = {}) {
   if (!msgId) return '';
   const editHtml = sender === 'aion' || sender === 'connor' || crIsSeat(sender)  // 狗蛋等座位的回复也能改
@@ -2962,6 +2988,7 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
       <button class="msg-menu-btn" onclick="toggleMsgMenu(event)">\u22ef</button>
       <div class="msg-menu-dropdown">
         ${sender === 'system' ? '' : `<button onclick="location.href='/story-spark?kind=room&id='+encodeURIComponent(currentRoom.id)+'&around=${msgId}'">变成小故事</button>`}
+        ${currentRoom?.type === 'group' && sender !== 'system' && sender !== 'user' ? '<button type="button" onclick="openCrReaction(event,this.closest(\'[data-msg-id]\').dataset.msgId)">表情回应</button>' : ''}
         ${editHtml}
         ${actionHtml}
         <button class="danger" onclick="deleteMsg('${msgId}', this)">\u5220\u9664</button>
@@ -3318,10 +3345,7 @@ function msgHTML(m, nextMessage = null) {
   }
 
   const msgId = m.id || '';
-  const likeActors = currentRoom?.type === 'group'
-    ? [...new Set(messageAttachments.filter(a => a?.type === 'group_likes' && Array.isArray(a.actors)).flatMap(a => a.actors))].filter(a => ['aion','connor','ai3','ai4','ai5','ai6'].includes(a))
-    : [];
-  const likeHtml = likeActors.length ? '<div class="group-likes" title="给这条消息点赞">♥ ' + likeActors.map(a => esc(crName(a))).join(' · ') + '</div>' : '';
+  const likeHtml = currentRoom?.type === 'group' ? crReactionHtml(messageAttachments) : '';
 
   return `
     <div class="message-row ${sender}${crIsSeat(sender) ? ' seat' : ''}" data-msg-id="${msgId}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
@@ -3339,6 +3363,81 @@ function msgHTML(m, nextMessage = null) {
       </div>
     </div>`;
 }
+
+let crReactionPopover = null;
+let crReactionBusy = false;
+function closeCrReaction() {
+  crReactionPopover?.remove();
+  crReactionPopover = null;
+}
+function openCrReaction(ev, msgId) {
+  ev?.stopPropagation?.();
+  ev?.preventDefault?.();
+  if (currentRoom?.type !== 'group' || currentRoom.id.startsWith('billiards_')) return;
+  const msg = crMessagesById[msgId];
+  if (!msg || msg.sender === 'system' || (msg.attachments || []).some(a=>a?.type==='chatroom_reply_failure')) return;
+  closeMsgMenus(); closeCrReaction();
+  const roomId=currentRoom.id, entries=crReactionEntries(msg.attachments), mine=entries.get('user')||'';
+  const backdrop=document.createElement('div'); backdrop.className='cr-reaction-backdrop';
+  const pop=document.createElement('section'); pop.className='cr-reaction-popover'; pop.setAttribute('role','dialog'); pop.setAttribute('aria-label','消息表情回应');
+  backdrop.appendChild(pop); document.body.appendChild(backdrop); crReactionPopover=backdrop;
+  const make=(tag,text,cls)=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el;};
+  pop.appendChild(make('h3','表情回应'));
+  for (const [actor,emoji] of entries) pop.appendChild(make('div',emoji+'  '+crName(actor),'cr-reaction-person'));
+  if(msg.sender!=='user'){
+    const grid=make('div','','cr-reaction-grid'); pop.appendChild(grid);
+    const custom=make('input',''); custom.type='text';custom.maxLength=80;custom.placeholder='输入 emoji 或颜文字';custom.value=mine;
+    const status=make('div','','cr-reaction-status');status.setAttribute('role','status');
+    async function save(emoji){
+      if(crReactionBusy || currentRoom?.id!==roomId)return;
+      crReactionBusy=true;status.textContent='正在保存…';
+      const controls=[...pop.querySelectorAll('button,input')];controls.forEach(e=>e.disabled=true);
+      try{
+        const result=await api('/rooms/'+encodeURIComponent(roomId)+'/messages/'+encodeURIComponent(msgId)+'/reaction',{method:'PUT',body:JSON.stringify({emoji})});
+        if(!result?.ok || !result.message)throw Error(typeof result?.detail==='string'?result.detail:'保存失败');
+        if(currentRoom?.id===roomId && crMessagesById[msgId]){
+          // Refresh only this row; existing websocket sync also carries the update.
+          crMessagesById[msgId]=result.message;crMessageRevision++;
+          const row=[...document.querySelectorAll('[data-msg-id]')].find(n=>n.dataset.msgId===msgId);
+          if(row && !row.classList.contains('ai-text-editing')){
+            const wrap=document.createElement('div');wrap.innerHTML=msgHTML(result.message);if(wrap.firstElementChild)row.replaceWith(wrap.firstElementChild);
+          }
+        }
+        if(crReactionPopover===backdrop)closeCrReaction();
+      }catch(error){status.textContent=error.message||'保存失败';}
+      finally{crReactionBusy=false;controls.forEach(e=>e.disabled=false);}
+    }
+    for(const emoji of ['❤️','👍','😂','🤣','🙄','👀','🤡','😡','🥺','🐔','🫂','🎉','(¬_¬)','(>_<)','ฅ^•ﻌ•^ฅ','(˘³˘)']){
+      const btn=make('button',emoji,emoji===mine?'mine':'');btn.type='button';
+      btn.onclick=()=>save(emoji===mine?'':emoji);grid.appendChild(btn);
+    }
+    pop.appendChild(custom);
+    const actions=make('div','','cr-reaction-actions');
+    const send=make('button','保存自定义');send.type='button';send.onclick=()=>{if(custom.value.trim())save(custom.value.trim());else status.textContent='请输入表情';};
+    const remove=make('button','取消我的回应');remove.type='button';remove.onclick=()=>save('');
+    actions.append(send,remove);pop.append(actions,status);
+  }
+  const close=make('button','关闭','cr-reaction-close');close.type='button';close.onclick=closeCrReaction;pop.appendChild(close);
+  backdrop.addEventListener('click',e=>{if(e.target===backdrop&&!crReactionBusy)closeCrReaction();});
+}
+let crReactionPress=null;
+function cancelCrReactionPress(){if(crReactionPress)clearTimeout(crReactionPress.timer);crReactionPress=null;}
+document.addEventListener('pointerdown',e=>{
+  cancelCrReactionPress();
+  if(e.pointerType==='mouse'||currentRoom?.type!=='group'||e.target.closest('button,a,input,textarea,img,.msg-menu-wrap'))return;
+  const row=e.target.closest('.message-row[data-msg-id]');
+  if(!row||!e.target.closest('.bubble')||!crMessagesById[row.dataset.msgId])return;
+  const press={id:e.pointerId,x:e.clientX,y:e.clientY,room:currentRoom.id,msg:row.dataset.msgId};
+  crReactionPress=press;
+  press.timer=setTimeout(()=>{if(crReactionPress===press&&currentRoom?.id===press.room){cancelCrReactionPress();openCrReaction(null,press.msg);}},520);
+},{passive:true});
+document.addEventListener('pointermove',e=>{const p=crReactionPress;if(p&&p.id===e.pointerId&&Math.hypot(e.clientX-p.x,e.clientY-p.y)>12)cancelCrReactionPress();},{passive:true});
+for(const type of ['pointerup','pointercancel','scroll'])document.addEventListener(type,cancelCrReactionPress,true);
+document.addEventListener('contextmenu',e=>{
+  const row=e.target.closest('.message-row[data-msg-id]');
+  if(currentRoom?.type==='group'&&row&&e.target.closest('.bubble')&&!e.target.closest('a,img,button'))openCrReaction(e,row.dataset.msgId);
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCrReaction();});
 
 let crMsgFeedbackPopover = null;
 let crMsgReasoningPopover = null;
