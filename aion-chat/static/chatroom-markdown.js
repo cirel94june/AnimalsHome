@@ -173,7 +173,7 @@
         result.push(line);
         continue;
       }
-      const sentences = line.match(/[^。！？!?…]+[。！？!?…]+|[^。！？!?…]+$/gu) || [line];
+      const sentences = line.match(/[^。！？!?…]*[。！？!?…]+|[^。！？!?…]+$/gu) || [line];
       let buffer = '';
       for (const sentence of sentences) {
         const piece = sentence.trim();
