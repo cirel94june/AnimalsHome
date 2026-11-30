@@ -169,6 +169,7 @@ def _free_model_key(model: str, route_name: str) -> str:
 class RouteProtocolProbe(BaseModel):
     model_key: str = Field(min_length=1, max_length=300)
     routes_revision: int
+    check_cache: bool = False
 
 
 @router.post("/api/custom-routes/{route_id}/protocol-probe")
@@ -188,17 +189,33 @@ async def probe_route_protocol(route_id: str, body: RouteProtocolProbe):
         raise HTTPException(404, "找不到已保存的模型，请先保存设置")
     try:
         result = await relay_protocol.detect(saved["base_url"], saved.get("api_key",""),
-                                             model["model"], vision=model.get("vision",True))
+                                             model["model"], vision=model.get("vision",True),
+                                             check_cache=body.check_cache, cache_ttl=saved.get("cache_ttl","1h"))
     except relay_models.RelayModelsError as error:
         raise HTTPException(400, str(error)) from None
-    for attempt in result["attempts"]:
+    from ai_providers import _apply_openai_compatible_usage_meta
+    import reply_usage
+    for attempt in result["attempts"] + result["cache"]:
         usage = attempt.pop("usage", {})
         if isinstance(usage,dict) and (usage.get("prompt_tokens") or usage.get("input_tokens") or usage.get("output_tokens") or usage.get("completion_tokens")):
             usage_log.record_json(body.model_key, "relay_probe", {"usage":usage}, "", "", route=route_id)
+            meta = {}
+            _apply_openai_compatible_usage_meta(meta, usage)
+            reply_usage.observe(meta, True)
+            receipt = reply_usage.attachments(meta)[0]
+            attempt["input_tokens"] = receipt["input_tokens"] if receipt["reported_calls"] else None
+            attempt["output_tokens"] = receipt["output_tokens"] if receipt["output_reported_calls"] else None
+            attempt["cache_read_tokens"] = receipt["cache_read_tokens"] if receipt["cache_reported_calls"] else None
+            attempt["cache_write_tokens"] = receipt["cache_creation_tokens"] if receipt["cache_creation_reported_calls"] else None
+    if body.routes_revision != routes_rev():
+        raise HTTPException(409, "检测期间线路设置已改变，请刷新；结果不再用于当前线路")
     # The user can explicitly adopt the verified result in the settings draft.
     if result.get("recommended"):
         result["verified"] = {"protocol":result["recommended"], "mode":result["mode"],
                               "checked_at":result["checked_at"],"fingerprint":result["fingerprint"]}
+        if len(result["cache"]) == 2:
+            result["verified"]["cache"] = {"first_write":result["cache"][0].get("cache_write_tokens"),
+                                            "second_read":result["cache"][1].get("cache_read_tokens")}
     result.pop("fingerprint",None)
     return result
 
