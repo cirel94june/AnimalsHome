@@ -15,7 +15,7 @@ def normalize(value):
     value = unicodedata.normalize("NFC",value.strip())
     if len(value)>40 or len(value.encode("utf-8"))>160:
         raise ValueError("表情最多40个字符")
-    if any(unicodedata.category(c).startswith("C") and c not in "\u200d\u200c" for c in value) or any(c in value for c in "<>[]|"):
+    if any(unicodedata.category(c).startswith("C") and c not in "\u200d\u200c" for c in value):
         raise ValueError("表情含不支持的字符")
     return value
 
