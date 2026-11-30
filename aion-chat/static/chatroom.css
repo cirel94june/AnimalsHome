@@ -3798,3 +3798,10 @@ form:has(> .mention-picker) { position: relative; }
 .speak-order-row span { flex: 1; }
 .speak-order-row button { width: 30px; height: 26px; border-radius: 8px; border: 1px solid rgba(120,150,200,.4); background: transparent; color: inherit; }
 .speak-order-row button:disabled { opacity: .3; }
+
+/* Group reactions and compact message bubbles. */
+.message-text-flow:not(.user):has(> .bubble) { align-items:flex-start; }
+.message-text-flow:not(.user) > .bubble { width:fit-content; max-width:100%; min-width:0; }
+.group-likes { align-self:flex-start; width:fit-content; max-width:100%; margin:4px 0 0 44px; padding:3px 9px; border-radius:999px; background:var(--surface,rgba(120,150,220,.14)); color:var(--text2); font-size:11px; overflow-wrap:anywhere; }
+.message-row.user .group-likes { margin:4px 44px 0 auto; }
+.message-row.seat .bubble { background:var(--connor-bg,rgba(100,140,210,.18)); border-bottom-left-radius:4px; }
