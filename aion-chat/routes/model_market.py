@@ -478,22 +478,38 @@ async def build_catalog(force: bool = False) -> dict:
             limited = True
         if force:
             _last_force_refresh = now
-        results = await asyncio.gather(*(_load_provider(provider, force) for provider in PROVIDERS))
+        results, monitor_results = await asyncio.gather(
+            asyncio.gather(*(_load_provider(provider, force) for provider in PROVIDERS)),
+            asyncio.gather(*(_load_monitor(provider, force) for provider in PROVIDERS)),
+        )
         result_by_id = {result["provider_id"]: result for result in results}
-        configured_hosts = set(_configured_routes())
+        monitor_by_id = {provider["id"]: result for provider, result in zip(PROVIDERS, monitor_results)}
+        configured_by_host = _configured_routes()
+        configured_hosts = set(configured_by_host)
         providers = []
         models = []
         for provider in PROVIDERS:
             result = result_by_id[provider["id"]]
+            monitor = monitor_by_id[provider["id"]]
             host = (urlsplit(provider["base"]).hostname or "").lower()
+            monitor_rows = monitor.get("rows") or []
+            rows = result["rows"]
+            for row in rows:
+                row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows)
+            if provider["id"] == "jumeng" and not rows and monitor_rows:
+                rows = _monitor_only_rows(provider, monitor_rows, configured_by_host.get(host, set()))
             providers.append({
                 "id": provider["id"], "name": provider["name"],
                 "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
                 "status": result["status"], "message": result["message"],
                 "model_count": result["model_count"], "fetched_at": result["fetched_at"],
                 "configured": host in configured_hosts,
+                "monitor_status": monitor.get("status", "not_integrated"),
+                "monitor_message": monitor.get("message", ""),
+                "monitor_count": len(monitor_rows),
+                "monitor_fetched_at": monitor.get("fetched_at", 0),
             })
-            models.extend(result["rows"])
+            models.extend(rows)
         return {
             "providers": providers,
             "models": models,
@@ -502,7 +518,6 @@ async def build_catalog(force: bool = False) -> dict:
             "refresh_limited": limited,
             "note": "报价保留站点原始计价规则；不同站点的币种、倍率和计费单位未必相同，不能直接按数字排名。",
         }
-
 
 @router.get("/api/model-market/catalog")
 async def get_catalog(request: Request):
