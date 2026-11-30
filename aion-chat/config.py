@@ -385,6 +385,7 @@ def normalize_custom_model_routes(value) -> list[dict]:
                 model_id = _clean_text(raw_model)
                 model_key = model_id
                 vision = True
+                image_format = "original"
                 audio = False
                 video = False
                 use_default_reasoning_effort = True
@@ -393,6 +394,9 @@ def normalize_custom_model_routes(value) -> list[dict]:
                 model_id = _clean_text(raw_model.get("model") or raw_model.get("model_id"))
                 model_key = _clean_text(raw_model.get("key") or raw_model.get("name") or model_id)
                 vision = bool(raw_model.get("vision", True))
+                image_format = raw_model.get("image_format")
+                if image_format not in ("jpeg", "png"):
+                    image_format = "original"
                 audio = raw_model.get("audio") is True
                 video = raw_model.get("video") is True
                 use_default_reasoning_effort = raw_model.get("use_default_reasoning_effort") is not False
@@ -412,6 +416,7 @@ def normalize_custom_model_routes(value) -> list[dict]:
                 "key": model_key,
                 "model": model_id,
                 "vision": vision,
+                **({"image_format": image_format} if image_format != "original" else {}),
                 "audio": audio,
                 "video": video,
                 "use_default_reasoning_effort": use_default_reasoning_effort,
@@ -477,6 +482,7 @@ def refresh_custom_models() -> None:
                 "provider": CUSTOM_OPENAI_PROVIDER,
                 "model": item["model"],
                 "vision": bool(item.get("vision", True)),
+                **({"image_format": item["image_format"]} if item.get("image_format") in ("jpeg","png") else {}),
                 "audio": item.get("audio") is True,
                 "video": item.get("video") is True,
                 "use_default_reasoning_effort": item.get("use_default_reasoning_effort") is not False,
