@@ -20,12 +20,12 @@ router = APIRouter()
 # 价格页、监控页来自主人提供的收藏清单。只有经过匿名 GET 验证的站点才配置 pricing_api。
 PROVIDERS = (
     {"id": "dzzi", "name": "大肘子", "base": "https://api.dzzi.ai", "price_url": "https://api.dzzi.ai/pricing", "monitor_url": "https://status.dzzi.ai", "pricing_api": "https://api.dzzi.ai/api/pricing", "monitor_type": "dzzi"},
-    {"id": "jiushi", "name": "玖时", "base": "https://api.jiushi.xin", "price_url": "https://api.jiushi.xin/pricing", "monitor_url": "https://monitor.jiushi.xin/embed.html", "pricing_api": "https://api.jiushi.xin/api/pricing"},
+    {"id": "jiushi", "name": "玖时", "base": "https://api.jiushi.xin", "price_url": "https://api.jiushi.xin/pricing", "monitor_url": "https://monitor.jiushi.xin/embed.html", "pricing_api": "https://api.jiushi.xin/api/pricing", "monitor_type": "embed", "monitor_base": "https://monitor.jiushi.xin"},
     {"id": "ebutterfly", "name": "电子蝴蝶", "base": "https://api.ebutterfly.cc", "price_url": "https://api.ebutterfly.cc/pricing", "monitor_url": "https://status.ebutterfly.cc", "pricing_api": "https://api.ebutterfly.cc/api/pricing"},
     {"id": "selart", "name": "赛艺", "base": "https://open.selart.cc", "price_url": "https://open.selart.cc/pricing", "monitor_url": "https://sub.selart.cc/", "pricing_api": "https://open.selart.cc/api/pricing"},
     {"id": "cc-coding", "name": "cc-coding", "base": "https://cc-coding.cn", "price_url": "https://cc-coding.cn/pricing", "monitor_url": "", "initial_status": "connection"},
     {"id": "kbq", "name": "空悲切", "base": "https://xn--vduyey89e.com", "price_url": "https://xn--vduyey89e.com/pricing", "monitor_url": "https://kbq-model-status.sharkielab.com/model-status", "pricing_api": "https://xn--vduyey89e.com/api/pricing"},
-    {"id": "ekan8", "name": "Ekan8", "base": "https://api2.ekan8.com", "price_url": "https://api2.ekan8.com/pricing", "monitor_url": "https://model.ekan8.com/embed.html", "pricing_api": "https://api2.ekan8.com/api/pricing"},
+    {"id": "ekan8", "name": "Ekan8", "base": "https://api2.ekan8.com", "price_url": "https://api2.ekan8.com/pricing", "monitor_url": "https://model.ekan8.com/embed.html", "pricing_api": "https://api2.ekan8.com/api/pricing", "monitor_type": "embed", "monitor_base": "https://model.ekan8.com"},
     {"id": "zhaolian", "name": "宅恋", "base": "https://az.zlapi.pro", "price_url": "https://az.zlapi.pro/console", "monitor_url": "", "pricing_api": "https://az.zlapi.pro/api/pricing"},
     {"id": "linkapi", "name": "Link", "base": "https://linkapi.ai", "price_url": "https://linkapi.ai/pricing", "monitor_url": "", "pricing_api": "https://linkapi.ai/api/pricing"},
     {"id": "tuturu", "name": "tuturu", "base": "https://api.tuturu.dev", "price_url": "https://api.tuturu.dev/pricing", "monitor_url": "", "pricing_api": "https://api.tuturu.dev/api/pricing"},
@@ -224,6 +224,56 @@ async def _read_public_json(url_value: str) -> dict:
     return payload
 
 
+async def _request_public_json(url_value: str, payload) -> dict:
+    """向固定公开监控端点发起只读状态批量查询；不发送模型提示词或账户凭据。"""
+    url = httpx.URL(url_value)
+    if url.scheme != "https" or not url.host or url.userinfo or url.fragment:
+        raise ValueError("监控接口地址不符合安全要求")
+    if not isinstance(payload, list) or len(payload) > 500 or any(not isinstance(x, str) or len(x) > 220 for x in payload):
+        raise ValueError("监控查询模型目录不符合安全要求")
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(body) > 160 * 1024:
+        raise ValueError("监控查询目录超过安全上限")
+    address = await relay_models._pick_address(url)
+    target = url.copy_with(host=address)
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
+        "Host": url.netloc.decode("ascii"),
+        "User-Agent": "AnimalsHome-ModelMarket/1.0",
+    }
+    extensions = {"sni_hostname": url.host}
+    async with asyncio.timeout(TOTAL_SECONDS):
+        async with httpx.AsyncClient(timeout=httpx.Timeout(TOTAL_SECONDS), follow_redirects=False, trust_env=False) as client:
+            request = client.build_request("POST", target, headers=headers, content=body, extensions=extensions)
+            response = await client.send(request, stream=True)
+            try:
+                if response.status_code in (401, 403):
+                    raise PermissionError("监控接口需要授权")
+                if 300 <= response.status_code < 400:
+                    raise RuntimeError(f"监控接口要求跳转（HTTP {response.status_code}）")
+                if response.status_code >= 400:
+                    raise RuntimeError(f"监控接口返回 HTTP {response.status_code}")
+                encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in ("", "identity"):
+                    raise ValueError("监控接口返回压缩内容，已停止读取")
+                length = response.headers.get("content-length", "")
+                if length.isdigit() and int(length) > MAX_BYTES:
+                    raise ValueError("监控数据超过安全读取上限")
+                data = bytearray()
+                async for chunk in response.aiter_raw():
+                    data.extend(chunk)
+                    if len(data) > MAX_BYTES:
+                        raise ValueError("监控数据超过安全读取上限")
+            finally:
+                await response.aclose()
+    result = json.loads(data)
+    if not isinstance(result, dict) or result.get("success") is False:
+        raise ValueError("监控接口没有返回有效数据")
+    return result
+
+
 def _status_for_error(error: Exception) -> tuple[str, str]:
     if isinstance(error, PermissionError):
         return "auth_or_private", str(error)
@@ -282,9 +332,9 @@ async def _load_provider(provider: dict, force: bool) -> dict:
 def _monitor_status(raw: str) -> tuple[str, str]:
     value = _text(raw, 40).lower()
     mapping = {
-        "healthy": ("healthy", "正常"), "up": ("healthy", "正常"), "ok": ("healthy", "正常"),
-        "warning": ("warning", "波动"), "degraded": ("warning", "波动"),
-        "error": ("error", "异常"), "down": ("error", "异常"), "outage": ("error", "异常"),
+        "healthy": ("healthy", "正常"), "up": ("healthy", "正常"), "ok": ("healthy", "正常"), "green": ("healthy", "正常"),
+        "warning": ("warning", "波动"), "degraded": ("warning", "波动"), "yellow": ("warning", "波动"),
+        "error": ("error", "异常"), "down": ("error", "异常"), "outage": ("error", "异常"), "red": ("error", "异常"),
     }
     return mapping.get(value, ("unknown", "未知"))
 
@@ -360,6 +410,61 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
                         })
                 result = {"status": "ok", "rows": rows, "fetched_at": now,
                           "message": "", "source_updated_at": _number(payload.get("updated_at"))}
+            elif monitor_type == "embed":
+                base = provider.get("monitor_base", "")
+                config = await _read_public_json(base + "/api/model-status/embed/config/selected")
+                selected = config.get("data") if isinstance(config.get("data"), list) else []
+                if not selected:
+                    result = {"status": "ok", "rows": [], "fetched_at": now, "message": ""}
+                else:
+                    window = _text(config.get("time_window"), 12)
+                    if window not in ("30m", "1h", "6h", "12h", "24h"):
+                        window = "1h"
+                    payload = await _request_public_json(
+                        base + "/api/model-status/embed/status/batch?window=" + window,
+                        selected,
+                    )
+                    group_by_model = {}
+                    for group in config.get("custom_groups", []) if isinstance(config.get("custom_groups"), list) else []:
+                        if not isinstance(group, dict):
+                            continue
+                        group_name = _text(group.get("name"), 120)
+                        for model_name in _groups(group.get("models")):
+                            group_by_model[model_name] = group_name
+                    rows = []
+                    for item in payload.get("data", []) if isinstance(payload.get("data"), list) else []:
+                        if not isinstance(item, dict):
+                            continue
+                        status, label = _monitor_status(item.get("current_status"))
+                        slots = item.get("slot_data") if isinstance(item.get("slot_data"), list) else []
+                        slot_requests = sum((_number(slot.get("total_requests")) or 0) for slot in slots if isinstance(slot, dict))
+                        slot_success = sum((_number(slot.get("success_count")) or 0) for slot in slots if isinstance(slot, dict))
+                        total_requests = _number(item.get("total_requests"))
+                        if total_requests is None:
+                            total_requests = slot_requests or None
+                        success_rate = _number(item.get("success_rate"))
+                        if success_rate is None and slot_requests > 0:
+                            success_rate = round(slot_success * 100 / slot_requests, 2)
+                        model_name = _text(item.get("model_name") or item.get("display_name"), 200)
+                        if not model_name:
+                            continue
+                        rows.append({
+                            "model_name": model_name,
+                            "group": group_by_model.get(model_name, "监控目录"),
+                            "status": status,
+                            "label": label,
+                            "success_rate": success_rate,
+                            "total_requests": total_requests,
+                            "latency_ms": _number(item.get("response_time_p50_ms")),
+                            "first_token_p50_ms": _number(item.get("first_token_p50_ms")),
+                            "empty_rate": _number(item.get("empty_rate")),
+                            "average_use_time_sec": None,
+                            "updated_at": now,
+                            "time_window": _text(item.get("time_window"), 20) or window,
+                            "sample_sufficient": item.get("sample_sufficient") if isinstance(item.get("sample_sufficient"), bool) else None,
+                            "source": provider["name"] + "公开模型监控",
+                        })
+                    result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
             elif monitor_type == "apistar":
                 payload = await _read_public_json("https://channels.apistar.com.cn/status.json")
                 rows = []
