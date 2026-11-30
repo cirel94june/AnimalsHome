@@ -9,6 +9,7 @@ def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
     assert len(market.PROVIDERS) == 20
     public = [p for p in market.PROVIDERS if p.get("pricing_api")]
     assert len(public) == 14
+    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 5
     for provider in market.PROVIDERS:
         assert provider["base"].startswith("https://")
         assert provider["price_url"].startswith(("https://", "http://"))
@@ -203,3 +204,18 @@ def test_embed_monitor_rejects_unexpected_window_and_maps_status_colors():
     assert market._monitor_status("yellow") == ("warning", "波动")
     assert market._monitor_status("red") == ("error", "异常")
     assert market._monitor_status("unknown-color") == ("unknown", "未知")
+
+
+def test_public_status_batch_rejects_untrusted_urls_and_oversized_model_lists():
+    try:
+        asyncio.run(market._request_public_json("http://127.0.0.1/private", []))
+    except ValueError as error:
+        assert "安全要求" in str(error)
+    else:
+        raise AssertionError("non-HTTPS monitor URL must be rejected")
+    try:
+        asyncio.run(market._request_public_json("https://example.com/status", ["model"] * 501))
+    except ValueError as error:
+        assert "模型目录" in str(error)
+    else:
+        raise AssertionError("oversized monitor model list must be rejected")
