@@ -40,3 +40,45 @@ def test_image_conversion_only_on_wire(tmp_path,monkeypatch):
     path.write_bytes(b"broken")
     result=ap.build_multimodal_messages(messages,image_format="png")
     assert "未传给模型" in result[0]["content"][1]["text"]
+
+
+def test_recover_explicit_image_rejection_before_reply(tmp_path, monkeypatch):
+    import asyncio
+    import copy
+    from test_relay_provider_errors import FakeAsyncClient, FakeStreamResponse
+    path=tmp_path/"pic.png"; path.write_bytes(png())
+    monkeypatch.setattr(ap,"_resolve_attachment_path",lambda _:path)
+    original=[{"role":"user","content":"历史截图","attachments":["pic.png"]},{"role":"user","content":"继续聊天"}]
+    snapshot=copy.deepcopy(original)
+    cfg={"base_url":"https://unit-media.example/v1","model":"unit-media","cache_marker":False}
+    async def run(status,body,second=None, messages=None):
+        responses=[FakeStreamResponse(status_code=status,body=body)]
+        if second is not None:
+            responses.append(second)
+        seen=[]
+        class Client(FakeAsyncClient):
+            def stream(self,*args,**kw):
+                seen.append(copy.deepcopy(kw["json"]))
+                return super().stream(*args,**kw)
+        monkeypatch.setattr(ap.httpx,"AsyncClient",lambda *a,**k:Client(responses.pop(0)))
+        meta={}
+        chunks=[c async for c in ap.call_custom_openai(original if messages is None else messages,cfg,meta)]
+        return seen,meta,chunks
+    ok=lambda:FakeStreamResponse(lines=['data: {"choices":[{"delta":{"content":"文字回复"}}]}','data: [DONE]'])
+    detail=b'{"error":{"message":"get file data failed: media conversion requires supported format"}}'
+    seen,meta,chunks=asyncio.run(run(500,detail,ok()))
+    assert len(seen)==2 and original==snapshot
+    assert seen[0]["messages"][0]["content"][1]["type"]=="image_url"
+    assert "未传给模型" in seen[1]["messages"][0]["content"]
+    assert seen[1]["messages"][1]["content"]=="继续聊天"
+    assert meta["image_media_fallback"] and meta["_reply_extra_calls"]==1
+    assert "provider_error" not in meta and chunks[-1]=="文字回复"
+    assert any("未看到图片" in c for c in chunks if isinstance(c,str))
+    seen,meta,chunks=asyncio.run(run(500,detail,FakeStreamResponse(status_code=500,body=detail)))
+    assert len(seen)==2 and "provider_error" in meta
+    seen,meta,chunks=asyncio.run(run(500,b'generic internal server error'))
+    assert len(seen)==1 and not meta.get("image_media_fallback")
+    seen,meta,chunks=asyncio.run(run(500,detail,messages=[{"role":"user","content":"hello"}]))
+    assert len(seen)==1 and not meta.get("image_media_fallback")
+    seen,meta,chunks=asyncio.run(run(429,detail))
+    assert len(seen)==1 and not meta.get("image_media_fallback")

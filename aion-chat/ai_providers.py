@@ -1109,6 +1109,38 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
             await asyncio.sleep(RELAY_RETRY_DELAY)
 
 
+def _relay_rejects_media(status: int, body: bytes) -> bool:
+    if status not in (400, 415, 422, 500):
+        return False
+    detail = (body or b"")[:12000].decode("utf-8", "replace").lower()
+    return any(x in detail for x in (
+        "get file data failed", "media conversion", "unsupported image format",
+        "invalid image format", "unsupported media type", "image decode",
+        "不支持的媒体", "不符合的媒体", "媒体文件格式",
+    ))
+
+
+def _relay_without_rejected_images(messages: list) -> tuple[list, bool]:
+    """Do not mutate original transcript, or conceal that vision was unavailable."""
+    result = []
+    changed = False
+    for m in messages:
+        parts = m.get("content")
+        if not isinstance(parts, list) or not any(isinstance(p,dict) and p.get("type")=="image_url" for p in parts):
+            result.append(m)
+            continue
+        changed = True
+        converted = [
+            {"type":"text","text":"[本条图片因中转站拒绝媒体文件未传给模型；你没有看到此图，请勿猜测或声称看过。]"}
+            if isinstance(p,dict) and p.get("type")=="image_url" else p
+            for p in parts
+        ]
+        if all(isinstance(p,dict) and p.get("type")=="text" and isinstance(p.get("text"),str) and set(p)<= {"type","text"} for p in converted):
+            converted = "\n".join(p["text"] for p in converted)
+        result.append({**m,"content":converted})
+    return result, changed
+
+
 async def _call_custom_openai_once(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
     model = (cfg.get("model") or "").strip()
     url = _openai_chat_completions_url(cfg.get("base_url", ""))
@@ -1141,8 +1173,9 @@ async def _call_custom_openai_once(messages: list, cfg: dict, meta: dict | None 
     feature_key = _relay_feature_key(url,model,api_key)
     want_cache_marker = cfg.get("cache_marker", True) is not False
     plain_messages = payload["messages"]
+    media_retried = False
     try:
-        for _attempt in range(5):
+        for _attempt in range(6):
             if want_thoughts and url not in _NO_GEMINI_THOUGHTS:
                 payload["extra_body"] = _GEMINI_THOUGHTS
             else:
@@ -1179,6 +1212,16 @@ async def _call_custom_openai_once(messages: list, cfg: dict, meta: dict | None 
                     own_stream(resp)
                     if resp.status_code != 200:
                         body = await resp.aread()
+                        if not media_retried and _attempt < 5 and _relay_rejects_media(resp.status_code, body):
+                            safe_messages, changed = _relay_without_rejected_images(plain_messages)
+                            if changed:
+                                media_retried = True
+                                plain_messages = safe_messages
+                                if meta is not None:
+                                    meta["_reply_extra_calls"] = meta.get("_reply_extra_calls", 0) + 1
+                                    meta["image_media_fallback"] = True
+                                yield f"{CLI_STATUS_PREFIX}中转站拒绝图片，本轮暂时改用文字（未看到图片）..."
+                                continue
                         # 回退顺序固定：1 小时 → 5 分钟 → 去掉缓存标记 → 去掉 stream_options。
                         # 还没输出任何内容，重发是安全的；每样只退一次，最多 4 次
                         if (mark_cache and ttl == "1h" and payload["messages"] is not plain_messages
