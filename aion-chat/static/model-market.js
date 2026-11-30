@@ -85,6 +85,9 @@
         if (number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + '% 成功率');
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
+        if (number(monitor.first_token_p50_ms) !== null) bits.push('首 token P50 ' + fmt(monitor.first_token_p50_ms) + ' ms');
+        if (number(monitor.empty_rate) !== null) bits.push('空响应 ' + fmt(monitor.empty_rate) + '%');
+        if (monitor.sample_sufficient === false) bits.push('样本不足');
         if (monitor.time_window) bits.push(monitor.time_window);
         if (number(monitor.updated_at) !== null) bits.push('更新 ' + date(number(monitor.updated_at)));
         else if (monitor.updated_at) bits.push('更新 ' + String(monitor.updated_at));
