@@ -16,7 +16,7 @@ function functionBlock(source, startMarker, endMarker) {
   return source.slice(start, end);
 }
 
-function loadMessageRenderer() {
+function loadMessageRenderer(roomType = 'connor_1v1') {
   const source = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.js'), 'utf8');
   const markdown = require('./static/chatroom-markdown.js');
   const rendererSource = [
@@ -33,6 +33,7 @@ function loadMessageRenderer() {
       aion: '/avatar-aion.png',
       connor: '/avatar-connor.png',
     },
+    currentRoom: {type:roomType},
     crMemoryRecordMsgIds: new Set(),
     crName: sender => ({ user: 'Test User', aion: 'Primary AI', connor: 'Second AI' })[sender],
     crStripWishFulfillmentMarker: value => value,
@@ -62,7 +63,7 @@ test('old background toy tags in either AI reply become folded display-only noti
   }
 });
 
-function renderStreamingMessage(sender = 'aion') {
+function renderStreamingMessage(sender = 'aion', roomType = 'connor_1v1') {
   const source = fs.readFileSync(path.join(ROOT, 'static', 'chatroom.js'), 'utf8');
   const rendererSource = [
     functionBlock(source, 'function crMessageUnitHtml', 'const CR_MESSAGE_SPECIAL_TOKEN_RE'),
@@ -86,6 +87,7 @@ function renderStreamingMessage(sender = 'aion') {
       }),
     },
     esc: value => String(value),
+    currentRoom:{type:roomType},
     messagesEl,
     scrollToBottom: () => {},
   };
@@ -245,4 +247,15 @@ test('plain AI line breaks become readable paragraphs inside the same text flow'
   assert.equal((html.match(/class="avatar"/g) || []).length, 1);
   assert.equal((html.match(/class="ai-message-content markdown-body"/g) || []).length, 1);
   assert.equal((html.match(/<p>/g) || []).length, 3);
+});
+
+
+test('family group uses multiple bubbles and preserves structured Markdown', () => {
+  const md = require('./static/chatroom-markdown.js');
+  assert.deepEqual(md.splitGroupBubbleParts('哈哈！\n\n@狐狸 你过来！'), ['哈哈！','@狐狸 你过来！']);
+  assert.deepEqual(md.splitGroupBubbleParts('- a\n\n- b'), ['- a\n\n- b']);
+  assert.deepEqual(md.splitGroupBubbleParts('```js\n\nlet a=1\n```'), ['```js\n\nlet a=1\n```']);
+  const html = loadMessageRenderer('group')({id:'group-msg',sender:'aion',created_at:1,attachments:[],content:'哈哈！\n\n@狐狸 你过来！'});
+  assert.equal((html.match(/class="bubble markdown-body"/g)||[]).length,2);
+  assert.match(renderStreamingMessage('aion','group'),/message-live-content bubble markdown-body/);
 });
