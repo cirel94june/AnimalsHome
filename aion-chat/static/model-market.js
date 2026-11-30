@@ -79,7 +79,7 @@
   }
   function providerState(provider) {
     const labels = {
-      ok: '公开报价已读取 · ' + provider.model_count + ' 个模型,
+      ok: '公开报价已读取 · ' + provider.model_count + ' 个模型',
       stale: '本次更新失败，显示旧报价 · ' + provider.model_count + ' 个模型',
       auth_or_private: '上次匿名接口返回 401，待确认登录或接口路径',
       needs_review: '价格入口发生跳转，待确认地址',
