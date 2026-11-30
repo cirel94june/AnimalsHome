@@ -24,7 +24,7 @@ function loadMessageRenderer(roomType = 'connor_1v1') {
     functionBlock(source, 'function crMsgSenderLineHtml', 'function crEnsureMsgMenu'),
     functionBlock(source, 'const CR_STRUCTURED_LINE_RE', 'let crProactiveCompanionshipStatus'),
     functionBlock(source, 'function crBubbleUnitHtml', 'function crBandVibrationNoteHtml'),
-    functionBlock(source, 'function msgHTML', 'let crMsgFeedbackPopover'),
+    functionBlock(source, 'function msgHTML', 'let crReactionPopover'),
   ].join('\n');
 
   const context = {
