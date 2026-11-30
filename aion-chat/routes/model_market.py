@@ -49,6 +49,7 @@ MAX_CONCURRENT = 4
 _fetch_semaphore = asyncio.Semaphore(MAX_CONCURRENT)
 _catalog_lock = asyncio.Lock()
 _provider_cache: dict[str, dict] = {}
+_monitor_cache: dict[str, dict] = {}
 _last_force_refresh = 0.0
 
 
