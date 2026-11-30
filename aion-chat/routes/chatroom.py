@@ -5048,9 +5048,9 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
     else:
         order = [first_responder, "connor" if first_responder == "aion" else "aion"] + seats
     turn = group_mentions.Turn(order, members)
-    started = time.time()
     first = True
     while (actor := turn.next()) is not None:
+        started = time.time()
         if first:
             room_now, current = room, msgs
         else:
@@ -5078,12 +5078,20 @@ async def _latest_text_from(room_id: str, sender: str, since: float) -> str:
     try:
         async with get_db() as db:
             row = await (await db.execute(
-                "SELECT content FROM chatroom_messages WHERE room_id=? AND sender=? AND created_at>=? "
+                "SELECT content, attachments FROM chatroom_messages WHERE room_id=? AND sender=? AND created_at>=? "
                 "ORDER BY created_at DESC LIMIT 1", (room_id, sender, since))).fetchone()
     except Exception as error:
         print(f"[CHATROOM] 读 {sender} 刚说的话失败，这次不看 @: {type(error).__name__}")
         return ""
-    return str(row[0] or "") if row else ""
+    if not row:
+        return ""
+    try:
+        atts = json.loads(row[1] or "[]")
+    except (ValueError, TypeError):
+        return ""
+    if any(isinstance(att, dict) and att.get("type") == "chatroom_reply_failure" for att in atts):
+        return ""
+    return str(row[0] or "")
 
 
 def _group_seat_members() -> list[str]:
