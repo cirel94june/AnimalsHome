@@ -3052,6 +3052,7 @@ function crBubbleParts(raw, isUser = false) {
       ? window.ChatroomMarkdown.splitUserBubbleParts(text)
       : text.split(/\n+/).map(part => part.trim()).filter(Boolean);
   }
+  if (currentRoom?.type === 'group' && window.ChatroomMarkdown?.splitGroupBubbleParts) return window.ChatroomMarkdown.splitGroupBubbleParts(text);
   return text.trim() ? [text] : [];
 }
 
@@ -3198,7 +3199,7 @@ function crRenderMessageItems(items, { sender, name, avatar, msgId, msg, fmt, is
     ? msgHTML(item.message)
     : item.type === 'monologue'
       ? `<div class="inner-monologue-line">${esc(item.text)}</div>`
-      : `<div class="${isUser ? 'bubble' : 'ai-message-content'} markdown-body">${crMarkdownMessageHtml(item.text, isUser)}</div>`
+      : `<div class="${(isUser || currentRoom?.type === 'group') ? 'bubble' : 'ai-message-content'} markdown-body">${crMarkdownMessageHtml(item.text, isUser)}</div>`
   ).join('');
   return crMessageUnitHtml({
     sender,
@@ -3918,7 +3919,7 @@ function startStreamingBubble(sender, id) {
   }
   const name = crName(sender);
   const avatar = AVATARS[sender] || AVATARS.user;
-  const liveContentClass = sender === 'user' ? 'bubble markdown-body' : 'ai-message-content markdown-body';
+  const liveContentClass = (sender === 'user' || currentRoom?.type === 'group') ? 'bubble markdown-body' : 'ai-message-content markdown-body';
   const createdAt = Date.now() / 1000;
   const senderLine = crMsgSenderLineHtml(sender, name, id, { id, sender, created_at: createdAt }, { tts: false });
 
