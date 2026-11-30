@@ -40,7 +40,7 @@ from camera import cam
 from voice import voice
 from schedule import schedule_mgr
 
-from routes import chat, cam as cam_routes, files, settings, memories
+from routes import chat, cam as cam_routes, files, settings, memories, model_market as model_market_routes
 from routes import memory_library
 from routes import hub_memory as hub_memory_routes
 from routes import hub_review as hub_review_routes
@@ -379,6 +379,7 @@ app.include_router(create_chat_thumbnail_router({
     "/screenshots/": SCREENSHOTS_DIR,
 }, DATA_DIR / "chat_thumbnails"))
 app.include_router(settings.router)
+app.include_router(model_market_routes.router)
 app.include_router(memories.router)
 app.include_router(memory_library.router)
 app.include_router(user_profile.router)
@@ -532,6 +533,10 @@ async def music_station_page():
 @app.get("/taobao")
 async def taobao_page():
     return FileResponse(BASE_DIR / "static" / "taobao.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+@app.get("/model-market")
+async def model_market_page():
+    return FileResponse(BASE_DIR / "static" / "model-market.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/settings")
 async def settings_page():
