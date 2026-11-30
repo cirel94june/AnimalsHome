@@ -127,7 +127,9 @@ def _line_quote(row: dict, basis: dict | None, raw_expr) -> dict | None:
     Never evaluate upstream expressions or infer a missing coefficient as zero.
     """
     group = _nonnegative(row.get("group_ratio"))
-    if basis is None or group is None or row.get("auto_group") or row.get("group") == "未注明分组":
+    # auto_groups lists concrete groups eligible for an automatic chain.
+    # Their concrete quotes are valid; only the automatic pseudo-group itself is ambiguous.
+    if basis is None or group is None or row.get("group") in ("auto", "未注明分组"):
         return None
     kind = row.get("quota_type")
     mode = row.get("billing_mode")

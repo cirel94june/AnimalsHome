@@ -58,5 +58,31 @@ def test_market_page_search_and_configured_filter():
         assert "$2" in page.locator(".market-card").first.inner_text()
         page.locator("#modelSearch").fill("no-such-model")
         assert page.locator("#marketEmpty").is_visible()
+        # A single model with multiple groups must sort per concrete line, not as a card.
+        fixture["models"].extend([
+            {**fixture["models"][1], "id":"c", "group":"低价分组", "price_quote":{"nominal":{"input":.1,"output":.5,"cache_read":0},"cny":{"input":.1,"output":.5,"cache_read":0}}},
+            {**fixture["models"][1], "id":"d", "group":"积分分组", "price_quote":{"nominal":{"input":.01,"output":.05},"cny":None}},
+            {**fixture["models"][1], "id":"e", "group":"阶梯分组", "price_quote":None, "billing_expr":"p > 1 ? tier(...) : tier(...)"},
+            {**fixture["models"][1], "id":"f", "group":"按次分组", "quota_type":1, "price_quote":{"nominal":{"request":.15},"cny":{"request":.15}}},
+        ])
+        page.evaluate("""window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});""".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#modelSearch").fill("opus-4-6")
+        page.locator("#currencyFilter").select_option("cny")
+        page.locator("#priceSort").select_option("input-asc")
+        page.locator("#refreshButton").click()
+        page.wait_for_function("document.querySelectorAll('.market-card').length === 5")
+        assert "低价分组" in page.locator(".market-card").first.inner_text()
+        assert "¥0.1" in page.locator(".market-card").first.inner_text()
+        assert "人民币折算未知" in page.locator(".market-card").filter(has_text="积分分组").inner_text()
+        page.locator("#maxPrice").fill(".2")
+        assert page.locator(".market-card").count()==1
+        page.locator("#priceSort").select_option("cache_read-asc")
+        page.locator("#maxPrice").fill("0")
+        assert page.locator(".market-card").count()==1
+        assert "¥0" in page.locator(".market-card").first.inner_text()
+        page.locator("#priceSort").select_option("request-asc")
+        assert page.locator(".market-card").count()==1
+        assert "¥0.15" in page.locator(".market-card").first.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert not errors, errors
         browser.close()

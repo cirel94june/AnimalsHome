@@ -235,7 +235,8 @@ def test_public_line_prices_use_group_once_and_recharge_reference():
     assert result["nominal"] == {"input": 2.5, "output": 12.5, "cache_read": .25, "cache_write": None}
     assert result["cny"] == {"input": 5, "output": 25, "cache_read": .5, "cache_write": None}
     assert market._line_quote({**row, "group_ratio": None}, basis, "") is None
-    assert market._line_quote({**row, "auto_group": True}, basis, "") is None
+    assert market._line_quote({**row, "auto_group": True}, basis, "") == result
+    assert market._line_quote({**row, "group": "auto"}, basis, "") is None
     assert market._line_quote(row, None, "") is None
     custom = market._price_basis({"data": {"quota_per_unit": 500000, "quota_display_type": "CUSTOM", "price": 1}})
     assert market._line_quote(row, custom, "")["cny"] is None
