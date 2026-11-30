@@ -4,7 +4,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock,Mock
+from unittest.mock import AsyncMock,Mock,patch
 import browser_service as b
 from browser_pilot import Policy,PilotError,Resource
 
@@ -59,6 +59,27 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             async with server:
                 r=await b.exchange(path,{'url':URL},4096,timeout=2)
                 self.assertEqual(r['title'],'example')
+
+    async def test_close_reset_preserves_explicit_reply_or_read_error(self):
+        for message in ({'ok':False,'error':'rejected'}, {'ok':True,'title':'example'}, None):
+            reader=asyncio.StreamReader()
+            if message is not None:
+                reader.feed_data(b.encode(message,4096))
+            else:
+                reader.set_exception(ConnectionResetError('read failed'))
+            writer=Mock()
+            writer.drain=AsyncMock()
+            writer.wait_closed=AsyncMock(side_effect=ConnectionResetError('close failed'))
+            with patch.object(asyncio,'open_unix_connection',new=AsyncMock(return_value=(reader,writer))):
+                if message is None:
+                    with self.assertRaisesRegex(ConnectionResetError,'read failed'):
+                        await b.exchange('socket',{'url':URL},4096,timeout=2)
+                elif not message['ok']:
+                    with self.assertRaises(b.Rejected):
+                        await b.exchange('socket',{'url':URL},4096,timeout=2)
+                else:
+                    self.assertEqual(await b.exchange('socket',{'url':URL},4096,timeout=2),message)
+            writer.close.assert_called_once()
 
     async def test_socket_reply_over_limit(self):
         with tempfile.TemporaryDirectory() as tmp:

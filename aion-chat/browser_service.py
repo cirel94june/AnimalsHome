@@ -55,6 +55,10 @@ def read_message(reader, limit):
     return decode(payload)
 
 
+class Rejected(PilotError):
+    """The peer returned a complete explicit rejection, not a transport failure."""
+
+
 async def exchange(path, message, limit, *, timeout):
     async with asyncio.timeout(timeout):
         reader, writer = await asyncio.open_unix_connection(path)
@@ -65,12 +69,19 @@ async def exchange(path, message, limit, *, timeout):
             if not 0 < n <= limit:
                 raise PilotError('返回消息过大')
             response = decode(await reader.readexactly(n))
+            if response.get('ok') is False:
+                raise Rejected('读取服务拒绝或未完成请求')
             if response.get('ok') is not True:
-                raise PilotError('读取服务拒绝或未完成请求')
+                raise PilotError('读取服务返回格式异常')
             return response
         finally:
             writer.close()
-            await writer.wait_closed()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                # A socket-activated peer may reset during close. Do not mask
+                # a complete reply or replace the original read/write error.
+                pass
 
 
 def validate_fetch(message, policy):
