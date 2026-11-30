@@ -1,10 +1,13 @@
 import asyncio
+import sys
+import pytest
 from datetime import datetime,timezone
 from types import SimpleNamespace
 import hub_active_search as h
 
 
 def test_private_hub_routing(monkeypatch):
+    monkeypatch.setattr(h, "verified_identity", lambda actor, cfg: "lucien")
     sent=[]
     async def post(base,headers,endpoint,body):
         sent.append((endpoint,body))
@@ -34,3 +37,28 @@ def test_private_hub_routing(monkeypatch):
         pass
     else:
         raise AssertionError("non-Hub raw ID accepted")
+
+
+def test_verified_identity_refuses_disabled_duplicate_and_stale_mapping(monkeypatch):
+    aliases={"gpt":"lucien","cloudy":"claude","gemini":"jasper"}
+    def canonical(value):
+        s=str(value or "").strip().lower()
+        return aliases.get(s,s)
+    roster=[{"id":"connor","enabled":True,"memory_hub":"lucien"},
+            {"id":"ai3","enabled":True,"memory_hub":"jasper"}]
+    monkeypatch.setitem(sys.modules,"actors",SimpleNamespace(
+        list_actors=lambda include_disabled=True:roster,_hub_identity=canonical))
+    monkeypatch.setattr(h.bridge,"source_ai_for",lambda actor,cfg:cfg.get("actors",{}).get(actor,"gpt"))
+    assert h.verified_identity("connor",{})=="lucien"
+    for cfg in ({"actors":{"connor":"jasper"}},{"actors":{"connor":"gpt","ai3":"lucien"}}):
+        with pytest.raises(RuntimeError):
+            h.verified_identity("connor",cfg)
+    roster[1].update(memory_hub="gpt",enabled=False)
+    with pytest.raises(RuntimeError):
+        h.verified_identity("connor",{})
+    roster[1]["memory_hub"]="jasper"
+    roster[0]["enabled"]=False
+    with pytest.raises(RuntimeError):
+        h.verified_identity("connor",{})
+    with pytest.raises(RuntimeError):
+        h.verified_identity("missing",{})
