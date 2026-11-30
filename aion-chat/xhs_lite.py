@@ -506,6 +506,46 @@ def _note_menu(notes: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def explore_failure(payload, stage):
+    """Bounded, non-secret diagnostic: never persist remote bodies or tokens."""
+    if not isinstance(payload,dict):return "小红书返回格式异常"
+    raw=payload.get("raw_error")
+    raw=raw if isinstance(raw,dict) else {}
+    code=raw.get("code",payload.get("code"))
+    message=str(payload.get("msg") or raw.get("msg") or raw.get("message") or "")[:1000].lower()
+    if payload.get("success") is False:
+        if code == -100 or any(x in message for x in ("未登录","登录失效","请登录","login required","login_required","not logged in","unauthorized")):
+            return "小红书登录可能已失效，请在巡游页面检查登录"
+        if any(x in message for x in ("429","too many requests","频繁","限流")):
+            return "小红书暂时限制请求频率，本次已停止"
+        if any(x in message for x in ("验证码","安全验证","访问受限","风控","captcha","verification","access denied")):
+            return "小红书要求安全验证或限制访问，本次已停止"
+        suffix=f"（平台错误码 {code}）" if type(code) is int and abs(code)<1000000 else ""
+        return "小红书读取接口拒绝了请求"+suffix
+    if stage=="listing":return "小红书没有返回可看的笔记（未确认是否为正常空结果）" if payload.get("success") is not True else "小红书返回空笔记列表"
+    return "小红书未返回可读的正文"
+
+
+async def _explore_read(endpoint, body, *, cookie, timeout):
+    """Report transport failures without persisting remote exception bodies."""
+    try:
+        return await _run_worker(endpoint, body, cookie=cookie, timeout=timeout), None
+    except (RuntimeError, asyncio.TimeoutError) as exc:
+        # Only known categories, never interpolate the exception into a log.
+        message=str(exc).lower()
+        if "登录设置刚刚改变" in message or "账号有变化" in message:
+            reason="小红书登录设置已变化，本次已停止"
+        elif "预算" in message or "用量保护" in message:
+            reason="小红书云浏览器用量保护，本次已停止"
+        elif "登录已失效" in message or "未配置小红书" in message:
+            reason="小红书登录已失效，请检查登录"
+        elif "超时" in message or isinstance(exc, asyncio.TimeoutError):
+            reason="小红书读取超时，本次已停止"
+        else:
+            reason="小红书读取连接失败，本次已停止"
+        return None, reason
+
+
 async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = False) -> dict:
     """随便逛（11-03）：一半机会刷首页推荐，一半按自己的兴趣搜；挑一篇看完，由 TA 决定在私聊、群里说两句还是只记在动态里。
     只看，不评论、不点赞、不收藏。"""
@@ -524,17 +564,32 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
         keyword = str((ask or {}).get("keyword") or "").strip()[:40]
         if not keyword:
             source = "feed"
+    fallback = False
     if source == "search":
-        listing = await _run_worker("search", {"keyword": keyword, "page": 1, "sort_by": "general"}, cookie=cookie, timeout=90)
+        listing, transport_error = await _explore_read("search", {"keyword": keyword, "page": 1, "sort_by": "general"}, cookie=cookie, timeout=90)
+        # One alternative only after an explicitly successful, genuinely empty
+        # search. Never retry a rejection, a challenge, or an ambiguous reply.
+        if (transport_error is None and isinstance(listing, dict)
+                and listing.get("success") is True and listing.get("feeds") == []):
+            source, keyword, fallback = "feed", "", True
+            listing, transport_error = await _explore_read("list-feeds", {"category": "homefeed_recommend"}, cookie=cookie, timeout=90)
     else:
-        listing = await _run_worker("list-feeds", {"category": "homefeed_recommend"}, cookie=cookie, timeout=90)
-    notes = _extract_notes(listing)[:EXPLORE_LIST_SIZE]
+        listing, transport_error = await _explore_read("list-feeds", {"category": "homefeed_recommend"}, cookie=cookie, timeout=90)
+    notes = _extract_notes(listing)[:EXPLORE_LIST_SIZE] if not transport_error else []
     result: dict[str, Any] = {
         "actor": actor, "actor_name": actor_name, "mode": "explore", "source": source, "keyword": keyword,
         "manual": manual, "wrote": False, "write_enabled": False,
     }
-    if not notes:
-        raise RuntimeError("小红书这次没返回可看的笔记" + (f"（搜「{keyword}」）" if keyword else "（首页推荐）"))
+    if fallback:
+        result["fallback_from"] = "search"
+    if transport_error or not notes or (isinstance(listing,dict) and listing.get("success") is False):
+        reason=transport_error or explore_failure(listing,"listing")
+        empty=(transport_error is None and isinstance(listing,dict)
+               and listing.get("success") is True and listing.get("feeds") == [])
+        result.update(status="empty" if empty else "failed",elapsed_seconds=round(time.time()-started,2))
+        result["reason" if empty else "error"]=reason
+        append_log({"created_at":time.time(),**result})
+        return result
 
     where = f"搜「{keyword}」的结果" if source == "search" else "首页推荐"
     pick = await _ask_actor_json(actor, (
@@ -553,11 +608,16 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
         return result
 
     chosen = notes[index]
-    detail = await _run_worker("get-feed-detail", {
+    detail, transport_error = await _explore_read("get-feed-detail", {
         "feed_id": chosen["note_id"], "xsec_token": chosen.get("xsec_token") or "",
         "xsec_source": "pc_search" if source == "search" else "pc_feed", "load_all_comments": True,
     }, cookie=cookie, timeout=120)
-    detail_note = _extract_note_content(detail)
+    detail_note = _extract_note_content(detail) if isinstance(detail, dict) else {}
+    if transport_error or not isinstance(detail,dict) or detail.get("success") is False or not str(detail_note.get("desc") or "").strip():
+        result.update(status="failed",error=transport_error or explore_failure(detail,"detail"),
+                      elapsed_seconds=round(time.time()-started,2))
+        append_log({"created_at":time.time(),**result})
+        return result
     comments = _extract_comments(detail)
     max_comments = max(5, min(50, int(cfg.get("max_comments_for_prompt") or 20)))
     title = str(detail_note.get("title") or chosen.get("title") or "无标题")[:120]

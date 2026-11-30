@@ -724,6 +724,8 @@ function statusName(status) {
     observed:'只观察',
     browsed:'看完一篇',
     skipped:'没点开',
+    empty:'没有可看笔记',
+    failed:'读取失败',
     drafted:'已生成草稿',
     commented:'已评论',
     replied:'已回复'
@@ -791,7 +793,7 @@ function summarizeObject(value) {
     if (result.message) lines.push((result.share === 'group' ? '在群里说：' : '跟小猫说：') + brief(result.message, 180)
       + (result.shared === false ? '（没发出去）' : ''));
     if (result.comment_text) lines.push('评论：' + brief(result.comment_text, 180));
-    else if (decision.reason || result.error) lines.push('说明：' + brief(decision.reason || result.error, 180));
+    else if (decision.reason || result.reason || result.error) lines.push('说明：' + brief(decision.reason || result.reason || result.error, 180));
     renderStatus({
       title,
       text:lines.join('\n') || '操作已完成。',
