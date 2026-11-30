@@ -109,7 +109,10 @@ def _probe_image():
 async def _request(base,key,protocol,payload):
     url=protocol_url(base,protocol)
     # Reuse saved-route SSRF guard and pin DNS; never follow redirects.
-    address=await relay_models._pick_address(url)
+    if url.scheme != "https" and f"{url.host.lower()}:{relay_models._port(url)}" not in relay_models._allowed_private():
+        raise relay_models.RelayModelsError("检测需要 HTTPS，内网地址须先明确放行")
+    async with asyncio.timeout(5):
+        address=await relay_models._pick_address(url)
     target=url.copy_with(host=address)
     headers={**headers_for(key,protocol),"Accept":"application/json","Accept-Encoding":"identity","Host":url.netloc.decode("ascii")}
     extensions={"sni_hostname":url.host} if url.scheme=="https" else {}
@@ -131,7 +134,7 @@ def _result_text(data,protocol):
     if data.get("error"):
         return ""
     if protocol=="anthropic":
-        return " ".join(p.get("text","") for p in data.get("content",[]) if isinstance(p,dict) and p.get("type")=="text" and isinstance(p.get("text"),str))
+        return " ".join(p.get("text","") for p in (data.get("content") or []) if isinstance(data.get("content"),list) if isinstance(p,dict) and p.get("type")=="text" and isinstance(p.get("text"),str))
     choices=data.get("choices") or []
     if isinstance(choices,list) and choices and isinstance(choices[0],dict):
         message=choices[0].get("message") or {}
@@ -140,7 +143,7 @@ def _result_text(data,protocol):
     return ""
 
 
-async def detect(base,key,model,*,vision):
+async def detect(base,key,model,*,vision,check_cache=False,cache_ttl="1h"):
     """Try preferred protocol first; at most two billable requests, no blind switch."""
     global _active,_last_probe
     now=time.monotonic()
@@ -177,7 +180,26 @@ async def detect(base,key,model,*,vision):
                     break
             except (TimeoutError,httpx.HTTPError,relay_models.RelayModelsError,ValueError):
                 attempts.append({"protocol":protocol,"verified":False,"result":"unreachable"})
-        return {"recommended":selected,"attempts":attempts,"mode":"vision" if vision else "text",
+        cache=[]
+        if selected and check_cache:
+            # The same synthetic prefix twice; never use real conversation data.
+            # The unique nonce prevents accidentally hitting an old probe's cache.
+            prefix="Cache test "+secrets.token_hex(8)+". Ignore these synthetic records.\n"+"\n".join(
+                f"Record {i:04d}: the sample container holds a blue ceramic tile, a small wooden cube, and a paper label for inspection." for i in range(195))
+            marker={"type":"ephemeral"}
+            if cache_ttl=="1h":marker["ttl"]="1h"
+            payload={"model":model,"max_tokens":128,"stream":False,"messages":[
+                {"role":"user","content":[{"type":"text","text":prefix,"cache_control":marker}]},
+                {"role":"assistant","content":"Understood."},{"role":"user","content":"Reply only OK."}]}
+            for i in (1,2):
+                try:
+                    status,data=await _request(base,key,selected,payload)
+                    usage=data.get("usage") if isinstance(data.get("usage"),dict) else {}
+                    cache.append({"protocol":selected,"http_status":status,"verified":bool(status==200 and _result_text(data,selected)),"usage":usage})
+                    if not cache[-1]["verified"]:break
+                except (TimeoutError,httpx.HTTPError,relay_models.RelayModelsError,ValueError):
+                    cache.append({"protocol":selected,"verified":False,"result":"unreachable"});break
+        return {"recommended":selected,"attempts":attempts,"cache":cache,"mode":"vision" if vision else "text",
                 "checked_at":int(time.time()),"fingerprint":fingerprint(base,key,model)}
     finally:
         _last_probe=time.monotonic();_active=False
