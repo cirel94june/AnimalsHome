@@ -386,6 +386,8 @@ def normalize_custom_model_routes(value) -> list[dict]:
                 model_key = model_id
                 vision = True
                 image_format = "original"
+                protocol = "openai"
+                protocol_verified = None
                 audio = False
                 video = False
                 use_default_reasoning_effort = True
@@ -394,6 +396,8 @@ def normalize_custom_model_routes(value) -> list[dict]:
                 model_id = _clean_text(raw_model.get("model") or raw_model.get("model_id"))
                 model_key = _clean_text(raw_model.get("key") or raw_model.get("name") or model_id)
                 vision = bool(raw_model.get("vision", True))
+                protocol = "anthropic" if raw_model.get("protocol") == "anthropic" else "openai"
+                protocol_verified = raw_model.get("protocol_verified")
                 image_format = raw_model.get("image_format")
                 if image_format not in ("jpeg", "png"):
                     image_format = "original"
@@ -412,10 +416,20 @@ def normalize_custom_model_routes(value) -> list[dict]:
             if model_key in BUILTIN_MODELS or model_key in seen_model_keys:
                 continue
             seen_model_keys.add(model_key)
+            verified = None
+            if isinstance(protocol_verified, dict):
+                from relay_protocol import fingerprint
+                checked_at = protocol_verified.get("checked_at")
+                if (protocol_verified.get("protocol") == protocol and protocol_verified.get("mode") in ("vision", "text")
+                        and type(checked_at) is int and 0 < checked_at <= int(time.time()) + 60
+                        and protocol_verified.get("fingerprint") == fingerprint(base_url, api_key, model_id)):
+                    verified = {k: protocol_verified[k] for k in ("protocol", "mode", "checked_at", "fingerprint")}
             models.append({
                 "key": model_key,
                 "model": model_id,
                 "vision": vision,
+                **({"protocol": protocol} if protocol != "openai" else {}),
+                **({"protocol_verified": verified} if verified else {}),
                 **({"image_format": image_format} if image_format != "original" else {}),
                 "audio": audio,
                 "video": video,
@@ -482,6 +496,7 @@ def refresh_custom_models() -> None:
                 "provider": CUSTOM_OPENAI_PROVIDER,
                 "model": item["model"],
                 "vision": bool(item.get("vision", True)),
+                **({"protocol": "anthropic"} if item.get("protocol") == "anthropic" else {}),
                 **({"image_format": item["image_format"]} if item.get("image_format") in ("jpeg","png") else {}),
                 "audio": item.get("audio") is True,
                 "video": item.get("video") is True,
