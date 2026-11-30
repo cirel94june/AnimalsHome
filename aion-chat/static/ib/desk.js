@@ -71,7 +71,7 @@
     return d;
   }
   function widgetLimits(key) {
-    return { minW: key === 'cal' ? 3 : 2, minH: key === 'deco' ? 1 : 2 };
+    return { minW: 1, minH: 1 };
   }
   function widgetSpan(key, sizes) {
     var value = sizes && sizes[key], limits = widgetLimits(key);
@@ -269,6 +269,33 @@
     deco: function () { return el('div', 'wgt ib-deco', decoHtml()); }
   };
 
+  function compactWidgetHtml(key) {
+    var now = new Date(), a = meetActor(), n = notes && notes[0], t = tracks && tracks[0];
+    var title = SMALL[key].name, value = '';
+    if (key === 'meet') {
+      var since = a && a.meet_since ? new Date(a.meet_since + 'T00:00:00') : null;
+      var today = new Date(); today.setHours(0,0,0,0);
+      value = since && !isNaN(since) ? Math.max(0,Math.round((today-since)/86400000)) + ' 天' : '♡';
+      title = a ? a.name : title;
+    } else if (key === 'cal') {
+      value = (now.getMonth()+1) + '/' + now.getDate();
+    } else if (key === 'notes') {
+      value = n ? n.text : '写便笺';
+    } else if (key === 'sched') {
+      var upcoming = (schedules || []).map(function(s) { return {s:s, at:parseWhen(s.trigger_at)}; })
+        .filter(function(x){return x.at && x.at >= new Date(now.getTime()-3600000);})
+        .sort(function(a,b){return a.at-b.at;})[0];
+      value = upcoming ? pad(upcoming.at.getHours())+':'+pad(upcoming.at.getMinutes())+' '+upcoming.s.content : '暂无安排';
+    } else if (key === 'music') {
+      value = t ? t.title : '♪';
+    } else if (key === 'photo') {
+      value = '相册';
+    } else if (key === 'deco') {
+      value = desk.deco.text || '✦';
+    }
+    return '<span class="widget-mini-title">'+esc(title)+'</span><span class="widget-mini-value">'+esc(value)+'</span>';
+  }
+
   function spanOf(key) {  // 小组件占几格（4 列，每行约 96px）
     return widgetSpan(key, desk.sizes);
   }
@@ -291,6 +318,12 @@
       if (!w) return;
       w.dataset.key = key;
       var span = spanOf(key);
+      // Keep the original content available for larger sizes. Small sizes show a
+      // readable summary, except image cards which retain their actual picture.
+      if (key !== 'photo' && !(key === 'deco' && safeUrl(desk.deco.image))) {
+        var mini = el('div','widget-mini',compactWidgetHtml(key));
+        w.appendChild(mini);
+      }
       if (resizeKey === key) decorateResizeHandle(w, key, span);
       list.push({ key: key, w: span.w, h: span.h, node: w, material: desk.material });
     });
