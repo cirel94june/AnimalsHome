@@ -402,7 +402,7 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
 
 def _monitor_match_key(value: str) -> str:
     text = _text(value, 220).casefold()
-    text = re.sub(r"^\\[[^\\]]+\\]\\s*|^【[^】]+】\\s*", "", text)
+    text = re.sub(r"^\[[^\]]+\]\s*|^【[^】]+】\s*", "", text)
     text = text.replace("claude-", "")
     return re.sub(r"[^a-z0-9]+", "", text)
 
