@@ -1,9 +1,9 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', shown: 80, busy: false };
+  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', shown: 80, busy: false };
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-  const number = value => Number.isFinite(Number(value)) ? Number(value) : null;
+  const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
   const fmt = value => { const n = number(value); return n === null ? '未公布' : n.toLocaleString('zh-CN',{maximumFractionDigits:4}); };
   const date = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '未获取';
   const link = (url,label) => /^https?:\/\//i.test(String(url || '')) ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>' : '';
@@ -19,6 +19,7 @@
     return found.join(' · ');
   }
   function priceText(row) {
+    if (row.pricing_available === false) return '暂无公开报价（价格接口尚未公开读取）';
     if (row.quota_type === 1) return '按次标价 ' + fmt(row.model_price) + '（站点计价单位）';
     if (row.billing_expr) {
       const parsed = formulaSummary(row.billing_expr);
@@ -40,6 +41,8 @@
       if (state.provider !== 'all' && row.provider_id !== state.provider) return false;
       if (state.billing === 'token' && row.quota_type !== 0) return false;
       if (state.billing === 'request' && row.quota_type !== 1) return false;
+      if (state.status === 'unknown' && row.monitor) return false;
+      if (state.status !== 'all' && state.status !== 'unknown' && (!row.monitor || row.monitor.status !== state.status)) return false;
       return true;
     }).sort((a,b) => a.provider.localeCompare(b.provider,'zh-CN') || a.model_name.localeCompare(b.model_name) || a.group.localeCompare(b.group,'zh-CN'));
   }
@@ -59,20 +62,33 @@
       const first = groupRows[0];
       const provider = providerById(first.provider_id);
       const status = provider.status === 'ok' ? '价格目录已更新' : provider.status === 'stale' ? '显示旧报价' : '价格暂不可读';
+      const monitorPill = first.monitor ? '<span class="market-pill status-' + esc(first.monitor.status) + '">' + esc(first.monitor.label || '已监控') + '</span>' : (provider.monitor_status === 'ok' ? '<span class="market-pill warn">未匹配监控</span>' : '');
       const pills = [
         first.configured ? '<span class="market-pill good">已配置</span>' : '',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
+        monitorPill,
         ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')
       ].filter(Boolean).join('');
       const groups = groupRows.map(row => {
         let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
         html += '<div class="market-price-line">' + priceText(row) + '</div>';
+        if (row.monitor && row.monitor.latency_ms !== null && row.monitor.latency_ms !== undefined) html += '<div class="market-group-desc">最近探测响应 ' + esc(fmt(row.monitor.latency_ms)) + ' ms</div>';
         if (row.group_description) html += '<div class="market-group-desc">' + esc(row.group_description) + '</div>';
         if (row.billing_expr) html += '<details class="market-formula"><summary>查看原始计费公式</summary><code>' + esc(row.billing_expr) + '</code></details>';
         html += '</div>';
         return html;
       }).join('');
-      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div><div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · 实时运行状态以监控页为准</span></div></article>';
+      const monitor = first.monitor;
+      let monitorText = '实时监控尚未接入';
+      if (monitor) {
+        const bits = [monitor.label || '已监控'];
+        if (number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + '% 成功率');
+        if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
+        if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
+        if (monitor.time_window) bits.push(monitor.time_window);
+        monitorText = '监控：' + bits.join(' · ');
+      } else if (provider.monitor_status === 'ok') monitorText = '监控页有数据，但未匹配到此模型';
+      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div><div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
     }).join('');
     $('showMore').hidden = cards.length <= state.shown;
     $('showMore').textContent = '再显示 ' + Math.min(80,cards.length-state.shown) + ' 个模型';
@@ -94,7 +110,10 @@
     return labels[provider.status] || provider.message || '待检查';
   }
   function renderProviders() {
-    $('providerDirectory').innerHTML = state.providers.map(provider => '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div></div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>').join('');
+    $('providerDirectory').innerHTML = state.providers.map(provider => {
+      const monitorText = provider.monitor_status === 'ok' ? '监控已读取 · ' + provider.monitor_count + ' 条' : provider.monitor_status === 'stale' ? '监控显示旧数据' : provider.monitor_status === 'unavailable' ? '监控暂时读不到' : '监控数据待接入';
+      return '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">价格：' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div><div class="provider-state">状态：' + esc(monitorText) + '</div></div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>';
+    }).join('');
   }
   function renderSummary(payload) {
     const ok = state.providers.filter(p => p.status === 'ok' || p.status === 'stale').length;
@@ -147,6 +166,7 @@
   $('modelSearch').addEventListener('input', e => { state.query = e.target.value; state.shown = 80; renderResults(); });
   $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.shown = 80; renderResults(); });
   $('billingFilter').addEventListener('change', e => { state.billing = e.target.value; state.shown = 80; renderResults(); });
+  $('statusFilter').addEventListener('change', e => { state.status = e.target.value; state.shown = 80; renderResults(); });
   $('onlyConfigured').addEventListener('change', e => { state.onlyConfigured = e.target.checked; state.shown = 80; renderResults(); });
   $('clearSearch').addEventListener('click', () => { $('modelSearch').value = ''; state.query = ''; state.shown = 80; renderResults(); $('modelSearch').focus(); });
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
