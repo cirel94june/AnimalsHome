@@ -166,6 +166,43 @@ def _free_model_key(model: str, route_name: str) -> str:
     return f"{route_name}·{model}·{n}"
 
 
+class RouteProtocolProbe(BaseModel):
+    model_key: str = Field(min_length=1, max_length=300)
+    routes_revision: int
+
+
+@router.post("/api/custom-routes/{route_id}/protocol-probe")
+async def probe_route_protocol(route_id: str, body: RouteProtocolProbe):
+    """Owner-initiated, bounded synthetic test of a saved model; no automatic switch."""
+    import relay_protocol
+    import usage_log
+    if body.routes_revision != routes_rev():
+        raise HTTPException(409, "线路设置已改变，请刷新设置页再检测")
+    route = _find_route(route_id)
+    models = normalize_custom_model_routes([route])
+    if not models:
+        raise HTTPException(400, "请先保存完整的线路和模型设置")
+    saved = models[0]
+    model = next((m for m in saved["models"] if m["key"] == body.model_key), None)
+    if model is None:
+        raise HTTPException(404, "找不到已保存的模型，请先保存设置")
+    try:
+        result = await relay_protocol.detect(saved["base_url"], saved.get("api_key",""),
+                                             model["model"], vision=model.get("vision",True))
+    except relay_models.RelayModelsError as error:
+        raise HTTPException(400, str(error)) from None
+    for attempt in result["attempts"]:
+        usage = attempt.pop("usage", {})
+        if isinstance(usage,dict) and (usage.get("prompt_tokens") or usage.get("input_tokens") or usage.get("output_tokens") or usage.get("completion_tokens")):
+            usage_log.record_json(body.model_key, "relay_probe", {"usage":usage}, "", "", route=route_id)
+    # The user can explicitly adopt the verified result in the settings draft.
+    if result.get("recommended"):
+        result["verified"] = {"protocol":result["recommended"], "mode":result["mode"],
+                              "checked_at":result["checked_at"],"fingerprint":result["fingerprint"]}
+    result.pop("fingerprint",None)
+    return result
+
+
 @router.post("/api/custom-routes/{route_id}/models")
 async def fetch_saved_route_models(route_id: str):
     """用已保存的中转站（地址和 Key 都在服务器上）拉它的模型列表。"""
