@@ -9,6 +9,7 @@ import memory_hub_bridge
 import mcp_policy
 import seat_chat
 import group_mentions
+import group_reactions
 from group_post import append_group_turn_style
 import actors as actors_registry
 from desk_notes import process_note_commands
@@ -157,14 +158,15 @@ async def _consume_chatroom_stream(
 ) -> StreamSafetyResult:
     stream_filter = WebCommandStreamFilter()
     lounge_filter = LoungeVisitCommandStreamFilter()
+    reaction_filter = group_reactions.ReactionStreamFilter()
 
     async def on_commit(chunk: str) -> None:
-        visible = lounge_filter.feed(stream_filter.feed(chunk))
+        visible = reaction_filter.feed(lounge_filter.feed(stream_filter.feed(chunk)))
         if visible:
             await queue.put({"type": chunk_type, "content": visible})
 
     result = await consume_safe_stream(source, CHAT_STREAM_POLICY, on_commit)
-    visible_tail = lounge_filter.feed(stream_filter.flush()) + lounge_filter.flush()
+    visible_tail = reaction_filter.feed(lounge_filter.feed(stream_filter.flush()) + lounge_filter.flush()) + reaction_filter.flush()
     if visible_tail:
         await queue.put({"type": chunk_type, "content": visible_tail})
     if result.notice:
@@ -4711,6 +4713,23 @@ def _spawn_seat_followups(room_id: str, actor_id: str, model_key: str, triggered
                                                       {**triggered["memory_search"], "pinned": pinned}))
 
 
+async def _apply_group_likes(text, room_id, speaker, msgs, allowed):
+    if not group_reactions.TOKEN.search(text or ""):
+        return text, False
+    if not allowed:
+        return group_reactions.extract(text)[0], False
+    names = {actor: _name_for_identity(actor) for actor in {"user", "aion", "connor", *seat_chat.SEAT_ACTORS}}
+    async def publish(msg):
+        await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": msg})
+    try:
+        return await group_reactions.apply(text, room_id=room_id, speaker=speaker,
+                                          messages=msgs, names=names, allowed=allowed,
+                                          get_db=get_db, publish=publish)
+    except Exception as exc:
+        print(f"[GROUP_LIKE] {type(exc).__name__}")
+        return group_reactions.extract(text)[0], False
+
+
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
                                extra_prompt: str = "", proceed_check=None, extra_attachments: list | None = None,
                                capture_user_turn: bool = True, hub_background: bool = False):
@@ -4775,6 +4794,8 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
         reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else (str(exc) or type(exc).__name__)
         await _save_chatroom_reply_failure(room_id, actor_id, _q, reason, partial_text=raw_text, msg_id=msg_id)
         return
+    raw_text, liked = await _apply_group_likes(raw_text, room_id, actor_id, msgs,
+                                                group and not extra_prompt and capture_user_turn and not hub_background)
     command_text = await process_note_commands(raw_text, actor_id)
     outing_allowed = not extra_prompt and capture_user_turn and not hub_background
     # 只写了出门、没说别的：提示已经在 _process_outing 里发了，不算回复失败
@@ -4802,7 +4823,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
     if not clean_text and music_atts:  # 只点了歌：用歌名当 TA 的这条消息，播放卡片挂在上面
         clean_text = "🎵 " + " / ".join(f"《{a['name']}》- {a['artist']}" for a in music_atts)
     if not clean_text:
-        if side_effect_notice or triggered or went_out:  # 许愿 / 生图 / 搜索的系统提示已经插过了
+        if side_effect_notice or triggered or went_out or liked:  # 许愿 / 生图 / 搜索的系统提示已经插过了
             if side_effect_notice:
                 await _chatroom_sys_msg(room_id, side_effect_notice, _q)
             await _q.put({"type": "seat_done", "actor": actor_id, "message": None})
@@ -5183,6 +5204,12 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         await _save_chatroom_reply_failure(room_id, "aion", _q, error_text or "empty_response", msg_id=aion_msg_id)
         return digest_out
 
+    full_text, liked = await _apply_group_likes(full_text, room_id, "aion", msgs,
+                                                not has_error and not safety_notice and not ambient_context and capture_user_turn and not hub_background)
+    if liked and not full_text.strip():
+        await _q.put({"type": "aion_done", "message": None})
+        return digest_out
+
     # 工具指令处理（从文本中剥离并执行）
     try:
         clean_text, triggered = await _process_chatroom_commands(
@@ -5333,6 +5360,12 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     full_text = full_text.strip()
     if not full_text:
         await _save_chatroom_reply_failure(room_id, "connor", _q, error_text or "empty_response", msg_id=connor_msg_id)
+        return digest_out
+
+    full_text, liked = await _apply_group_likes(full_text, room_id, "connor", msgs,
+                                                not has_error and not safety_notice and not ambient_context and capture_user_turn and not hub_background)
+    if liked and not full_text.strip():
+        await _q.put({"type": "connor_done", "message": None})
         return digest_out
 
     # 工具指令处理
