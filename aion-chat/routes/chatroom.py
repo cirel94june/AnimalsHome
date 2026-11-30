@@ -5362,6 +5362,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         await _save_chatroom_reply_failure(room_id, "connor", _q, error_text or "empty_response", msg_id=connor_msg_id)
         return digest_out
 
+    raw_for_session = full_text
     full_text, liked = await _apply_group_likes(full_text, room_id, "connor", msgs,
                                                 not has_error and not safety_notice and not ambient_context and capture_user_turn and not hub_background)
     if liked and not full_text.strip():
@@ -5418,8 +5419,8 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
     clean_text = _rewrite_connor_paths(clean_text)
     saved_imgs = await _extract_and_save_images(clean_text)
-    continuation_allowed = commands_ok and not triggered and not has_error and not safety_notice
-    codex_chat_session.bind_processed(usage_meta, raw_text=full_text, processed_text=clean_text,
+    continuation_allowed = commands_ok and not triggered and not has_error and not safety_notice and not liked
+    codex_chat_session.bind_processed(usage_meta, raw_text=raw_for_session, processed_text=clean_text,
                                      message_id=connor_msg_id, allowed=continuation_allowed)
     connor_msg = await _save_msg(
         room_id, "connor", clean_text, connor_msg_id,
