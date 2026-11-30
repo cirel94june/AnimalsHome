@@ -86,6 +86,8 @@
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
         if (monitor.time_window) bits.push(monitor.time_window);
+        if (number(monitor.updated_at) !== null) bits.push('更新 ' + date(number(monitor.updated_at)));
+        else if (monitor.updated_at) bits.push('更新 ' + String(monitor.updated_at));
         monitorText = '监控：' + bits.join(' · ');
       } else if (provider.monitor_status === 'ok') monitorText = '监控页有数据，但未匹配到此模型';
       return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div><div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
