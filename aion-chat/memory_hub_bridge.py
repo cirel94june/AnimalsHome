@@ -911,11 +911,27 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str
         arguments["chat_id"] = row["chat_id"]  # 群里几位 AI 的回合进同一个缓冲区，只提取一次（Hub #131）
     sent: list = []
     try:
-        await asyncio.wait_for(
+        raw = await asyncio.wait_for(
             _call_tool(cfg, "capture", arguments, sent),
             timeout=float(cfg.get("capture_timeout_seconds") or 20.0),
         )
-        return "ok", ""
+        # Transport success is not a storage acknowledgement. Only known Hub
+        # capture statuses may remove the outbox row.
+        try:
+            ack = json.loads(_unwrap_text(raw))
+        except (TypeError, ValueError):
+            return "uncertain", "Hub capture acknowledgement was not valid JSON"
+        if not isinstance(ack, dict):
+            return "uncertain", "Hub capture acknowledgement was not an object"
+        status = str(ack.get("status") or "")
+        if status in {"ok", "buffered", "extracted", "extracting_async", "duplicate", "logged_only"}:
+            return "ok", ""
+        if status == "error":
+            code = str(ack.get("error") or "")
+            if code == "raw_vault_write_failed":
+                return "uncertain", "Hub raw vault write failed; retrying with the same event id"
+            return "rejected", f"Hub rejected capture: {code or 'unknown'}"
+        return "uncertain", f"Hub capture acknowledgement status unrecognized: {status or 'missing'}"
     except asyncio.CancelledError:
         raise
     except Exception as error:
