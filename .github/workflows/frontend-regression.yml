@@ -30,12 +30,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libportaudio2
           grep -Evi '^(pywin32|pyncm)([=<>!~]|$)' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
-          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" pytest playwright
+          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" "mcp==1.30.0" pytest playwright
           python -m playwright install --with-deps chromium
       - name: Check JavaScript syntax
         run: node --check static/chatroom.js
       - name: Run group frontend regression
         run: node --test test_chatroom_voice_message_actions.js test_chatroom_markdown_messages.js test_chatroom_refresh_order.js
-      - name: Run isolated backend and browser regression
+      - name: Run isolated browser regression
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: python -m pytest -q test_test_discovery_safety.py test_group_post.py test_group_reaction_browser.py test_group_edit_resend_browser.py
+        run: python -m pytest -q test_group_reaction_browser.py test_group_edit_resend_browser.py
+      - name: Run isolated backend regression
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m pytest -q test_test_discovery_safety.py test_group_post.py
