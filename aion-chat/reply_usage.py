@@ -87,7 +87,7 @@ def attachments(meta):
     if isinstance(trace, dict):
         allowed = (
             'provider', 'model', 'scope', 'conversation_id', 'route_id', 'context_limit', 'messages',
-            'fixed_messages', 'fixed_bytes', 'fixed_id', 'request_bytes', 'approx_tokens',
+            'fixed_messages', 'fixed_bytes', 'fixed_id', 'request_bytes', 'approx_tokens', 'stream',
             'same_fixed_prefix', 'shared_prefix_messages', 'marked_messages', 'options_id',
         )
         item['cache_debug'] = {key: trace[key] for key in allowed if key in trace}
