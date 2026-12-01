@@ -77,3 +77,67 @@ def test_malformed_capture_ack_is_not_treated_as_success(monkeypatch):
     outcome, error = _run_ack(monkeypatch, "not-json")
     assert outcome == "uncertain"
     assert "not valid JSON" in error
+
+
+class _FakeHttpResponse:
+    def __init__(self, status_code, text):
+        self.status_code = status_code
+        self.text = text
+
+
+class _FakeHttpClient:
+    def __init__(self, response):
+        self.response = response
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def post(self, *args, **kwargs):
+        return self.response
+
+
+def _run_rest_ack(monkeypatch, body, status_code=200):
+    response = _FakeHttpResponse(status_code, body)
+    monkeypatch.setattr(bridge, "_http_client", lambda timeout: _FakeHttpClient(response))
+    return asyncio.run(bridge._post_capture_rest(
+        {"capture_timeout_seconds": 2},
+        "https://hub.invalid",
+        {"Authorization": "Bearer synthetic"},
+        {"event_id": "evt-rest-1"},
+    ))
+
+
+@pytest.mark.parametrize("body", [
+    '{"status":"buffered"}',
+    '{"status":"duplicate"}',
+    '{"status":"logged_only"}',
+    '{"status":"extracting_async"}',
+])
+def test_rest_capture_accepts_known_storage_acknowledgements(monkeypatch, body):
+    assert _run_rest_ack(monkeypatch, body) == ("ok", "")
+
+
+def test_rest_http_200_with_raw_vault_failure_is_retried(monkeypatch):
+    outcome, error = _run_rest_ack(
+        monkeypatch, '{"status":"error","error":"raw_vault_write_failed"}'
+    )
+    assert outcome == "uncertain"
+    assert "retrying with the same event id" in error
+
+
+def test_rest_http_200_with_permanent_error_is_rejected(monkeypatch):
+    outcome, error = _run_rest_ack(
+        monkeypatch, '{"status":"error","error":"invalid_message"}'
+    )
+    assert outcome == "rejected"
+    assert "invalid_message" in error
+
+
+@pytest.mark.parametrize("body", ["not-json", "[]", '{"status":"unknown"}'])
+def test_rest_http_200_with_invalid_or_unknown_ack_is_not_delivered(monkeypatch, body):
+    outcome, error = _run_rest_ack(monkeypatch, body)
+    assert outcome == "uncertain"
+    assert error
