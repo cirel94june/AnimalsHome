@@ -130,7 +130,16 @@ def _parts(messages, live_heading):
             fixed.append([m.get("role"), text])
     fixed.append([messages[h].get("role"), messages[h]["content"]])
     if group_style is not None:
-        fixed.append(["group_turn_style", group_style])
+        # The static reminder is part of the stable thread identity. The
+        # reaction index appended to it is rebuilt from recent group messages
+        # every turn, so fingerprint only the stable prefix. The full current
+        # reminder (including the fresh index) is still appended to each delta
+        # below in prepare().
+        from group_post import GROUP_TURN_STYLE
+        stable_group_style = (
+            GROUP_TURN_STYLE if group_style.startswith(GROUP_TURN_STYLE) else group_style
+        )
+        fixed.append(["group_turn_style", stable_group_style])
     return fixed, dynamic, history
 
 def prepare(meta, *, model, command, instruction_revision, full_prompt, live_heading):
