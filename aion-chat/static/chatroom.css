@@ -922,6 +922,12 @@ body { font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-se
 .edit-textarea:focus {
   border-color: var(--accent);
 }
+.edit-resend-note {
+  margin-top: 6px;
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.5;
+}
 .edit-actions {
   display: flex;
   justify-content: flex-end;
