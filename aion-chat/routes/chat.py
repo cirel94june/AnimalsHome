@@ -3142,6 +3142,7 @@ async def perform_private_memory_search(
     import hub_active_search
     hub_private = hub_active_search.enabled()
     hub_session = None
+    hub_lookup_failed = False
     try:
         if hub_private:
             hub_session = hub_active_search.LookupSession("aion")
@@ -3150,6 +3151,7 @@ async def perform_private_memory_search(
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
+        hub_lookup_failed = hub_private
         memory_context = (
             "[主动记忆搜索回执]\n"
             f"原始问题：{original_question[:500]}\n"
@@ -3175,7 +3177,7 @@ async def perform_private_memory_search(
             {"role": "user", "content": f"[系统提示]\n{wb['system_prompt']}"},
             {"role": "assistant", "content": "收到，我会遵循这些规则。"},
         ])
-    ability_block = await build_ability_block(
+    ability_block = "" if hub_private else await build_ability_block(
         user_name, model_key=model_key, excluded_capabilities={"memory_search"}
     )
     if ability_block:
@@ -3214,7 +3216,9 @@ async def perform_private_memory_search(
         return full_text
 
     try:
-        if hub_private and hub_session is None:
+        if hub_lookup_failed:
+            full_text = "这次记忆检索暂时不可用，我还不能确认这个细节。"
+        elif hub_private and hub_session is None:
             full_text = "暂时无法确认当前记忆身份，这次没有继续检索。"
         else:
             full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question,
@@ -3236,14 +3240,15 @@ async def perform_private_memory_search(
     full_text, _ignored = extract_memory_search_requests(full_text, enabled=True)
     if not full_text.strip():
         return
-    from schedule import _process_background_reply_commands
-    full_text = await _process_background_reply_commands(
-        full_text,
-        target={"type": "private"},
-        conv_id=conv_id,
-        sender="aion",
-        ai_msg_id=msg_id,
-    )
+    if not hub_private:
+        from schedule import _process_background_reply_commands
+        full_text = await _process_background_reply_commands(
+            full_text,
+            target={"type": "private"},
+            conv_id=conv_id,
+            sender="aion",
+            ai_msg_id=msg_id,
+        )
     full_text = _visible_ai_text(full_text)
     if tts_streamer:
         tts_streamer.feed(full_text)
