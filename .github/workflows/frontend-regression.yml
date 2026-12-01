@@ -41,4 +41,4 @@ jobs:
         run: python -m pytest -q test_group_reaction_browser.py test_group_edit_resend_browser.py
       - name: Run isolated backend regression
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: python -m pytest -q test_test_discovery_safety.py test_group_post.py
+        run: python scripts/ci_group_regression.py
