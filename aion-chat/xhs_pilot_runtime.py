@@ -16,6 +16,8 @@ BROWSER = "/opt/animalshome-browser-pilot/browsers/chromium_headless_shell-1200/
 PROFILE_PATH = re.compile(r"/user/profile/([0-9a-f]{24})")
 CHOICE = re.compile(r"^(Use phone or QR code|使用手机号或二维码|使用手机号码或二维码)$", re.I)
 QR = re.compile(r"^(QR code|二维码|扫码登录)$", re.I)
+# The outer host has zero layout height; the actual modal card is visible.
+LOGIN_CARD = ".xhs-overseas-login-host .xhs-adaptive-login-modal .xhs-login-card:visible"
 OWN_NAV = r"""() => {
     const visible = e => e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
     const ids = new Set();
@@ -107,14 +109,21 @@ class RednoteRuntime:
             await page.get_by_role("button",name=CHOICE).click(timeout=10000)
             if self._site(page)!="/login":
                 raise ReadUnavailable("unexpected_navigation")
-            # Rednote serves different login layouts. Do not claim a QR
-            # code is ready just because the phone/QR entry was opened.
-            await page.wait_for_timeout(1200)
-            qr=page.get_by_role("button",name=QR)
+            # The official QR control is a tab, not a button. Scope the
+            # choice to the unique visible official login card.
+            card=page.locator(LOGIN_CARD)
+            await card.first.wait_for(state="visible",timeout=5000)
+            if await card.count()!=1:
+                raise ReadUnavailable("login_page_unavailable")
+            await self._markers(page)
+            qr=card.get_by_role("tab",name=QR)
             selected=False
             if await qr.count()==1 and await qr.is_visible():
-                await qr.click(timeout=3000)
-                selected=True
+                if await qr.get_attribute("aria-selected")!="true":
+                    await qr.click(timeout=3000)
+                selected=await qr.get_attribute("aria-selected")=="true"
+            if self._site(page)!="/login":
+                raise ReadUnavailable("unexpected_navigation")
             await self._markers(page)
             return {"qr_selected":selected}
         except ReadUnavailable:
@@ -127,11 +136,19 @@ class RednoteRuntime:
             if self._site(page)!="/login":
                 raise ReadUnavailable("login_frame_unavailable")
             await self._markers(page)
-            host=page.locator(".xhs-overseas-login-host").first
-            if not await host.is_visible():
+            card=page.locator(LOGIN_CARD)
+            if await card.count()!=1 or not await card.is_visible():
                 raise ReadUnavailable("login_frame_unavailable")
-            # Only the official login region, never the authenticated home page.
-            return await host.screenshot(type="png",timeout=5000)
+            # Only the actual official modal card, never the entire page.
+            data=await card.screenshot(type="png",timeout=5000)
+            # Do not release a frame if login finished or verification
+            # appeared while Chromium was taking the screenshot.
+            if self._site(page)!="/login":
+                raise ReadUnavailable("login_frame_unavailable")
+            await self._markers(page)
+            if await card.count()!=1:
+                raise ReadUnavailable("login_frame_unavailable")
+            return data
         except ReadUnavailable:
             raise
         except Exception:

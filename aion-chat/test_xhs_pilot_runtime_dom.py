@@ -1,0 +1,55 @@
+"""Actual Chromium fixture for Rednote's observed role=tab and zero-height host."""
+import os
+import unittest
+from playwright.async_api import async_playwright
+from xhs_pilot_runtime import RednoteRuntime, LOGIN, LOGIN_CARD
+from xhs_web_reader import ReadUnavailable
+
+BROWSER=os.environ.get("XHS_FIXTURE_CHROMIUM")
+HTML="""<!doctype html><style>
+.xhs-overseas-login-host{height:0}.xhs-adaptive-login-modal{position:fixed;inset:0;display:grid;place-items:center}
+.xhs-login-card{width:420px;min-height:300px;background:white;padding:10px}
+[hidden]{display:none!important}
+</style><div class="xhs-overseas-login-host"><div class="xhs-adaptive-login-modal"><div class="xhs-login-card">
+<button id="choose" onclick="this.hidden=true;document.querySelector('#tabs').hidden=false">Use phone or QR code</button>
+<div id="tabs" role="tablist" hidden><button role="tab" aria-selected="true">Phone number</button>
+<button role="tab" aria-selected="false" onclick="this.setAttribute('aria-selected','true');document.querySelector('#qr').hidden=false">QR code</button></div>
+<div id="qr" hidden>SIMULATED QR REGION</div></div></div></div>
+<button onclick="window.decoy=true">QR code</button>"""
+
+@unittest.skipUnless(BROWSER,"requires isolated Chromium fixture executable")
+class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.pw=await async_playwright().start()
+        self.browser=await self.pw.chromium.launch(executable_path=BROWSER,headless=True,chromium_sandbox=True,args=["--host-resolver-rules=MAP * ~NOTFOUND"])
+        self.ctx=await self.browser.new_context(service_workers="block")
+        self.page=await self.ctx.new_page()
+        self.runtime=RednoteRuntime(proxy_port=1,hosts={"www.rednote.com"})
+        async def route(r):
+            if r.request.url==LOGIN:return await r.fulfill(status=200,content_type="text/html",body=HTML)
+            await r.abort()
+        await self.ctx.route("**/*",route)
+    async def asyncTearDown(self):
+        await self.browser.close()
+        await self.pw.stop()
+    async def test_real_role_tab_and_zero_height_host(self):
+        self.assertTrue((await self.runtime.prepare_login(self.page))["qr_selected"])
+        self.assertFalse(await self.page.locator(".xhs-overseas-login-host").is_visible())
+        self.assertTrue(await self.page.locator("#qr").is_visible())
+        self.assertFalse(await self.page.evaluate("!!window.decoy"))
+        data=await self.runtime.login_frame(self.page)
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertLess(len(data),1_500_000)
+    async def test_ambiguous_card_rejected(self):
+        await self.runtime.prepare_login(self.page)
+        await self.page.locator(LOGIN_CARD).evaluate("(e)=>e.parentNode.append(e.cloneNode(true))")
+        with self.assertRaisesRegex(ReadUnavailable,"login_frame_unavailable"):
+            await self.runtime.login_frame(self.page)
+    async def test_challenge_and_navigation_are_not_captured(self):
+        await self.runtime.prepare_login(self.page)
+        await self.page.evaluate("()=>{let e=document.createElement('div');e.className='captcha-container';e.style='position:fixed;inset:0';document.body.append(e)}")
+        with self.assertRaisesRegex(ReadUnavailable,"verification_required"):
+            await self.runtime.login_frame(self.page)
+        await self.page.evaluate("()=>history.pushState({},'', '/explore')")
+        with self.assertRaisesRegex(ReadUnavailable,"login_frame_unavailable"):
+            await self.runtime.login_frame(self.page)
