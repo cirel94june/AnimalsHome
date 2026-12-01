@@ -564,6 +564,16 @@ body[data-theme="light"] .transport-mode-btn.is-active {
     bottom: 10px;
   }
 }
+/* Site buckets are visual only: individual groups remain independent. */
+.provider-group { border:1px solid var(--border); border-radius:14px; padding:10px; min-width:0; }
+.provider-group + .provider-group { margin-top:10px; }
+.provider-group-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 2px 10px; }
+.provider-group-head > div { min-width:0; }
+.provider-group-head strong { display:block; font-size:14px; overflow-wrap:anywhere; }
+.provider-group-head small { display:block; font-size:11px; color:var(--text3); margin-top:4px; }
+.provider-group-body { display:grid; gap:8px; min-width:0; }
+.provider-add-group { flex-shrink:0; white-space:nowrap; }
+.provider-group-add-row { display:flex; justify-content:flex-end; padding:0 4px 4px; }
 </style>
 </head>
 <body>
@@ -723,10 +733,10 @@ body[data-theme="light"] .transport-mode-btn.is-active {
           </div>
         </div>
         <p class="sub-title">中转站</p>
-        <p class="hint">Base URL 可填根域名或 <code>/v1</code>；显示名会进入模型列表。</p>
+        <p class="hint">同一个站点的分组集中管理，每组保留独立地址、Key 和模型。已有线路名称及模型显示名不会被自动改动；按地址自动整理，保存后生效。</p>
         <div id="customRoutesList" class="route-list"></div>
         <div class="section-actions">
-          <button class="action-btn add" type="button" onclick="addCustomRoute()">＋ 添加线路</button>
+          <button class="action-btn add" type="button" onclick="addCustomRoute()">＋ 添加中转站</button>
         </div>
       </div>
     </details>
@@ -1137,14 +1147,41 @@ function normalizeRoutesForUi(routes, collapsedState) {
 
 var customRoutesRev = 0;  // 中转站列表的版本号：在别处改过时服务器会拒绝这次整份保存
 
+// Display grouping only: never rewrite route IDs, credentials, or model keys.
+function customProviderBucket(route, index) {
+  const raw = String(route.base_url || "").trim();
+  if (raw) {
+    try {
+      const url = new URL(raw);
+      if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
+        return {key: url.origin, label: url.host};
+      }
+    } catch (_) {}
+  }
+  return {key: "draft:" + index, label: raw ? "地址待确认" : "新中转站"};
+}
+
+function addCustomGroup(routeIndex) {
+  const source = customModelRoutes[routeIndex];
+  if (!source || !String(source.base_url || "").trim()) {
+    alert("请先填写中转站地址");
+    return;
+  }
+  const route = newCustomRoute();
+  route.base_url = source.base_url;
+  // A group has its own credential, model keys and verified protocol.
+  customModelRoutes.push(route);
+  renderCustomRoutes();
+}
+
 function renderCustomRoutes() {
   var list = $("customRoutesList");
   if (!list) return;
   if (!customModelRoutes.length) {
-    list.innerHTML = '<div class="empty-route">还没有自定义线路。点“添加线路”，把中转站地址和模型加进来。</div>';
+    list.innerHTML = '<div class="empty-route">还没有自定义中转站。点“添加中转站”，填写地址、分组和模型。</div>';
     return;
   }
-  list.innerHTML = customModelRoutes.map(function(route, routeIndex) {
+  var cards = customModelRoutes.map(function(route, routeIndex) {
     var collapsed = !!route.collapsed;
     var modelsHtml = route.models.map(function(model, modelIndex) {
       return '' +
@@ -1204,25 +1241,25 @@ function renderCustomRoutes() {
     return '' +
       '<div class="route-card">' +
         '<div class="route-head">' +
-          '<div class="route-title">线路 ' + (routeIndex + 1) + (route.name ? ' · ' + escHtml(route.name) : '') + '<small>' + route.models.length + ' 个模型</small></div>' +
+          '<div class="route-title">' + (route.name ? escHtml(route.name) : '未命名分组') + '<small>' + route.models.length + ' 个模型</small></div>' +
           '<div class="route-actions">' +
             '<button class="ghost-btn route-icon-btn route-toggle ' + (collapsed ? '' : 'is-open') + '" type="button" title="' + (collapsed ? '展开' : '收起') + '" onclick="toggleCustomRoute(' + routeIndex + ')"><span>›</span></button>' +
-            '<button class="ghost-btn route-icon-btn danger-btn" type="button" title="删除线路" onclick="removeCustomRoute(' + routeIndex + ')">×</button>' +
+            '<button class="ghost-btn route-icon-btn danger-btn" type="button" title="删除分组" onclick="removeCustomRoute(' + routeIndex + ')">×</button>' +
           '</div>' +
         '</div>' +
         '<div class="route-body ' + (collapsed ? 'is-collapsed' : '') + '">' +
           '<div class="route-config-grid">' +
             '<label class="route-field">' +
-              '<span>线路名称</span>' +
-              '<input class="form-input" type="text" value="' + escAttr(route.name) + '" placeholder="例：红豆沙 / 冰可乐 / OpenRouter" oninput="updateCustomRoute(' + routeIndex + ', \'name\', this.value)">' +
+              '<span>分组名称（原线路名称）</span>' +
+              '<input class="form-input" type="text" value="' + escAttr(route.name) + '" placeholder="例如 Claude 标准 / 特惠 / 官 Key" oninput="updateCustomRoute(' + routeIndex + ', \'name\', this.value)">' +
             '</label>' +
             '<label class="route-field">' +
-              '<span>Base URL</span>' +
+              '<span>分组 Base URL</span>' +
               '<input class="form-input mono-input" type="text" value="' + escAttr(route.base_url) + '" placeholder="https://example.com 或 https://example.com/v1" oninput="updateCustomRoute(' + routeIndex + ', \'base_url\', this.value)">' +
             '</label>' +
             '<label class="route-field">' +
-              '<span>API Key</span>' +
-              '<input class="form-input mono-input" type="text" value="' + escAttr(route.api_key) + '" placeholder="可留空；填写后作为 Bearer Token" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
+              '<span>分组 API Key</span>' +
+              '<input class="form-input mono-input" type="password" autocomplete="off" value="' + escAttr(route.api_key) + '" placeholder="可留空；填写后作为 Bearer Token" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
             '</label>' +
           '</div>' +
           '<label class="vision-toggle" style="margin:8px 0 2px" title="在不变的人设和规则末尾加 Claude 的缓存标记，重复的部分按缓存价计费；中转站不认会自动去掉">' +
@@ -1250,6 +1287,25 @@ function renderCustomRoutes() {
           '</div>' +
         '</div>' +
       '</div>';
+  });
+  const groups = new Map();
+  customModelRoutes.forEach(function(route, index) {
+    const bucket = customProviderBucket(route, index);
+    if (!groups.has(bucket.key)) groups.set(bucket.key, {label: bucket.label, indices: []});
+    groups.get(bucket.key).indices.push(index);
+  });
+  list.innerHTML = Array.from(groups.values()).map(function(group) {
+    const first = group.indices[0];
+    const addresses = new Set(group.indices.map(i => String(customModelRoutes[i].base_url || "").trim().replace(/\/+$/, "")));
+    const singleAddress = addresses.size === 1 && !!String(customModelRoutes[first].base_url || "").trim();
+    const addButton = i => '<button class="ghost-btn provider-add-group" type="button" onclick="addCustomGroup(' + i + ')">＋ 新增分组</button>';
+    return '<section class="provider-group"><header class="provider-group-head"><div><strong>' +
+      escHtml(group.label) + '</strong><small>' + group.indices.length + ' 个分组 · ' +
+      group.indices.reduce((sum,i) => sum + customModelRoutes[i].models.length, 0) +
+      ' 个模型</small></div>' + (singleAddress ? addButton(first) : '') +
+      '</header><div class="provider-group-body">' + group.indices.map(i => cards[i] +
+        (!singleAddress && String(customModelRoutes[i].base_url || "").trim() ? '<div class="provider-group-add-row">' + addButton(i) + '</div>' : '')
+      ).join("") + '</div></section>';
   }).join("");
 }
 
@@ -1375,12 +1431,16 @@ async function fetchRouteModels(routeIndex, button) {
   if (!route) return;
   var baseUrl = (route.base_url || "").trim();
   if (!baseUrl) { alert("先填这条线路的 Base URL"); return; }
+  var requestedKey = (route.api_key || "").trim();
   var label = button.textContent;
   button.disabled = true;
   button.textContent = "正在问中转站…";
   try {
-    var res = await api("POST", "/api/custom-routes/models", { base_url: baseUrl, api_key: (route.api_key || "").trim() }, { timeoutMs: 30000 });
-    openModelPicker(routeIndex, res.models || []);
+    var res = await api("POST", "/api/custom-routes/models", { base_url: baseUrl, api_key: requestedKey }, { timeoutMs: 30000 });
+    // A group may have been removed or its credential changed while loading.
+    const currentIndex = customModelRoutes.indexOf(route);
+    if (currentIndex < 0 || (route.base_url || "").trim() !== baseUrl || (route.api_key || "").trim() !== requestedKey) return;
+    openModelPicker(currentIndex, res.models || []);
   } catch (e) {
     alert(e.message || "拉取失败");
   } finally {
@@ -1424,7 +1484,7 @@ function openModelPicker(routeIndex, ids) {
   };
   mask.querySelector('[data-act="add"]').onclick = function() {
     var picked = Array.prototype.map.call(mask.querySelectorAll(".model-picker-list input:checked:not(:disabled)"), function(c) { return c.value; });
-    if (!picked.length) { close(); return; }
+    if (!picked.length || !customModelRoutes.includes(route)) { close(); return; }
     // 去掉还空着的那一行，再按勾选顺序加入；显示名和别的线路撞了就加上线路名
     route.models = (route.models || []).filter(function(m) { return (m.key || "").trim() || (m.model || "").trim(); });
     var used = allCustomModelKeys();
@@ -1432,6 +1492,9 @@ function openModelPicker(routeIndex, ids) {
     picked.forEach(function(id) {
       var model = newCustomModel();
       var key = used.has(id) ? prefix + "·" + id : id;
+      const baseKey = key;
+      let suffix = 2;
+      while (used.has(key)) key = baseKey + "·" + suffix++;
       model.key = key;
       model.model = id;
       used.add(key);
