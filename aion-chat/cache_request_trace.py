@@ -125,6 +125,7 @@ def payload_shape(payload):
     total_chars = sum(len(str(message.get('content') or '')) for message in messages)
     shape = {
         'messages': len(messages), 'marked_messages': marked,
+        'stream': payload.get('stream') if type(payload.get('stream')) is bool else None,
         'fixed_messages': header,
         'fixed_bytes': len(_encoded(fixed)) if fixed is not None else None,
         'fixed_id': _id(fixed) if fixed is not None else None,

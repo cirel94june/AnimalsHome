@@ -1306,13 +1306,33 @@ async def _call_custom_openai_once(messages: list, cfg: dict, meta: dict | None 
                     reasoning_status_sent = True
                 body = {k: v for k, v in payload.items() if k != "stream_options"}
                 body["stream"] = False
+                # 一次性返回也必须走同一套缓存标记和兼容回退；此前这个分支绕过了它们。
+                mark_cache = want_cache_marker and feature_key not in _NO_CACHE_MARKER
+                ttl = "1h" if cfg.get("cache_ttl", "1h") == "1h" and feature_key not in _NO_LONG_CACHE else "5m"
+                marked_index = []
+                if mark_cache:
+                    body["messages"], marked_index = _cache_breakpoint(plain_messages, ttl)
                 async with httpx.AsyncClient(timeout=request_timeout) as client:
                     resp = await client.post(url, json=body, headers=headers)
-                if resp.status_code in (400, 422) and _mentions_thinking_config(resp.content):
-                    # 一次性接口也不认思考开关：和流式一样记住、去掉再发（复审 M1）
-                    _NO_GEMINI_THOUGHTS.add(url)
-                    continue
+                if resp.status_code in (400, 422):
+                    if (mark_cache and ttl == "1h" and body["messages"] is not plain_messages
+                            and _mentions_ttl(resp.content)):
+                        # 与流式路径一致：先把 1 小时缓存降为 5 分钟。
+                        _NO_LONG_CACHE.add(feature_key)
+                        continue
+                    if (mark_cache and body["messages"] is not plain_messages
+                            and (_mentions_cache_control(resp.content)
+                                 or _rejects_list_content(resp.content, marked_index))):
+                        # 中转站不接受缓存标记/片段内容：记住该线路的兼容结果。
+                        _NO_CACHE_MARKER.add(feature_key)
+                        continue
+                    if "extra_body" in body and _mentions_thinking_config(resp.content):
+                        # 一次性接口也不认思考开关：和流式一样记住、去掉再发（复审 M1）
+                        _NO_GEMINI_THOUGHTS.add(url)
+                        continue
                 if resp.status_code == 200 and meta is not None:
+                    if body["messages"] is not plain_messages:
+                        meta["cache_ttl"] = ttl  # 按真正接受的缓存保留时间记账
                     from cache_request_trace import start
                     start(meta, body)
                 for piece in _custom_openai_whole_reply(resp, meta):
