@@ -289,6 +289,29 @@ def _unwrap_text(raw: str) -> str:
         break
     return raw.strip() if isinstance(raw, str) else ""
 
+_CAPTURE_SUCCESS_STATUSES = frozenset({
+    "ok", "buffered", "extracted", "extracting_async", "duplicate", "logged_only",
+})
+
+
+def _capture_ack_outcome(raw: str) -> tuple[str, str]:
+    """Parse the business acknowledgement shared by MCP and REST capture paths."""
+    try:
+        ack = json.loads(_unwrap_text(raw))
+    except (TypeError, ValueError):
+        return "uncertain", "Hub capture acknowledgement was not valid JSON"
+    if not isinstance(ack, dict):
+        return "uncertain", "Hub capture acknowledgement was not an object"
+    status = str(ack.get("status") or "")
+    if status in _CAPTURE_SUCCESS_STATUSES:
+        return "ok", ""
+    if status == "error":
+        code = str(ack.get("error") or "")
+        if code == "raw_vault_write_failed":
+            return "uncertain", "Hub raw vault write failed; retrying with the same event id"
+        return "rejected", f"Hub rejected capture: {code or 'unknown'}"
+    return "uncertain", f"Hub capture acknowledgement status unrecognized: {status or 'missing'}"
+
 
 # 告诉 Hub 这是私聊还是群聊（Hub 跨端接续，memory-hub #85）：私聊才会拿到「刚才在别的端聊的」原话，
 # 群聊里 Hub 会去掉私聊内容
@@ -822,7 +845,8 @@ async def _post_capture_rest(cfg: dict[str, Any], base: str, headers: dict[str, 
         log.warning("[MemoryHub] 钥匙被 Hub 拒绝（%s）", status)
         return None
     if 200 <= status < 300:
-        return "ok", ""
+        # A successful HTTP exchange is not proof that the raw vault stored the turn.
+        return _capture_ack_outcome(text)
     if 300 <= status < 400:
         # 跳转说明 Hub 地址配得不对：没送到，留着稍后重发（Codex §129 M1）
         return "not_sent", f"Hub 地址跳转了（{status}），请检查 Hub 地址"
@@ -915,23 +939,8 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str
             _call_tool(cfg, "capture", arguments, sent),
             timeout=float(cfg.get("capture_timeout_seconds") or 20.0),
         )
-        # Transport success is not a storage acknowledgement. Only known Hub
-        # capture statuses may remove the outbox row.
-        try:
-            ack = json.loads(_unwrap_text(raw))
-        except (TypeError, ValueError):
-            return "uncertain", "Hub capture acknowledgement was not valid JSON"
-        if not isinstance(ack, dict):
-            return "uncertain", "Hub capture acknowledgement was not an object"
-        status = str(ack.get("status") or "")
-        if status in {"ok", "buffered", "extracted", "extracting_async", "duplicate", "logged_only"}:
-            return "ok", ""
-        if status == "error":
-            code = str(ack.get("error") or "")
-            if code == "raw_vault_write_failed":
-                return "uncertain", "Hub raw vault write failed; retrying with the same event id"
-            return "rejected", f"Hub rejected capture: {code or 'unknown'}"
-        return "uncertain", f"Hub capture acknowledgement status unrecognized: {status or 'missing'}"
+        # Transport success is not a storage acknowledgement.
+        return _capture_ack_outcome(raw)
     except asyncio.CancelledError:
         raise
     except Exception as error:
