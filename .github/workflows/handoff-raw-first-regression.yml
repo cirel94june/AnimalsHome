@@ -1,0 +1,38 @@
+name: Handoff raw-first regression
+on:
+  push:
+    branches:
+      - memory-handoff-raw-first
+permissions:
+  contents: read
+concurrency:
+  group: handoff-raw-first-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [candidate, baseline]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version == 'baseline' && '656955735d23b328277e4932ee73b83234be0c46' || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux test dependencies
+        working-directory: aion-chat
+        run: |
+          grep -viE '^pywin32([<>=!~; ]|$)' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
+          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" pytest pytest-asyncio
+      - name: Run existing and new bridge and background job tests
+        working-directory: aion-chat
+        env:
+          MEMORY_HUB_ENABLED: '0'
+          MEMORY_HUB_URL: 'http://127.0.0.1:9'
+          MEMORY_HUB_TOKEN: 'synthetic-only'
+        run: python -m pytest -q test_memory_hub_jobs.py test_memory_hub_bridge.py
