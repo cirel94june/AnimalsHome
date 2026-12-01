@@ -704,6 +704,10 @@ async def wishes_page():
 async def xhs_lite_page():
     return FileResponse(BASE_DIR / "static" / "xhs-lite.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
+@app.get("/xhs-owner-pilot")
+async def xhs_owner_pilot_page():
+    return FileResponse(BASE_DIR / "static" / "xhs-owner-pilot.html", headers={"Cache-Control": "no-store, private", "Referrer-Policy": "no-referrer"})
+
 @app.get("/xhs-lite-logs")
 async def xhs_lite_logs_page():
     return FileResponse(BASE_DIR / "static" / "xhs-lite-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})

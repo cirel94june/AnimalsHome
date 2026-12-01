@@ -210,3 +210,7 @@ async def run_once(body: XhsRunRequest):
 @router.get("/logs")
 async def logs(limit: int = Query(default=50, ge=1, le=300)):
     return {"items": xhs_lite.read_logs(limit)}
+
+# Independent owner-only acceptance; legacy configuration and roam unchanged.
+from routes.xhs_owner_pilot import router as owner_pilot_router
+router.include_router(owner_pilot_router)

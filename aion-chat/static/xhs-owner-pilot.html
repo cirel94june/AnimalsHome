@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Rednote 独立浏览试验</title>
+<style>
+:root{color-scheme:light dark;--accent:#c34e62}*{box-sizing:border-box}body{font:15px/1.65 system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px 16px 48px}h1{font-size:23px;margin:18px 0 6px}h2{font-size:17px;margin:0 0 8px}p{margin:8px 0}a{color:inherit}section{border:1px solid #8885;border-radius:14px;padding:16px;margin:14px 0}.muted{opacity:.76;font-size:13px}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}button{font:inherit;padding:9px 13px;border:1px solid #8887;border-radius:9px;background:transparent;color:inherit;cursor:pointer}button.primary{background:var(--accent);color:white;border-color:transparent}button:disabled{opacity:.42;cursor:default}#frame{display:block;max-width:100%;height:auto;margin:8px auto}#frame[hidden]{display:none}#notes{display:grid;gap:7px}#notes button{text-align:left;overflow-wrap:anywhere}#body{white-space:pre-wrap;overflow-wrap:anywhere}#state{min-height:1.65em;font-weight:600}.error{color:#d15360}#account{overflow-wrap:anywhere}
+</style></head>
+<body><a href="/xhs-lite">← 返回小红书工作台</a>
+<h1>Rednote 独立浏览试验</h1>
+<p class="muted">只供主人扫码和单次只读验收。与原有 Fly 登录独立，不会开启动物自主巡游。</p>
+<p id="state" role="status" aria-live="polite">正在检查专用服务…</p>
+<section><h2>1. 登录状态</h2><p id="statusText">尚未检查</p><div class="actions"><button id="status">刷新状态</button><button id="start" class="primary" disabled>开始新登录</button><button id="cancel" disabled>取消新登录</button></div></section>
+<section><h2>2. 官方登录与确认</h2><p class="muted">请用手机完成官方登录。没有二维码或遇到安全验证时先停止，不反复刷新。</p><div class="actions"><button id="frameBtn" disabled>查看登录画面</button><button id="candidate" disabled>扫码后检查账号</button><button id="confirm" class="primary" disabled>确认这个账号</button></div><p id="loginHint"></p><p id="account"></p><img id="frame" alt="官方登录界面" hidden></section>
+<section><h2>3. 测试读取一篇笔记</h2><p class="muted">只有账号确认后才能测试。不点赞、不评论、不分享。</p><div class="actions"><button id="list" class="primary" disabled>读取推荐列表</button></div><div id="notes"></div><div id="body"></div></section>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let busy=false, state=null, selected=null, frameUrl=null, expires=0, expiryTimer=null;
+const labels={status:'检查状态',start:'打开登录页',frame:'获取登录画面',candidate:'检查登录账号',confirm:'确认账号',cancel:'取消登录',list:'读取推荐',read:'阅读笔记'};
+const errors={owner_required:'需要使用已登录 Cloudflare Access 的正式网站打开本页。',pilot_not_installed:'专用试验服务尚未安装。',pilot_unavailable:'试验服务暂不可用，请刷新状态；不要连续发起登录。',login_page_unavailable:'官方登录页暂不可用。',login_frame_unavailable:'当前没有可显示的登录区域。',login_not_started:'请先开始新登录。',login_required:'官方仍要求登录，请在手机完成登录。',verification_required:'平台要求安全验证，已停止读取。',account_unverified:'未能可靠识别登录账号，请先停止并联系狐狸。',account_mismatch:'账号已变化，不能确认。',confirmation_required:'请先完成并确认登录。',login_expired:'本次登录已过期。',invalid_session:'笔记选择已失效，请重新读取推荐。',session_unavailable:'当前账号不可用于读取。',listing_unavailable:'未取得可读推荐列表。',detail_unavailable:'未取得可读正文。',page_unavailable:'网页暂不可用。'};
+function clearFrame(){if(frameUrl)URL.revokeObjectURL(frameUrl);frameUrl=null;$('frame').removeAttribute('src');$('frame').hidden=true;}
+function clearCandidate(){selected=null;$('account').textContent='';}
+function clearNotes(){$('notes').replaceChildren();$('body').textContent='';}
+function setStatus(s){state=s;expires=s.pending?Date.now()+1000*Math.max(0,Number(s.expires_in)||0):0;let t=s.pending?'等待本人登录确认':s.paused?'已暂停，需要重新确认登录':s.confirmed?'账号已确认，可以试读':'还没有确认账号';$('statusText').textContent=t;if(!s.pending){clearFrame();clearCandidate();$('loginHint').textContent='';}sync();}
+function sync(){let pending=!!state?.pending&&Date.now()<expires;let ready=!!state?.confirmed&&!state.paused&&!state.pending;
+$('status').disabled=busy;$('start').disabled=busy||!state||state.pending;$('cancel').disabled=busy||!pending;$('frameBtn').disabled=busy||!pending;$('candidate').disabled=busy||!pending;$('confirm').disabled=busy||!pending||!selected;$('list').disabled=busy||!ready;
+for(const b of $('notes').querySelectorAll('button'))b.disabled=busy||!ready;
+if(expiryTimer)clearTimeout(expiryTimer);expiryTimer=null;
+if(pending)expiryTimer=setTimeout(()=>{clearFrame();clearCandidate();$('loginHint').textContent='本次登录已到期，请刷新状态。';sync();},Math.max(1,expires-Date.now()));
+}
+async function request(op,payload={}){const r=await fetch('/api/xhs-lite/owner-pilot/'+op,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'AnimalsHome'},body:JSON.stringify(payload)});let d;try{d=await r.json();}catch(_){throw Error('请求未成功（'+r.status+'）');}if(!r.ok||!d.ok)throw Error(errors[d.error]||'操作未完成，请刷新状态检查。');return d.result;}
+async function act(op,payload={},fn=()=>{}){if(busy)return;busy=true;sync();$('state').className='';$('state').textContent='正在'+labels[op]+'…';try{const result=await request(op,payload);await fn(result);$('state').textContent=labels[op]+'完成。';}catch(e){$('state').className='error';$('state').textContent=e.message;if(['start','confirm','cancel','list','read','status'].includes(op)){clearFrame();clearCandidate();clearNotes();state=null;$('statusText').textContent='请刷新状态后再操作。';}}finally{busy=false;sync();}}
+$('status').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('status',{},setStatus);};
+$('start').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('start',{},r=>{setStatus({...state,pending:true,expires_in:r.expires_in});$('loginHint').textContent=r.qr_selected?'已选择官方二维码入口，请查看登录画面。':'登录页已打开，但尚未识别二维码入口。请查看画面，不要反复发起登录。';});};
+$('frameBtn').onclick=()=>act('frame',{},r=>{clearFrame();if(!state?.pending||Date.now()>=expires)return;const bytes=Uint8Array.from(atob(r.png),c=>c.charCodeAt(0));frameUrl=URL.createObjectURL(new Blob([bytes],{type:'image/png'}));$('frame').src=frameUrl;$('frame').hidden=false;});
+$('candidate').onclick=()=>{clearCandidate();act('candidate',{},r=>{if(Date.now()>=expires)return;selected=r;$('account').textContent='待确认账号 ID：'+r.account_id;clearFrame();});};
+$('confirm').onclick=()=>{if(!selected)return;const value=selected;clearCandidate();act('confirm',value,()=>{setStatus({pending:false,confirmed:true,paused:false});$('loginHint').textContent='账号已确认，可以尝试读取。';});};
+$('cancel').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('cancel',{},async()=>setStatus(await request('status')));};
+$('list').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('list',{},r=>{for(const n of r.feeds){const b=document.createElement('button');b.textContent=n.title+' · '+(n.author||'');b.onclick=()=>act('read',{handle:r.handle,note_id:n.id},v=>{$('notes').replaceChildren();$('body').textContent=v.data.note.title+'\n\n'+v.data.note.desc;});$('notes').append(b);}if(!r.feeds.length)$('body').textContent='没有可读笔记。';});};
+window.addEventListener('pagehide',()=>{clearFrame();clearCandidate();clearNotes();});$('status').click();
+</script></body></html>
