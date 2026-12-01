@@ -11,6 +11,7 @@ import re
 import memory_hub_bridge as bridge
 
 TZ = ZoneInfo("Asia/Shanghai")
+MAX_HTTP_REQUESTS = 6  # shared across all lookup rounds, including failed attempts
 
 
 def enabled():
@@ -99,6 +100,14 @@ class LookupSession:
         self.actor = actor
         self.identity = verified_identity(actor, bridge.load_config())
         self.raw_ids = set()
+        self.http_requests = 0
+
+    async def post(self, base, headers, endpoint, body):
+        self.validate(self.actor)
+        if self.http_requests >= MAX_HTTP_REQUESTS:
+            raise RuntimeError("Hub lookup budget exhausted")
+        self.http_requests += 1
+        return await _post(base, headers, endpoint, body)
 
     def validate(self, actor):
         if actor != self.actor or verified_identity(actor, bridge.load_config()) != self.identity:
@@ -128,20 +137,22 @@ async def search(actor, requests, result_type, now=None, *, session=None):
             raw_id=int(request.source_id.split(":")[1])
             if raw_id not in session.raw_ids:
                 raise ValueError("raw source was not returned in this search")
-            rows=await _post(base,headers,"/api/memory/active-raw-lookup",
+            rows=await session.post(base,headers,"/api/memory/active-raw-lookup",
                              {**body,"open_id":raw_id})
             memory_rows=[]
         elif request.history:
-            rows=await _post(base,headers,"/api/memory/active-raw-lookup",body)
+            rows=await session.post(base,headers,"/api/memory/active-raw-lookup",body)
             memory_rows=[]
         else:
-            memory_rows=await _post(base,headers,"/api/memory/active-lookup",
-                                    {**body,"include_history":True})
-            rows=(await _post(base,headers,"/api/memory/active-raw-lookup",body)
+            memory_rows=await session.post(base,headers,"/api/memory/active-lookup",
+                                    {**body,"include_history":bool(request.date_text or request.range_text)})
+            rows=(await session.post(base,headers,"/api/memory/active-raw-lookup",body)
                   if request.include_detail or not memory_rows else [])
         for row in memory_rows:
             if not isinstance(row,dict) or not row.get("id"):
                 continue
+            if not (request.date_text or request.range_text) and (row.get("status") != "active" or row.get("resolved")):
+                continue  # defence in depth: current lookup is not historical
             labels=["Hub关键词命中"]
             if row.get("status")!="active":
                 labels.append("历史归档/已替代")
@@ -158,7 +169,7 @@ async def search(actor, requests, result_type, now=None, *, session=None):
             if not isinstance(row,dict) or not isinstance(row.get("id"),int):
                 continue
             mid="hubraw:"+str(row["id"])
-            excerpt="用户："+str(row.get("user_text") or "")[:600]+"\\nAI："+str(row.get("ai_text") or "")[:600]
+            excerpt="用户："+str(row.get("user_text") or "")[:600]+"\nAI："+str(row.get("ai_text") or "")[:600]
             combined[mid]=result_type(mid,actor,excerpt,_time(row.get("created_at")),1.0,
                 ["Hub原文摘录（关键词或同窗口前后文）"],True,sources=[excerpt],raw={"history":True})
     session.validate(actor)
