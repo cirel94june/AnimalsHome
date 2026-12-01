@@ -141,3 +141,52 @@ def test_rest_http_200_with_invalid_or_unknown_ack_is_not_delivered(monkeypatch,
     outcome, error = _run_rest_ack(monkeypatch, body)
     assert outcome == "uncertain"
     assert error
+
+def test_outbox_retries_raw_vault_failure_with_the_same_event_id(monkeypatch, tmp_path):
+    cfg = {
+        "enabled": True,
+        "url": "https://hub.invalid",
+        "capture_enabled": True,
+        "moments_enabled": True,
+    }
+    monkeypatch.setattr(bridge, "OUTBOX_PATH", tmp_path / "outbox.sqlite3")
+    monkeypatch.setattr(bridge, "load_config", lambda: cfg)
+    monkeypatch.setattr(bridge, "_in_cooldown", lambda kind="read": False)
+
+    with bridge.closing(bridge._outbox()) as conn:
+        conn.execute(
+            "INSERT INTO outbox (actor,user_message,ai_response,chat_type,created_at,next_at,"
+            "event_id,source_ai,platform,hub,chat_id,sender_type,kind) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("lucien", "跨平台测试词", "我记得", "private", 1.0, 0.0,
+             "stable-event-123", "lucien", "aionshome",
+             bridge.hub_id(cfg), "synthetic-chat", "owner", "capture"),
+        )
+        conn.commit()
+
+    acknowledgements = [
+        json.dumps({"status": "error", "error": "raw_vault_write_failed"}),
+        json.dumps({"status": "buffered"}),
+    ]
+    sent_ids = []
+
+    async def fake_send(_cfg, row):
+        sent_ids.append(row["event_id"])
+        return bridge._capture_ack_outcome(acknowledgements.pop(0))
+
+    monkeypatch.setattr(bridge, "_send_capture", fake_send)
+
+    assert asyncio.run(bridge.drain_outbox()) == 0
+    with bridge.closing(bridge._outbox()) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM outbox").fetchone()
+        assert row["state"] == "pending"
+        assert row["attempts"] == 1
+        assert row["event_id"] == "stable-event-123"
+        conn.execute("UPDATE outbox SET next_at=0")
+        conn.commit()
+
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    with bridge.closing(bridge._outbox()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
+    assert sent_ids == ["stable-event-123", "stable-event-123"]
