@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>小红书真实浏览试验</title>
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 18px;color:#242429}button{padding:10px 16px;margin:5px;border:1px solid #ddd;border-radius:10px;background:white;cursor:pointer}button:disabled{opacity:.5}#frame{max-width:100%;height:auto}#notes{display:grid;gap:6px}#notes button{text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}#state{min-height:2em}</style></head>
+<body><a href="/xhs-lite">返回旧巡游工作台</a><h1>Rednote 独立浏览试验</h1><p>仅本人登录与单次只读测试。不更改旧 Fly 登录，不启用自动巡游。登录后的账号可能属于国际版。</p><p id="state" role="status"></p><div>
+<button id="status">查看状态</button><button id="start">开始新登录</button><button id="frameBtn">查看二维码</button><button id="candidate">扫码后检查账号</button><button id="confirm" disabled>确认这个账号</button><button id="cancel">取消新登录</button><button id="list">测试读取推荐</button></div><p id="account"></p><img id="frame" alt="官方登录界面" hidden><div id="notes"></div><pre id="body"></pre>
+<script>
+const $=id=>document.getElementById(id);let selected=null, busy=false, frameUrl=null;
+const buttons=Array.from(document.querySelectorAll('button'));
+function clearFrame(){if(frameUrl)URL.revokeObjectURL(frameUrl);frameUrl=null;$('frame').removeAttribute('src');$('frame').hidden=true;}
+function clearCandidate(){selected=null;$('account').textContent='';$('confirm').disabled=true;}
+function clearNotes(){$('notes').replaceChildren();$('body').textContent='';}
+async function request(op,payload={}){const r=await fetch('/api/xhs-lite/owner-pilot/'+op,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'AnimalsHome'},body:JSON.stringify(payload)});if(!r.ok)throw Error('请求未成功（'+r.status+'）');const d=await r.json();if(!d.ok)throw Error(d.error||'试验未完成');return d.result;}
+async function act(op,payload={},fn=()=>{}){if(busy)return;busy=true;buttons.forEach(b=>b.disabled=true);$('state').textContent='正在执行：'+op;try{const result=await request(op,payload);await fn(result);$('state').textContent='操作完成：'+op;}catch(e){$('state').textContent='操作未完成：'+e.message;}finally{busy=false;buttons.forEach(b=>b.disabled=false);$('confirm').disabled=!selected;}}
+$('status').onclick=()=>act('status',{},r=>{$('body').textContent=JSON.stringify(r,null,2);});
+$('start').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('start',{},r=>{$('body').textContent=r.qr_selected?'已选择官方二维码入口，请查看登录画面。':'登录界面已打开，但未识别到二维码入口。请查看登录画面，不要反复发起新登录。';});};
+$('frameBtn').onclick=()=>act('frame',{},r=>{clearFrame();const bytes=Uint8Array.from(atob(r.png),c=>c.charCodeAt(0));frameUrl=URL.createObjectURL(new Blob([bytes],{type:'image/png'}));$('frame').src=frameUrl;$('frame').hidden=false;});
+$('candidate').onclick=()=>{clearCandidate();act('candidate',{},r=>{selected=r;$('account').textContent='待确认账号 ID：'+r.account_id;clearFrame();});};
+$('confirm').onclick=()=>{if(!selected)return;const value=selected;clearCandidate();act('confirm',value,()=>{clearFrame();});};
+$('cancel').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('cancel');};
+$('list').onclick=()=>{clearFrame();clearCandidate();clearNotes();act('list',{},r=>{for(const n of r.feeds){const b=document.createElement('button');b.textContent=n.title+' · '+(n.author||'');b.onclick=()=>act('read',{handle:r.handle,note_id:n.id},v=>{$('notes').replaceChildren();$('body').textContent=v.data.note.title+'\n\n'+v.data.note.desc;});$('notes').append(b);}if(!r.feeds.length)$('body').textContent='没有可读笔记。';});};
+window.addEventListener('pagehide',clearFrame);$('status').click();
+</script></body></html>

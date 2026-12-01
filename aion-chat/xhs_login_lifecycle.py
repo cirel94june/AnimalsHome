@@ -20,12 +20,12 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 
 from xhs_reader_sessions import Account, ReaderSessions
-from xhs_web_reader import ReadUnavailable
+from xhs_web_reader import ReadUnavailable, ORIGIN
 
 PROFILE = re.compile(r"profile-[0-9a-f]{32}")
 ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,128}")
 BLOCKING = {"login_required", "verification_required", "unexpected_navigation",
-            "invalid_page", "confirmation_required", "account_mismatch"}
+            "invalid_page", "confirmation_required", "account_mismatch", "account_unverified"}
 
 
 @dataclass(frozen=True)
@@ -172,7 +172,7 @@ class LoginLifecycle:
     isolated profile and must not navigate the reading page. No browser secrets
     may be returned. This class intentionally does not implement that verifier.
     """
-    def __init__(self, store, runtime, *, actor_allowed, clock=time.monotonic):
+    def __init__(self, store, runtime, *, actor_allowed, clock=time.monotonic, origin=ORIGIN):
         self.store, self.runtime, self.clock = store, runtime, clock
         self.pending = None
         self.confirmation = None
@@ -182,7 +182,7 @@ class LoginLifecycle:
         self.active_profile = None
         self._lock = asyncio.Lock()
         self.sessions = ReaderSessions(account=self._identity, actor_allowed=actor_allowed,
-                                       page=self._page_for_account, clock=clock)
+                                       page=self._page_for_account, clock=clock, origin=origin)
 
     def _identity(self):
         record = self.store.load()
@@ -235,11 +235,21 @@ class LoginLifecycle:
             self.pending = self.store.new_profile()
             self.deadline = self.clock() + 300
             try:
-                await self._open(self.pending)
+                page = await self._open(self.pending)
+                prepare = getattr(self.runtime, 'prepare_login', None)
+                prepared = await prepare(page) if prepare is not None else {}
             except BaseException:
                 await self._cancel()
                 raise
-            return {"status": "pending", "expires_in": 300}
+            return {"status": "pending", "expires_in": 300,
+                    "qr_selected": bool(isinstance(prepared, dict) and prepared.get("qr_selected"))}
+
+    async def frame(self):
+        async with self._lock:
+            await self._require_pending()
+            data = await self.runtime.login_frame(self.page)
+            await self._require_pending()
+            return data
 
     async def candidate(self):
         async with self._lock:

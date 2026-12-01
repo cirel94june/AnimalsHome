@@ -1,0 +1,27 @@
+[Unit]
+Description=Bounded Rednote HTTPS tunnel
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=ah-xhs-net
+ExecStart=/opt/animalshome-browser-pilot/venv/bin/python -B /opt/animalshome-xhs-pilot/xhs_pilot_service.py egress
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/srv -/opt/aionshome -/var/lib/aionshome -/var/lib/sentinelx -/etc/sentinelx -/opt/sentinelx-cloud-core -/var/lib/xhs-browser -/var/lib/animalshome-xhs-pilot
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 198.18.0.0/15 ::/0
+UMask=0077
+MemoryMax=64M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=12
+RuntimeMaxSec=110s
+TimeoutStopSec=2
+KillMode=control-group
+Slice=animalshome-xhs-pilot.slice

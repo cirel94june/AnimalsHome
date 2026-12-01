@@ -212,3 +212,23 @@ async def run_once(body: XhsRunRequest):
 @router.get("/logs")
 async def logs(limit: int = Query(default=50, ge=1, le=300)):
     return {"items": xhs_lite.read_logs(limit)}
+
+@router.post("/owner-pilot/{operation}")
+async def owner_pilot(operation: Literal["status","start","frame","candidate","confirm","cancel","list","read"], request: Request):
+    # A verified human Cloudflare Access login is required even on local routes.
+    import xhs_pilot_client
+    headers={"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff"}
+    if not await xhs_pilot_client.owner_allowed(request):
+        return JSONResponse({"ok":False,"error":"owner_required"},status_code=403,headers=headers)
+    try:
+        raw=await request.body()
+        if len(raw)>1024:
+            raise ValueError()
+        import json
+        body=json.loads(raw)
+        if not isinstance(body,dict):
+            raise ValueError()
+        result=await xhs_pilot_client.call(operation,body)
+        return JSONResponse(result,headers=headers)
+    except (ValueError,RuntimeError):
+        return JSONResponse({"ok":False,"error":"pilot_unavailable"},status_code=503,headers=headers)

@@ -152,3 +152,15 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
             await reader.read("get-feed-detail", note_id=NOTE)
         with self.assertRaisesRegex(ReadUnavailable, "invalid_operation_or_note"):
             await reader.read("get-feed-detail", note_id=NOTE)
+
+    async def test_rednote_origin_is_explicit_and_never_switches(self):
+        from xhs_web_reader import REDNOTE_ORIGIN
+        page=FakePage(snap(cards=[card(href=REDNOTE_ORIGIN+"/zh/discovery/item/"+NOTE)]))
+        reader=PageReader(page,origin=REDNOTE_ORIGIN)
+        await reader.read("list-feeds")
+        self.assertEqual(page.url,REDNOTE_ORIGIN+"/explore")
+        page.value=snap(detail={"desc":"测试正文"})
+        await reader.read("get-feed-detail",note_id=NOTE)
+        self.assertEqual(page.url,REDNOTE_ORIGIN+"/zh/discovery/item/"+NOTE)
+        with self.assertRaises(ReadUnavailable):
+            listing(snap(cards=[card(href=REDNOTE_ORIGIN+"/explore/"+NOTE)]))

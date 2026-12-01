@@ -9,7 +9,7 @@ import secrets
 import time
 from dataclasses import dataclass
 
-from xhs_web_reader import PageReader, ReadUnavailable
+from xhs_web_reader import PageReader, ReadUnavailable, ORIGIN
 
 
 @dataclass(frozen=True)
@@ -33,10 +33,11 @@ class ReaderSessions:
     account callback must reflect logout/disable/switch immediately. Call
     invalidate on any browser replacement even for the same account.
     """
-    def __init__(self, *, account, actor_allowed, page, clock=time.monotonic):
+    def __init__(self, *, account, actor_allowed, page, clock=time.monotonic, origin=ORIGIN):
         self._account = account
         self._actor_allowed = actor_allowed
         self._page = page
+        self._origin = origin
         self._clock = clock
         self._epoch = 0
         self._listings = {}
@@ -89,7 +90,7 @@ class ReaderSessions:
                 raise ReadUnavailable("too_many_sessions")
             page = await self._page(identity)
             self._check(actor, identity, epoch)
-            reader = PageReader(page)
+            reader = PageReader(page, origin=self._origin)
             if keyword is None:
                 result = await self._read(reader, "list-feeds", identity=identity)
             else:

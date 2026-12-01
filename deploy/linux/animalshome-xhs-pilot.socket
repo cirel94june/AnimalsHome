@@ -1,0 +1,13 @@
+[Unit]
+Description=Owner-only Rednote pilot local socket
+
+[Socket]
+ListenStream=/run/animalshome-xhs-pilot.sock
+SocketUser=root
+SocketGroup=aionshome
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=8
+
+[Install]
+WantedBy=sockets.target

@@ -16,7 +16,7 @@ class SessionsTests(unittest.IsolatedAsyncioTestCase):
         self.sessions = ReaderSessions(account=lambda:self.current,
             actor_allowed=lambda actor:actor in self.allowed, page=self.page, clock=lambda:self.now)
         self.readers = []
-        def factory(page):
+        def factory(page, **kwargs):
             reader=AsyncMock()
             note=NOTE if not self.readers else OTHER
             reader.read.return_value={"success":True,"feeds":[{"id":note,"title":"fixture","xsec_token":"private-example"}]}

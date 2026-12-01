@@ -1,0 +1,7 @@
+[Unit]
+Description=Bounded resources for dedicated Rednote pilot
+
+[Slice]
+MemoryMax=2G
+CPUQuota=150%
+TasksMax=260

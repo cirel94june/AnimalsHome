@@ -1,0 +1,11 @@
+[Unit]
+Description=Private Rednote HTTPS egress broker socket
+
+[Socket]
+ListenStream=/run/animalshome-xhs-egress.sock
+SocketUser=root
+SocketGroup=animalshome-xhs-pilot
+SocketMode=0660
+Accept=yes
+MaxConnections=24
+RemoveOnStop=yes

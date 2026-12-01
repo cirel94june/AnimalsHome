@@ -9,9 +9,11 @@ import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 ORIGIN = "https://www.xiaohongshu.com"
+REDNOTE_ORIGIN = "https://www.rednote.com"
+ALLOWED_ORIGINS = {ORIGIN, REDNOTE_ORIGIN}
 NOTE_ID = re.compile(r"[0-9a-f]{24}")
 TOKEN = re.compile(r"[A-Za-z0-9_+=/-]{1,512}")
-NOTE_PATH = re.compile(r"/(?:explore|search_result|discovery/item)/([0-9a-f]{24})")
+NOTE_PATH = re.compile(r"/(?:explore|search_result|discovery/item|(?:zh|en)/discovery/item)/([0-9a-f]{24})")
 LIST_PATHS = {"/explore", "/search_result"}
 MAX_NOTES = 20
 
@@ -29,12 +31,17 @@ SNAPSHOT = """() => {
     const first = (root, selector) => Array.from(root.querySelectorAll(selector)).find(visible);
     const text = (el, max) => el && visible(el) ? (el.innerText || '').trim().slice(0, max) : '';
     const challenge = first(document, '.captcha-container, .verify-container, .security-verification, [id="captcha"]');
-    const login = first(document, '.login-container, .login-modal');
+    const login = first(document, '.login-container, .login-modal, .xhs-overseas-login-host');
     const cards = [];
     for (const card of Array.from(document.querySelectorAll('section.note-item, .note-item')).slice(0, 100)) {
         if (!visible(card)) continue;
-        const link = Array.from(card.querySelectorAll('a[href]')).find(el => visible(el) &&
-            /^\\/(explore|search_result|discovery\\/item)\\/[0-9a-f]{24}(?:[?#]|$)/.test(el.getAttribute('href') || ''));
+        const link = Array.from(card.querySelectorAll('a[href]')).find(el => {
+            if (!visible(el)) return false;
+            try {
+                const u = new URL(el.getAttribute('href'), location.href);
+                return u.origin === location.origin && /^\\/(explore|search_result|discovery\\/item|(zh|en)\\/discovery\\/item)\\/[0-9a-f]{24}$/.test(u.pathname);
+            } catch (_) { return false; }
+        });
         if (!link) continue;
         cards.push({href: link.getAttribute('href'), title: text(first(card, '.title, .note-title'), 300),
             author: text(first(card, '.author .name, .author-name, .name'), 120)});
@@ -56,20 +63,22 @@ class ReadUnavailable(RuntimeError):
     """Fixed diagnostic only; never includes external response bodies."""
 
 
-def _url(value):
+def _url(value, origin=ORIGIN):
+    if origin not in ALLOWED_ORIGINS:
+        raise ReadUnavailable("invalid_origin")
     if not isinstance(value, str) or len(value) > 2048 or any(ord(c) < 33 for c in value) or "\\" in value:
         raise ReadUnavailable("invalid_page")
     try:
-        p = urlsplit(urljoin(ORIGIN, value))
+        p = urlsplit(urljoin(origin, value))
     except ValueError:
         raise ReadUnavailable("invalid_page") from None
-    if p.scheme != "https" or p.netloc != "www.xiaohongshu.com" or p.fragment:
+    if p.scheme != "https" or p.netloc != urlsplit(origin).netloc or p.fragment:
         raise ReadUnavailable("invalid_page")
     return p
 
 
-def _note_link(href):
-    p = _url(href)
+def _note_link(href, origin=ORIGIN):
+    p = _url(href, origin)
     match = NOTE_PATH.fullmatch(p.path)
     if not match:
         raise ReadUnavailable("invalid_note")
@@ -101,7 +110,7 @@ def _guard(snapshot):
         raise ReadUnavailable("login_required")
 
 
-def listing(snapshot, *, links=None):
+def listing(snapshot, *, links=None, origin=ORIGIN):
     _guard(snapshot)
     cards = snapshot.get("cards")
     if not isinstance(cards, list):
@@ -112,7 +121,7 @@ def listing(snapshot, *, links=None):
         if not isinstance(card, dict):
             continue
         try:
-            note_id, token, path, query = _note_link(card.get("href"))
+            note_id, token, path, query = _note_link(card.get("href"), origin)
         except ReadUnavailable:
             continue
         title = _text(card.get("title"), 300)
@@ -152,7 +161,10 @@ class PageReader:
     by this class. Instantiate once per confirmed browser session; discard on
     logout, account change or profile change. It never clicks or submits forms.
     """
-    def __init__(self, page):
+    def __init__(self, page, *, origin=ORIGIN):
+        if origin not in ALLOWED_ORIGINS:
+            raise ReadUnavailable("invalid_origin")
+        self.origin = origin
         self.page = page
         self._notes = {}
         self._lock = asyncio.Lock()
@@ -161,15 +173,19 @@ class PageReader:
         try:
             async with asyncio.timeout(25):
                 response = await self.page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                if response is not None and response.status in (401,403,429):
+                    raise ReadUnavailable("verification_required")
                 if response is None or response.status >= 400:
                     raise ReadUnavailable("page_unavailable")
                 # Allow a bounded amount of time for normal client rendering.
                 for attempt in range(8):
-                    final = _url(self.page.url)
+                    final = _url(self.page.url, self.origin)
+                    if final.path == '/login':
+                        raise ReadUnavailable("login_required")
                     if final.path != expected_path:
                         raise ReadUnavailable("unexpected_navigation")
                     snapshot = await self.page.evaluate(SNAPSHOT)
-                    if _url(self.page.url).path != expected_path:
+                    if _url(self.page.url, self.origin).path != expected_path:
                         raise ReadUnavailable("unexpected_navigation")
                     try:
                         return extractor(snapshot)
@@ -192,7 +208,7 @@ class PageReader:
                         raise ReadUnavailable("invalid_keyword")
                 query = "?" + urlencode({"keyword": keyword}) if operation == "search" else ""
                 links = {}
-                result = await self._read(ORIGIN + path + query, path, lambda value: listing(value, links=links))
+                result = await self._read(self.origin + path + query, path, lambda value: listing(value, links=links, origin=self.origin))
                 self._notes = links
                 return result
             if operation != "get-feed-detail" or not isinstance(note_id, str) or not NOTE_ID.fullmatch(note_id) or note_id not in self._notes:
@@ -200,7 +216,7 @@ class PageReader:
             path, params = self._notes[note_id]
             query = "?" + urlencode(params) if params else ""
             try:
-                return await self._read(ORIGIN + path + query, path, lambda value: detail(value, note_id))
+                return await self._read(self.origin + path + query, path, lambda value: detail(value, note_id))
             except ReadUnavailable:
                 self._notes = {}
                 raise
