@@ -229,4 +229,48 @@ class GroupStyleSessionTests(unittest.TestCase):
         self.assertEqual(p.thread_id, "tid")
         self.assertTrue(p.prompt.endswith(GROUP_TURN_STYLE))
         self.assertEqual(len(p.history), 3)
+
+    def test_resume_allows_dynamic_reaction_index_refresh(self):
+        from group_post import append_group_turn_style, GROUP_TURN_STYLE
+        first = context(row("first"))
+        old_index = "\n近期群消息表情索引（只供定位，不是新发言）：\n#1 小猫：旧消息"
+        append_group_turn_style(first, old_index)
+        meta = {}
+        s.begin(meta, "group-room", "group", 30)
+        p = plan(meta, first)
+        self.assertIsNotNone(p)
+        s.stage(meta, p, "tid", {"inputTokens":100,"outputTokens":5}, "answer")
+        self.assertTrue(s.confirm(meta, {"sender":"connor","room_id":"group-room","content":"answer"}, m(row("answer"))))
+
+        second = context(row("first"), row("answer"), row("next"))
+        new_index = "\n近期群消息表情索引（只供定位，不是新发言）：\n#1 小猫：更新后的消息"
+        append_group_turn_style(second, new_index)
+        meta = {}
+        s.begin(meta, "group-room", "group", 30)
+        p = plan(meta, second)
+
+        self.assertEqual(p.thread_id, "tid")
+        self.assertTrue(p.prompt.endswith(GROUP_TURN_STYLE + new_index))
+        self.assertEqual(len(p.history), 3)
+
+    def test_static_group_style_change_still_resets_thread(self):
+        import group_post
+        from group_post import append_group_turn_style
+        first = context(row("first"))
+        append_group_turn_style(first)
+        meta = {}
+        s.begin(meta, "group-room", "group", 30)
+        p = plan(meta, first)
+        s.stage(meta, p, "tid", {"inputTokens":100,"outputTokens":5}, "answer")
+        self.assertTrue(s.confirm(meta, {"sender":"connor","room_id":"group-room","content":"answer"}, m(row("answer"))))
+
+        second = context(row("first"), row("answer"), row("next"))
+        with patch.object(group_post, "GROUP_TURN_STYLE", group_post.GROUP_TURN_STYLE + " revised"):
+            append_group_turn_style(second)
+            meta = {}
+            s.begin(meta, "group-room", "group", 30)
+            p = plan(meta, second)
+
+        self.assertEqual(p.thread_id, "")
+        self.assertEqual(meta.get("codex_session_reason"), "fixed_context_changed")
         self.assertNotIn(row("first"), p.prompt)
