@@ -1,0 +1,45 @@
+name: Frontend regression
+on:
+  pull_request:
+  push:
+    branches:
+      - 'lucien/group-brief-edit-resend-20261201'
+      - 'lucien/group-brief-release-*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: aion-chat
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Linux test dependencies
+        id: dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2
+          grep -Evi '^(pywin32|pyncm)([=<>!~]|$)' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
+          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" "mcp==1.30.0" pytest playwright
+          python -m playwright install --with-deps chromium
+      - name: Check JavaScript syntax
+        run: node --check static/chatroom.js
+      - name: Run group frontend regression
+        run: node --test test_chatroom_voice_message_actions.js test_chatroom_markdown_messages.js test_chatroom_refresh_order.js
+      - name: Run isolated browser regression
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m pytest -q test_group_reaction_browser.py test_group_edit_resend_browser.py
+      - name: Run isolated backend regression
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python scripts/ci_group_regression.py

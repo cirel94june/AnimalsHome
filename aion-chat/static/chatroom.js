@@ -2981,7 +2981,7 @@ function crMsgMenuHtml(sender, msgId, opts = {}) {
   const actionHtml = opts.deleteOnly || sender === 'system'
     ? ''
     : sender === 'user'
-    ? `<button onclick="editChatroomMsg('${msgId}');closeMsgMenus()">\u7f16\u8f91</button>`
+    ? `<button onclick="editChatroomMsg('${msgId}');closeMsgMenus()">编辑并重发</button>`
     : `<button onclick="regenerateChatroomMsg('${msgId}');closeMsgMenus()">\u91cd\u65b0\u751f\u6210</button>`;
   return `
     <div class="msg-menu-wrap">
@@ -3758,9 +3758,10 @@ function editChatroomMsg(msgId) {
   row.classList.add('editing');
   bubble.innerHTML = `
     <textarea class="edit-textarea" id="edit_${msgId}"></textarea>
+    <div class="edit-resend-note">保存后会重新生成回复；若后面已有聊天，后续消息会被清除。</div>
     <div class="edit-actions">
       <button class="edit-cancel" onclick="cancelChatroomEdit()">取消</button>
-      <button class="edit-save" onclick="saveChatroomEdit('${msgId}')">确认</button>
+      <button class="edit-save" onclick="saveChatroomEdit('${msgId}')">保存并重发</button>
     </div>`;
   const ta = document.getElementById(`edit_${msgId}`);
   ta.value = msg.content || '';
@@ -3784,6 +3785,11 @@ async function saveChatroomEdit(msgId) {
   if (!ta || ta.disabled || !msg || !crCanEditMessage()) return;
   const content = ta.value.trim();
   if (!content) { toast('内容不能为空'); return; }
+  if (content === msg.content) { cancelChatroomEdit(); return; }
+  const hasLater = Object.values(crMessagesById).some(m =>
+    m && m.id !== msgId && (!m.room_id || m.room_id === currentRoom?.id)
+      && Number(m.created_at) > Number(msg.created_at));
+  if (hasLater && !window.confirm('编辑重发会删除这条消息之后的所有聊天（包括你和动物们的话），然后重新生成回复。确定继续吗？')) return;
   ta.disabled = true;
 
   if (_crControl.active || _crControl.retryStop) {
