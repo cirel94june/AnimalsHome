@@ -25,6 +25,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install Linux test dependencies
+        id: dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libportaudio2
@@ -36,4 +37,5 @@ jobs:
       - name: Run group frontend regression
         run: node --test test_chatroom_voice_message_actions.js test_chatroom_markdown_messages.js test_chatroom_refresh_order.js
       - name: Run isolated backend and browser regression
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python -m pytest -q test_test_discovery_safety.py test_group_post.py test_group_reaction_browser.py test_group_edit_resend_browser.py
