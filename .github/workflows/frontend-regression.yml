@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   regression:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -28,7 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libportaudio2
-          grep -vi '^pywin32' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
+          grep -Evi '^(pywin32|pyncm)([=<>!~]|$)' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
           python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" pytest playwright
           python -m playwright install --with-deps chromium
       - name: Check JavaScript syntax
