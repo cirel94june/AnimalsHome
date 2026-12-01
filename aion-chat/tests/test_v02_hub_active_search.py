@@ -70,3 +70,28 @@ def test_verified_identity_refuses_disabled_duplicate_and_stale_mapping(monkeypa
         h.verified_identity("connor",{})
     with pytest.raises(RuntimeError):
         h.verified_identity("missing",{})
+
+
+def test_current_lookup_does_not_mix_closed_or_archived_and_has_shared_budget(monkeypatch):
+    monkeypatch.setattr(h,"verified_identity",lambda actor,cfg:"lucien")
+    monkeypatch.setattr(h.bridge,"load_config",lambda:{})
+    monkeypatch.setattr(h.bridge,"_is_active",lambda cfg:True)
+    monkeypatch.setattr(h.bridge,"_owner_rest",lambda cfg:("http://localhost",{}))
+    sent=[]
+    async def post(base,headers,endpoint,body):
+        sent.append(body)
+        return [{"id":"active","status":"active","content":"current"},
+                {"id":"old","status":"archived","content":"old"},
+                {"id":"done","status":"active","resolved":True,"content":"completed"}]
+    monkeypatch.setattr(h,"_post",post)
+    def result(mid,*args,**kw):
+        return SimpleNamespace(memory_id=mid)
+    req=SimpleNamespace(query="topic",range_text="",date_text="",mode="relevant",source_id="",history=False,include_detail=False)
+    session=h.LookupSession("ai3")
+    for _ in range(h.MAX_HTTP_REQUESTS):
+        rows=asyncio.run(h.search("ai3",[req],result,session=session))
+        assert [r.memory_id for r in rows]==["hub:active"]
+    assert all(not b["include_history"] for b in sent)
+    with pytest.raises(RuntimeError,match="budget exhausted"):
+        asyncio.run(h.search("ai3",[req],result,session=session))
+    assert len(sent)==h.MAX_HTTP_REQUESTS
