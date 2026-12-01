@@ -18,7 +18,7 @@ function harness() {
     console, window: {}, Date, setTimeout, clearTimeout,
     localStorage: { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) },
     api: async (url, options) => url === '/rooms' ? [room] : new Promise(resolve => pending.push({ url, options, resolve })),
-    renderRoomList() {}, updateHeaderActions() {}, switchTab() {}, scrollToBottom() {},
+    crMarkRoomRead() {}, renderRoomList() {}, updateHeaderActions() {}, switchTab() {}, scrollToBottom() {},
     renderMessages(msgs) {
       ctx.crRenderedRoomId = ctx.currentRoom.id;
       ctx.crMessagesById = Object.fromEntries(msgs.map(m => [m.id, m]));
