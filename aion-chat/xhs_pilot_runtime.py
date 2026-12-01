@@ -87,15 +87,20 @@ class RednoteRuntime:
             if driver:
                 await asyncio.wait_for(driver.stop(),8)
 
-    @staticmethod
-    def _site(page):
+    def _site(self,page,*,allow_auth=False):
         p=urlsplit(page.url)
-        if p.scheme!="https" or p.netloc!="www.rednote.com":
+        allowed={"www.rednote.com"}
+        # The owner QR flow may return through Rednote's explicitly
+        # allowlisted authentication subdomain. Never generalize this to
+        # every network-allowed CDN/API host or to arbitrary redirects.
+        if allow_auth and "as.rednote.com" in self.hosts:
+            allowed.add("as.rednote.com")
+        if p.scheme!="https" or p.netloc not in allowed:
             raise ReadUnavailable("unexpected_navigation")
         return p.path
 
-    async def _markers(self,page):
-        self._site(page)
+    async def _markers(self,page,*,allow_auth=False):
+        self._site(page,allow_auth=allow_auth)
         m=await page.evaluate(VERIFY_MARKERS)
         if m["challenge"]:
             raise ReadUnavailable("verification_required")
@@ -161,8 +166,8 @@ class RednoteRuntime:
         # HOME in a separate page and checking its own-profile navigation.
         # Keep origin and challenge checks on the pending tab.
         if page.url != "about:blank":
-            self._site(page)
-            await self._markers(page)
+            self._site(page,allow_auth=True)
+            await self._markers(page,allow_auth=True)
         check=None
         try:
             check=await self.context.new_page()

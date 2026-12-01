@@ -90,3 +90,35 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
         await self._route_verification_pages('<div class="captcha-container" style="position:fixed;inset:0">verify</div>')
         with self.assertRaisesRegex(ReadUnavailable,"verification_required"):
             await self.runtime.verify(self.page)
+
+    async def test_allowlisted_auth_subdomain_redirect_is_accepted_for_verification(self):
+        account="0123456789abcdef01234567"
+        await self._route_verification_pages(
+            f'<nav><a href="/user/profile/{account}">Me</a></nav>')
+        self.runtime.hosts=frozenset({"www.rednote.com","as.rednote.com"})
+        async def auth_route(request):
+            await request.fulfill(status=200,content_type="text/html",body="<main>authorization complete</main>")
+        await self.ctx.route("https://as.rednote.com/**",auth_route)
+        await self.page.goto("https://as.rednote.com/login/complete")
+        self.assertEqual(await self.runtime.verify(self.page),account)
+        self.assertEqual(self.page.url,"https://as.rednote.com/login/complete")
+
+    async def test_auth_subdomain_is_rejected_when_not_in_network_allowlist(self):
+        await self._route_verification_pages(
+            '<nav><a href="/user/profile/0123456789abcdef01234567">Me</a></nav>')
+        async def auth_route(request):
+            await request.fulfill(status=200,content_type="text/html",body="<main>authorization complete</main>")
+        await self.ctx.route("https://as.rednote.com/**",auth_route)
+        await self.page.goto("https://as.rednote.com/login/complete")
+        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation"):
+            await self.runtime.verify(self.page)
+
+    async def test_domestic_origin_is_not_implicitly_trusted_for_qr_callback(self):
+        await self._route_verification_pages(
+            '<nav><a href="/user/profile/0123456789abcdef01234567">Me</a></nav>')
+        async def domestic_route(request):
+            await request.fulfill(status=200,content_type="text/html",body="<main>callback</main>")
+        await self.ctx.route("https://www.xiaohongshu.com/**",domestic_route)
+        await self.page.goto("https://www.xiaohongshu.com/login/complete")
+        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation"):
+            await self.runtime.verify(self.page)
