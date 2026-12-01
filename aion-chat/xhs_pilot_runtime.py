@@ -87,7 +87,7 @@ class RednoteRuntime:
             if driver:
                 await asyncio.wait_for(driver.stop(),8)
 
-    def _site(self,page,*,allow_auth=False):
+    def _site(self,page,*,allow_auth=False,diagnostic=None):
         p=urlsplit(page.url)
         allowed={"www.rednote.com"}
         # The owner QR flow may return through Rednote's explicitly
@@ -96,11 +96,18 @@ class RednoteRuntime:
         if allow_auth and "as.rednote.com" in self.hosts:
             allowed.add("as.rednote.com")
         if p.scheme!="https" or p.netloc not in allowed:
+            if diagnostic:
+                known={"www.rednote.com":"www_rednote_com",
+                       "as.rednote.com":"as_rednote_com",
+                       "www.xiaohongshu.com":"www_xiaohongshu_com",
+                       "pages.xiaohongshu.com":"pages_xiaohongshu_com"}
+                host=known.get(p.hostname,"other_host")
+                raise ReadUnavailable(f"unexpected_navigation_{diagnostic}_{host}")
             raise ReadUnavailable("unexpected_navigation")
         return p.path
 
-    async def _markers(self,page,*,allow_auth=False):
-        self._site(page,allow_auth=allow_auth)
+    async def _markers(self,page,*,allow_auth=False,diagnostic=None):
+        self._site(page,allow_auth=allow_auth,diagnostic=diagnostic)
         m=await page.evaluate(VERIFY_MARKERS)
         if m["challenge"]:
             raise ReadUnavailable("verification_required")
@@ -166,8 +173,8 @@ class RednoteRuntime:
         # HOME in a separate page and checking its own-profile navigation.
         # Keep origin and challenge checks on the pending tab.
         if page.url != "about:blank":
-            self._site(page,allow_auth=True)
-            await self._markers(page,allow_auth=True)
+            self._site(page,allow_auth=True,diagnostic="pending")
+            await self._markers(page,allow_auth=True,diagnostic="pending")
         check=None
         try:
             check=await self.context.new_page()
@@ -177,7 +184,11 @@ class RednoteRuntime:
             if response.status>=400:
                 raise ReadUnavailable("account_unverified")
             for _ in range(6):
-                m=await self._markers(check)
+                # The HOME verification tab can itself traverse the same
+                # explicitly allowlisted auth callback host after QR approval.
+                # Trust remains exact-host + HTTPS + network allowlist; identity
+                # is still accepted only from the visible own-profile control.
+                m=await self._markers(check,allow_auth=True,diagnostic="home_check")
                 if m["login"]:
                     raise ReadUnavailable("login_required")
                 identities=await check.evaluate(OWN_NAV)

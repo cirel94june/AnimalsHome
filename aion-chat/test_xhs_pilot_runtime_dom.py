@@ -110,7 +110,7 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
             await request.fulfill(status=200,content_type="text/html",body="<main>authorization complete</main>")
         await self.ctx.route("https://as.rednote.com/**",auth_route)
         await self.page.goto("https://as.rednote.com/login/complete")
-        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation"):
+        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation_pending_as_rednote_com"):
             await self.runtime.verify(self.page)
 
     async def test_domestic_origin_is_not_implicitly_trusted_for_qr_callback(self):
@@ -121,4 +121,39 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
         await self.ctx.route("https://www.xiaohongshu.com/**",domestic_route)
         await self.page.goto("https://www.xiaohongshu.com/login/complete")
         with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation"):
+            await self.runtime.verify(self.page)
+
+    async def _route_home_auth_redirect(self, *, auth_allowed):
+        await self.ctx.unroute("**/*")
+        account="0123456789abcdef01234567"
+        async def route(request):
+            from urllib.parse import urlsplit
+            u=urlsplit(request.request.url)
+            if u.scheme=="https" and u.netloc=="www.rednote.com" and u.path=="/login":
+                return await request.fulfill(status=200,content_type="text/html",body=HTML)
+            if u.scheme=="https" and u.netloc=="as.rednote.com" and u.path=="/authorized/home":
+                body=f'<nav><a href="/user/profile/{account}">Me</a></nav>'
+                return await request.fulfill(status=200,content_type="text/html",body=body)
+            return await request.abort()
+        await self.ctx.route("**/*",route)
+        self.runtime.hosts=frozenset({"www.rednote.com","as.rednote.com"} if auth_allowed else {"www.rednote.com"})
+        self.runtime.context=self.ctx
+        await self.page.goto(LOGIN)
+        check=await self.ctx.new_page()
+        original_goto=check.goto
+        async def goto_auth(_url,**kwargs):
+            return await original_goto("https://as.rednote.com/authorized/home",**kwargs)
+        check.goto=goto_auth
+        async def new_page():
+            return check
+        self.runtime.context.new_page=new_page
+        return account
+
+    async def test_home_verification_tab_accepts_allowlisted_auth_redirect(self):
+        account=await self._route_home_auth_redirect(auth_allowed=True)
+        self.assertEqual(await self.runtime.verify(self.page),account)
+
+    async def test_home_verification_tab_rejects_auth_redirect_missing_from_allowlist(self):
+        await self._route_home_auth_redirect(auth_allowed=False)
+        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation_home_check_as_rednote_com"):
             await self.runtime.verify(self.page)
