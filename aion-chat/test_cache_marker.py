@@ -459,3 +459,44 @@ def test_group_turn_style_preserves_original_cache_breakpoints():
         after, new_markers = ai_providers._cache_breakpoint(actual)
         assert old_markers == new_markers
         assert after[:-1] == before
+
+
+def test_mutable_profile_never_changes_fixed_ability_prefix_for_any_actor(monkeypatch):
+    import context_builder
+    import post_sentinel
+
+    async def items(*a, **k):
+        return [{"name": "test", "text": "test"}]
+    monkeypatch.setattr(context_builder, "build_capability_prompt_items", items)
+    monkeypatch.setattr(context_builder, "format_ability_block", lambda items: "[系统能力]\n点歌")
+    monkeypatch.setattr(context_builder, "is_capability_enabled", lambda name: False)
+    monkeypatch.setattr(context_builder, "get_device_context_for_prompt", lambda: "")
+    monkeypatch.setattr(context_builder, "build_cli_file_storage_text", lambda key: "")
+    profile = ["first"]
+    async def profile_parts():
+        return "【用户画像】\n" + profile[0], "【当前状态】\nstate"
+    monkeypatch.setattr(post_sentinel, "build_context_parts", profile_parts)
+
+    for who in ("aion", "connor", "ai3"):
+        def build(value):
+            profile[0] = value
+            block = asyncio.run(context_builder.build_ability_block("test", who=who))
+            head, tail = block.split(LIVE)
+            assert "点歌" in head and value not in head
+            assert value in tail and "state" in tail
+            messages = [
+                {"role":"user","content":"persona"},
+                {"role":"assistant","content":"ack"},
+                {"role":"user","content":block,"_context":"abilities"},
+                {"role":"assistant","content":"ack"},
+                {"role":"user","content":"[历史记录说明]","_context":"history"},
+                {"role":"user","content":"history"},
+                {"role":"user","content":"current"},
+            ]
+            ordered = ai_providers._cache_friendly_order(messages)
+            marked, indices = ai_providers._cache_breakpoint(ordered)
+            assert indices
+            assert value in _full_text(ordered)
+            assert value not in _cached_prefix(marked)
+            return _cached_prefix(marked)
+        assert build("first-profile") == build("second-profile")
