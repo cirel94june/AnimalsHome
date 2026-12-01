@@ -220,6 +220,7 @@ def test_every_group_context_carries_the_private_matters_rule(monkeypatch):
     text = "\n".join(m["content"] for m in built)
     assert "PRIVATE_SENTINEL" in text and "亲密关系" in text
     assert "日常闲聊有话就说" in text and "不设硬性字数限制" in text
+    assert "默认合计3～5句以内" in text
 
 
 def test_group_style_does_not_leak_into_private_or_moment_rules():
@@ -240,7 +241,7 @@ def test_turn_style_is_transient_and_idempotent():
     assert messages[:-1] == expected and original == expected
     assert messages[-1]["_context"] == "group_turn_style"
     assert messages[-1]["content"] == group_post.GROUP_TURN_STYLE
-    assert "可以连续发几个短气泡" in messages[-1]["content"]
+    assert "默认一轮控制在3～5句以内" in messages[-1]["content"]
     assert "不限字数" in messages[-1]["content"]
 
 
@@ -259,3 +260,13 @@ def test_group_style_at_generation_boundary_only():
                        and x.test.id == "group" and calls[0] in list(ast.walk(x))
                        for x in ast.walk(node))
     assert "GROUP_TURN_STYLE" not in group_post.moment_privacy_rule("用户")
+
+
+def test_group_user_edit_resend_is_discoverable_and_warns_before_replacing_history():
+    from pathlib import Path
+    js = (Path(__file__).parent / "static" / "chatroom.js").read_text(encoding="utf-8")
+    html = (Path(__file__).parent / "static" / "chatroom.html").read_text(encoding="utf-8")
+    assert "编辑并重发" in js and "保存并重发" in js
+    assert "window.confirm('编辑重发会删除这条消息之后的所有聊天" in js
+    assert "if (content === msg.content)" in js
+    assert "20261201-edit-resend" in html

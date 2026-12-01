@@ -25,7 +25,7 @@ function loadMessageRenderer() {
     functionBlock(source, 'function crMsgMenuHtml', 'function crCanRateAiMsg'),
     functionBlock(source, 'function crMsgSenderLineHtml', 'function crEnsureMsgMenu'),
     functionBlock(source, 'function crBubbleUnitHtml', 'function crRenderMessageItems'),
-    functionBlock(source, 'function msgHTML', 'let crMsgFeedbackPopover'),
+    functionBlock(source, 'function msgHTML', 'let crReactionPopover'),
   ].join('\n');
 
   const context = {
@@ -35,6 +35,8 @@ function loadMessageRenderer() {
       connor: '/avatar-connor.png',
     },
     crMemoryRecordMsgIds: new Set(),
+    currentRoom: { type: 'connor_1v1' },
+    crIsSeat: () => false,
     crName: sender => ({ user: 'Test User', aion: 'Primary AI', connor: 'Second AI' })[sender],
     crStripWishFulfillmentMarker: value => value,
     crWithWishFallbackAttachments: message => message.attachments || [],
