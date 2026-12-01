@@ -155,12 +155,13 @@ class RednoteRuntime:
             raise ReadUnavailable("login_frame_unavailable") from None
 
     async def verify(self,page):
-        # The pending login page must finish normally. A confirmed profile is
-        # reopened on a blank page and checked using a separate normal page.
+        # QR approval may update the shared browser profile while the
+        # original login tab remains on /login. The pathname alone is not
+        # proof of failure: verify the same persistent context by opening
+        # HOME in a separate page and checking its own-profile navigation.
+        # Keep origin and challenge checks on the pending tab.
         if page.url != "about:blank":
-            path=self._site(page)
-            if path=="/login":
-                raise ReadUnavailable("login_required")
+            self._site(page)
             await self._markers(page)
         check=None
         try:

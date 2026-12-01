@@ -53,3 +53,40 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
         await self.page.evaluate("()=>history.pushState({},'', '/explore')")
         with self.assertRaisesRegex(ReadUnavailable,"login_frame_unavailable"):
             await self.runtime.login_frame(self.page)
+
+    async def _route_verification_pages(self, home_html):
+        await self.ctx.unroute("**/*")
+        async def route(request):
+            from urllib.parse import urlsplit
+            parsed=urlsplit(request.request.url)
+            if parsed.scheme=="https" and parsed.netloc=="www.rednote.com" and parsed.path.rstrip("/")=="/login":
+                return await request.fulfill(status=200,content_type="text/html",body=HTML)
+            if parsed.scheme=="https" and parsed.netloc=="www.rednote.com" and parsed.path.rstrip("/")=="/explore":
+                return await request.fulfill(status=200,content_type="text/html",body=home_html)
+            return await request.abort()
+        await self.ctx.route("**/*",route)
+        self.runtime.context=self.ctx
+        await self.page.goto(LOGIN)
+
+    async def test_qr_approval_can_finish_while_original_tab_stays_on_login(self):
+        account="0123456789abcdef01234567"
+        await self._route_verification_pages(
+            f'<nav><a href="/user/profile/{account}">Me</a></nav>')
+        self.assertEqual(await self.runtime.verify(self.page),account)
+        self.assertEqual(self.page.url,LOGIN)
+
+    async def test_pending_login_without_approval_is_rejected_by_home_check(self):
+        await self._route_verification_pages('<div class="xhs-overseas-login-host">login required</div>')
+        with self.assertRaisesRegex(ReadUnavailable,"login_required"):
+            await self.runtime.verify(self.page)
+        self.assertEqual(self.page.url,LOGIN)
+
+    async def test_unrecognized_profile_navigation_fails_closed(self):
+        await self._route_verification_pages('<nav><a href="/user/profile/not-a-valid-id">Me</a></nav>')
+        with self.assertRaisesRegex(ReadUnavailable,"account_unverified"):
+            await self.runtime.verify(self.page)
+
+    async def test_verification_challenge_on_home_fails_closed(self):
+        await self._route_verification_pages('<div class="captcha-container" style="position:fixed;inset:0">verify</div>')
+        with self.assertRaisesRegex(ReadUnavailable,"verification_required"):
+            await self.runtime.verify(self.page)
