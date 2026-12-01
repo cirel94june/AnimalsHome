@@ -36,4 +36,4 @@ jobs:
       - name: Run group frontend regression
         run: node --test test_chatroom_voice_message_actions.js test_chatroom_markdown_messages.js test_chatroom_refresh_order.js
       - name: Run isolated backend and browser regression
-        run: python -m pytest -q test_test_discovery_safety.py test_group_post.py test_group_reaction_browser.py
+        run: python -m pytest -q test_test_discovery_safety.py test_group_post.py test_group_reaction_browser.py test_group_edit_resend_browser.py
