@@ -61,6 +61,10 @@ def fake_hub():
         if chat_id:
             args["chat_id"] = chat_id
         CALLS.append(("capture", args))
+        if HUB_STATE.get("raw_fail"):
+            return json.dumps({"status": "error", "error": "raw_vault_write_failed"})
+        if HUB_STATE.get("bad_ack"):
+            return json.dumps({"status": "unexpected"})
         # 和真 Hub 一样：同一位 AI + 同一个 event_id 只记一次
         if event_id and (source_ai, event_id) in STORED_IDS:
             return json.dumps({"status": "duplicate", "raw_event_id": 1})
@@ -321,6 +325,36 @@ def test_capture_survives_hub_outage_and_is_resent_later(fake_hub, isolated_conf
     assert asyncio.run(bridge.drain_outbox()) == 2
     assert [c[1]["user_message"] for c in CALLS if c[0] == "capture"] == ["我到家了", "第二句"]
     assert _rows() == []
+
+
+def test_raw_vault_failure_ack_keeps_outbox_pending_and_retries(fake_hub, isolated_config):
+    _write(isolated_config, enabled=True, url=fake_hub)
+    HUB_STATE["raw_fail"] = True
+    assert asyncio.run(bridge.capture_turn("aion", "原文暂时写不进去", "嗯")) is False
+    assert _rows() == [("原文暂时写不进去", "pending", 1)]
+    assert STORED == []
+
+    HUB_STATE["raw_fail"] = False
+    bridge._cooldown_until["write"] = 0.0
+    _make_due()
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    assert _rows() == []
+    assert STORED == ["原文暂时写不进去"]
+
+
+def test_unknown_capture_ack_is_not_treated_as_delivery(fake_hub, isolated_config):
+    _write(isolated_config, enabled=True, url=fake_hub)
+    HUB_STATE["bad_ack"] = True
+    assert asyncio.run(bridge.capture_turn("aion", "回执不认识", "嗯")) is False
+    assert _rows() == [("回执不认识", "pending", 1)]
+    assert STORED == []
+
+    HUB_STATE["bad_ack"] = False
+    bridge._cooldown_until["write"] = 0.0
+    _make_due()
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    assert _rows() == []
+    assert STORED == ["回执不认识"]
 
 
 def test_capture_that_may_have_arrived_is_resent_and_hub_dedupes(fake_hub, isolated_config):
