@@ -97,11 +97,14 @@ class RednoteRuntime:
             allowed.add("as.rednote.com")
         if p.scheme!="https" or p.netloc not in allowed:
             if diagnostic:
-                known={"www.rednote.com":"www_rednote_com",
-                       "as.rednote.com":"as_rednote_com",
-                       "www.xiaohongshu.com":"www_xiaohongshu_com",
-                       "pages.xiaohongshu.com":"pages_xiaohongshu_com"}
-                host=known.get(p.hostname,"other_host")
+                # Report only a normalized hostname label (never path, query,
+                # fragment, cookies, or page contents). This is diagnostic
+                # only: it does not add the host to the navigation allowlist.
+                raw_host=p.hostname or ""
+                if not re.search(r"[a-z]",raw_host.lower()):
+                    host="ip_address" if raw_host else "unknown_host"
+                else:
+                    host=re.sub(r"[^a-z]+","_",raw_host.lower()).strip("_")[:28] or "unknown_host"
                 raise ReadUnavailable(f"unexpected_navigation_{diagnostic}_{host}")
             raise ReadUnavailable("unexpected_navigation")
         return p.path

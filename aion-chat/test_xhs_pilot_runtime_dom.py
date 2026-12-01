@@ -120,7 +120,7 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
             await request.fulfill(status=200,content_type="text/html",body="<main>callback</main>")
         await self.ctx.route("https://www.xiaohongshu.com/**",domestic_route)
         await self.page.goto("https://www.xiaohongshu.com/login/complete")
-        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation"):
+        with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation_pending_www_xiaohongshu_com"):
             await self.runtime.verify(self.page)
 
     async def _route_home_auth_redirect(self, *, auth_allowed):
@@ -157,3 +157,16 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
         await self._route_home_auth_redirect(auth_allowed=False)
         with self.assertRaisesRegex(ReadUnavailable,"unexpected_navigation_home_check_as_rednote_com"):
             await self.runtime.verify(self.page)
+
+    async def test_unlisted_auth_host_is_reported_without_url_path_or_query(self):
+        async def unknown_route(request):
+            await request.fulfill(status=200,content_type="text/html",body="<main>callback</main>")
+        await self.ctx.route("https://passport.xiaohongshu.com/**",unknown_route)
+        await self.page.goto("https://passport.xiaohongshu.com/oauth/callback?token=DO_NOT_LEAK")
+        with self.assertRaises(ReadUnavailable) as caught:
+            await self.runtime.verify(self.page)
+        message=str(caught.exception)
+        self.assertEqual(message,"unexpected_navigation_pending_passport_xiaohongshu_com")
+        self.assertNotIn("callback",message)
+        self.assertNotIn("DO_NOT_LEAK",message)
+        self.assertNotIn("https://",message)
