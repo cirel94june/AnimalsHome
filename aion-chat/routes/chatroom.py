@@ -2126,6 +2126,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     import hub_active_search
     hub_private = False
     hub_session = None
+    hub_lookup_failed = False
     if hub_active_search.enabled():
         # Resolve identity from the actual room before selecting ANY lookup.
         # A missing/invalid room or DB failure must not fall back to local history.
@@ -2154,6 +2155,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         )
         memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
+        hub_lookup_failed = hub_private
         memory_context = (
             "[主动记忆搜索回执]\n"
             f"原始问题：{original_question[:500]}\n"
@@ -2185,7 +2187,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
             {"role": "user", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"},
             {"role": "assistant", "content": "收到，我会记住你的信息。"},
         ])
-    ability_block = "" if is_seat else await build_ability_block(  # 座位追加回复里不执行别的指令
+    ability_block = "" if is_seat or hub_private else await build_ability_block(  # 座位追加回复里不执行别的指令
         user_name,
         who=actor,
         model_key=model_key,
@@ -2237,7 +2239,9 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         return full_text
 
     try:
-        if hub_private and hub_session is None:
+        if hub_lookup_failed:
+            full_text = "这次记忆检索暂时不可用，我还不能确认这个细节。"
+        elif hub_private and hub_session is None:
             full_text = "暂时无法确认当前记忆身份，这次没有继续检索。"
         else:
             full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question,
@@ -2268,14 +2272,15 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         if full_text.strip():
             await _save_msg(room_id, actor, full_text, msg_id=reply_msg_id, usage_meta=usage_meta, auto_tts=False)
         return
-    from schedule import _process_background_reply_commands
-    full_text = await _process_background_reply_commands(
-        full_text,
-        target={"type": "chatroom", "room_id": room_id},
-        conv_id=None,
-        sender=actor,
-        ai_msg_id=reply_msg_id,
-    )
+    if not hub_private:
+        from schedule import _process_background_reply_commands
+        full_text = await _process_background_reply_commands(
+            full_text,
+            target={"type": "chatroom", "room_id": room_id},
+            conv_id=None,
+            sender=actor,
+            ai_msg_id=reply_msg_id,
+        )
     full_text = _normalize_cli_bubble_breaks(
         _visible_chatroom_text(full_text), model_key
     )
