@@ -19,5 +19,5 @@ pywin32
 psutil
 akshare
 chinese-calendar
-mcp
+mcp<2
 cryptography
