@@ -21,6 +21,7 @@ class PilotUITests(unittest.IsolatedAsyncioTestCase):
         self.pending=False
         self.deny=False
         self.qr=False
+        self.candidate_error=None
         self.errors=[]
         self.page.on("pageerror",lambda e:self.errors.append(str(e)))
         async def route(r):
@@ -38,7 +39,10 @@ class PilotUITests(unittest.IsolatedAsyncioTestCase):
             if op=="status":v={"confirmed":self.confirmed,"paused":False,"pending":self.pending,"expires_in":300 if self.pending else 0}
             elif op=="start":self.pending=True;v={"status":"pending","expires_in":300,"qr_selected":self.qr}
             elif op=="frame":v={"png":PNG}
-            elif op=="candidate":v={"account_id":"fixture_account","confirmation":"fixture_token"}
+            elif op=="candidate":
+                if self.candidate_error:
+                    return await r.fulfill(status=200,json={"ok":False,"error":self.candidate_error})
+                v={"account_id":"fixture_account","confirmation":"fixture_token"}
             elif op=="confirm":self.pending=False;self.confirmed=True;v={"status":"confirmed"}
             elif op=="cancel":self.pending=False;v={"status":"cancelled"}
             elif op=="list":v={"feeds":[{"id":"a"*24,"title":"<img src=x onerror=alert(1)>","author":"测试作者"}],"handle":"fixture_handle"}
@@ -93,3 +97,18 @@ class PilotUITests(unittest.IsolatedAsyncioTestCase):
         for id in ("start","frameBtn","candidate","confirm","list"):
             self.assertTrue(await self.page.locator("#"+id).is_disabled())
         self.assertEqual([x[0] for x in self.calls],["status"])
+
+    async def test_candidate_error_shows_backend_code_and_keeps_pending_retry(self):
+        await self.open()
+        await self.click("start")
+        self.candidate_error="unexpected_navigation"
+        await self.click("candidate")
+        self.assertIn("跳转到了尚未获准识别的地址",await self.page.locator("#state").inner_text())
+        self.assertIn("原因代码：unexpected_navigation",await self.page.locator("#state").inner_text())
+        self.assertIn("等待本人登录确认",await self.page.locator("#statusText").inner_text())
+        self.assertTrue(await self.page.locator("#candidate").is_enabled())
+        self.assertTrue(await self.page.locator("#confirm").is_disabled())
+        self.candidate_error="unknown_safe_code"
+        await self.click("candidate")
+        self.assertIn("原因代码：unknown_safe_code",await self.page.locator("#state").inner_text())
+        self.assertTrue(await self.page.locator("#candidate").is_enabled())
