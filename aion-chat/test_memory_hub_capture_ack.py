@@ -21,7 +21,7 @@ def _row():
     conn.execute(
         "INSERT INTO outbox VALUES (?,?,?,?,?,?,?,?,?)",
         ("capture", "", "private", "aionshome", "evt-1", "chat-1",
-         "lucien", "蓝色星星", "我记得"),
+         "lucien", "跨平台测试词", "我记得"),
     )
     conn.commit()
     return conn, conn.execute("SELECT * FROM outbox").fetchone()
