@@ -6,11 +6,19 @@ fails explicitly; this is not a replacement implementation of the SDK.
 import importlib.util
 import sys
 import types
-from unittest.mock import Mock
+from functools import wraps
 
 
 def unavailable(*args, **kwargs):
     raise AssertionError("Group regression attempted to call the external music SDK")
+
+
+def blocked_decorator(func):
+    # Declaring a decorated API is harmless; invoking it is not.
+    @wraps(func)
+    def blocked(*args, **kwargs):
+        return unavailable(*args, **kwargs)
+    return blocked
 
 
 def install_music_stub():
@@ -22,7 +30,7 @@ def install_music_stub():
     root.GetCurrentSession = unavailable
     apis = types.ModuleType("pyncm.apis")
     apis.__path__ = []
-    apis.WeapiCryptoRequest = unavailable
+    apis.WeapiCryptoRequest = blocked_decorator
     root.apis = apis
     sys.modules[root.__name__] = root
     sys.modules[apis.__name__] = apis
