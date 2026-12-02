@@ -66,15 +66,15 @@
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
     $('resultCount').textContent = rows.length + ' 条线路报价';
-    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '按站点、模型、分组逐条比较；未核实的单价排在末尾。';
+    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '每条卡片代表一个站点＋模型 ID＋分组；先确认配置与权限，再比较真实口粮成本。未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
     $('marketResults').innerHTML = cards.slice(0,state.shown).map(groupRows => {
       const first = groupRows[0];
       const provider = providerById(first.provider_id);
-      const status = provider.status === 'ok' ? '价格目录已更新' : provider.status === 'stale' ? '显示旧报价' : '价格暂不可读';
+      const status = provider.status === 'ok' ? '公开价格目录已更新' : provider.status === 'stale' ? '显示旧报价，需复核' : '价格暂不可读';
       const monitorPill = first.monitor ? '<span class="market-pill status-' + esc(first.monitor.status) + '">' + esc(first.monitor.label || '已监控') + '</span>' : (provider.monitor_status === 'ok' ? '<span class="market-pill warn">未匹配监控</span>' : '');
       const pills = [
-        first.configured ? '<span class="market-pill good">已配置同名模型（分组未核实）</span>' : '',
+        first.configured ? '<span class="market-pill good">本机已配置同名模型 · 分组权限待核实</span>' : '<span class="market-pill warn">本机尚未配置</span>',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
         monitorPill,
         ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')

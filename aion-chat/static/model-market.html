@@ -16,9 +16,9 @@
   </header>
   <main class="page-content market-content">
     <section class="market-hero">
-      <div class="market-eyebrow">MODEL MARKET · READ ONLY</div>
-      <h1>先找模型，再挑线路。</h1>
-      <p>同一个模型横向比较不同中转站、不同分组的站点报价。先把价格和计费方式摆在一起，不让小猫挨个翻网页。</p>
+      <div class="market-eyebrow">ANIMALSHOME · FEED MARKET</div>
+      <h1>口粮超市：先看能不能吃，再比哪家划算。</h1>
+      <p>同一模型跨站、跨分组比价。已配置、分组待核实、尚未配置和公开监控状态分开显示；没有真实调用证据时，不冒充“放心吃”。</p>
       <div class="market-summary" id="marketSummary">
         <div><strong id="providerCount">—</strong><span>价格来源</span></div>
         <div><strong id="modelCount">—</strong><span>模型分组报价</span></div>
@@ -46,12 +46,12 @@
         <label class="market-filter"><span>价格口径</span><select id="currencyFilter"><option value="cny">人民币充值参考价</option><option value="nominal">名义美元额度价</option></select></label>
         <label class="market-filter"><span>按价格排序</span><select id="priceSort"><option value="input-asc">输入：低到高</option><option value="input-desc">输入：高到低</option><option value="output-asc">输出：低到高</option><option value="output-desc">输出：高到低</option><option value="cache_read-asc">缓存读：低到高</option><option value="cache_read-desc">缓存读：高到低</option><option value="cache_write-asc">缓存写：低到高</option><option value="cache_write-desc">缓存写：高到低</option><option value="request-asc">每次：低到高</option><option value="request-desc">每次：高到低</option></select></label>
         <label class="market-filter"><span>所选单价最高不超过（选定币种）</span><input id="maxPrice" type="number" min="0" step="any" inputmode="decimal" placeholder="不限"></label>
-        <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看我已配置的同名模型</span></label>
+        <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看已配置同名模型（分组权限仍需核实）</span></label>
       </div>
     </section>
     <section class="market-results-section">
       <div class="market-results-heading">
-        <div><h2>报价结果</h2><p id="resultCaption">正在读取公开价格目录…</p></div>
+        <div><h2>口粮比价结果</h2><p id="resultCaption">正在读取公开价格目录…</p></div>
         <span class="market-result-count" id="resultCount">—</span>
       </div>
       <div id="marketError" class="market-error" hidden></div>
@@ -75,8 +75,8 @@
       </div>
     </section>
     <aside class="market-disclaimer">
-      <strong>先说明两件事</strong>
-      <p>「价格目录有收录」不代表模型此刻一定能成功调用。公开监控链接会单独打开；实时模型状态尚未全部接入；已配置指同地址同模型名，不代表已购买对应分组。</p>
+      <strong>口粮状态怎么判断</strong>
+      <p>“已配置同名模型”只表示本机存在相同站点地址和模型 ID 的配置，不证明 Key 有权访问该分组，也不证明当前调用成功。公开监控是站方数据，不等于你的 Key 实测。</p>
       <p>普通按量、按次及可完整识别的单档计费公式已计算分组单价。人民币使用站点公开充值参考价，不含个人充值优惠、订阅或专属分组倍率。自定义积分或缺少公开换算的站点只显示名义美元额度价；复杂阶梯价、未知、旧报价不参与当前单价排序及价格上限筛选。</p>
       <p>此页面只读取固定名单里的公开价格目录，不发送聊天请求、不读取或保存中转站密码和 Cookie，也不会切换动物当前线路。</p>
     </aside>
