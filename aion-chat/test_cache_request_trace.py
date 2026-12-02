@@ -125,3 +125,34 @@ def test_real_stream_records_accepted_payload_after_fallback(tmp_path, monkeypat
     output = json.dumps(recent)
     for secret in ('synthetic-persona', 'synthetic-secret', 'trace.invalid', 'do-not-retain'):
         assert secret not in output
+
+def test_content_prefix_distinguishes_moving_marker_from_changed_history(monkeypatch):
+    monkeypatch.setattr(trace, '_PREVIOUS', {})
+    def probe(mark, history="old history", media="image-A"):
+        messages = [
+            {"role": "system", "content": "synthetic persona"},
+            {"role": "user", "content": "[历史记录说明] synthetic"},
+            {"role": "user", "content": history},
+            {"role": "user", "content": [{"type":"text","text":"image"},
+                                        {"type":"image_url","image_url":{"url":media}}]},
+            {"role": "user", "content": "latest"},
+        ]
+        if mark == 2:
+            messages[2]["content"] = [{"type":"text","text":history,"cache_control":{"type":"ephemeral"}}]
+        else:
+            messages[3]["content"][0]["cache_control"] = {"type":"ephemeral","ttl":"1h"}
+        meta = {}
+        trace.seed(meta, scope="room", identifier="synthetic", context_limit=15)
+        trace.bind_route(meta, provider="custom_openai", model="synthetic")
+        original = json.dumps(messages)
+        trace.start(meta, {"messages":messages})
+        assert json.dumps(messages) == original
+        return meta["_cache_request_shape"]
+    probe(2)
+    same = probe(3)
+    assert same["shared_prefix_messages"] == 2
+    assert same["shared_content_prefix_messages"] == 5
+    assert "content_ids" not in same
+    changed = probe(2, media="image-B")
+    assert changed["shared_content_prefix_messages"] == 3
+    assert probe(3, history="changed history", media="image-B")["shared_content_prefix_messages"] == 2

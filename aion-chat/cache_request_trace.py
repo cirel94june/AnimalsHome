@@ -104,6 +104,22 @@ def record_context_sections(meta, messages):
         pass
 
 
+def _content_id(message):
+    """Compare the same content independently of moving cache-control markers.
+    Preserve media, roles and multi-block structure; normalize only a single
+    ordinary text block, whose representation changes when a marker moves."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return _id(message)
+    parts = [{k: v for k, v in p.items() if k != "cache_control"}
+             if isinstance(p, dict) else p for p in content]
+    if (len(parts) == 1 and isinstance(parts[0], dict)
+            and set(parts[0]) == {"type", "text"} and parts[0]["type"] == "text"
+            and isinstance(parts[0]["text"], str)):
+        parts = parts[0]["text"]
+    return _id({**message, "content": parts})
+
+
 def payload_shape(payload):
     """Called after all transforms/fallbacks, on the payload actually accepted by HTTP."""
     messages = payload.get('messages') or []
@@ -212,6 +228,9 @@ def start(meta, payload):
             'scope': context.get('scope'), 'conversation_id': context.get('conversation_id'),
             'route_id': context.get('route_id'),
         })
+        # These salted comparison hashes are process-local only. Retain the
+        # count in receipts, never the second set of hashes or message content.
+        content_ids = [_content_id(m) for m in (payload.get("messages") or [])[:200]]
         with _LOCK:
             previous = _PREVIOUS.get(route_key)
             current_ids = shape.get('message_ids') or []
@@ -226,8 +245,15 @@ def start(meta, payload):
                 and shape.get('fixed_id') is not None
             )
             shape['shared_prefix_messages'] = shared
+            content_shared = 0
+            for before, now in zip((previous or {}).get('content_ids') or [], content_ids):
+                if before != now:
+                    break
+                content_shared += 1
+            shape['shared_content_prefix_messages'] = content_shared
             _PREVIOUS[route_key] = {
                 'fixed_id': shape.get('fixed_id'), 'message_ids': current_ids,
+                'content_ids': content_ids,
             }
             if len(_PREVIOUS) > 500:
                 _PREVIOUS.pop(next(iter(_PREVIOUS)))

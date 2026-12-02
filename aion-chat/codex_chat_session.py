@@ -48,8 +48,14 @@ def begin(meta, room_id, kind, limit, *, allowed=True):
     _generations[key] = token
     _generations.move_to_end(key)
     _trim(_generations)
+    meta.pop("codex_ephemeral_reason", None)
     if allowed and enabled() and room_id:
         meta["_codex_session_seed"] = (key, token, int(limit or 0), old)
+    else:
+        meta["codex_ephemeral_reason"] = (
+            "route_disallowed" if not allowed else
+            "disabled" if not enabled() else "missing_room"
+        )
 
 def attach(meta, messages):
     if meta is not None and "_codex_session_seed" in meta:
@@ -92,10 +98,30 @@ def _reply_row(m):
             break
     return _digest([m.get("role"), text])
 
+def _blocking_attachments(message):
+    # Reactions are UI metadata, not media or transcript content. The live
+    # group reaction index already carries their meaning to the model.
+    # Only the exact known metadata shape is exempt; all unknown attachments,
+    # including malformed reaction objects with URLs, still fail closed.
+    attachments = message.get("attachments")
+    if not attachments:
+        return False
+    if not isinstance(attachments, list):
+        return True
+    for a in attachments:
+        if not isinstance(a, dict):
+            return True
+        kind = a.get("type")
+        field = "items" if kind == "group_reactions" else "actors" if kind == "group_likes" else None
+        if not field or set(a) != {"type", field} or not isinstance(a.get(field), list):
+            return True
+    return False
+
+
 def _parts(messages, live_heading):
     if not isinstance(messages, list):
         return None
-    if any(not isinstance(m.get("content"), str) or m.get("attachments") for m in messages):
+    if any(not isinstance(m.get("content"), str) or _blocking_attachments(m) for m in messages):
         return None
     headers = [i for i, m in enumerate(messages) if m.get("_context") == "history"]
     if len(headers) != 1:
@@ -148,12 +174,21 @@ def prepare(meta, *, model, command, instruction_revision, full_prompt, live_hea
     seed = meta.pop("_codex_session_seed", None)
     messages = meta.pop("_codex_session_context", None)
     if not seed or not enabled():
+        meta.setdefault("codex_ephemeral_reason", "not_seeded" if enabled() else "disabled")
         return None
     key, generation, limit, old = seed
     if _generations.get(key) is not generation:
+        meta["codex_ephemeral_reason"] = "superseded_generation"
         return None
     parts = _parts(messages, live_heading)
-    if parts is None or len(full_prompt) > MAX_ACCUMULATED_CHARS:
+    if parts is None:
+        meta["codex_ephemeral_reason"] = (
+            "attachments" if isinstance(messages, list)
+            and any(_blocking_attachments(m) for m in messages) else "context_shape"
+        )
+        return None
+    if len(full_prompt) > MAX_ACCUMULATED_CHARS:
+        meta["codex_ephemeral_reason"] = "prompt_budget"
         return None
     fixed, dynamic, history = parts
     fingerprint = _digest([key, limit, model, command, instruction_revision, fixed])

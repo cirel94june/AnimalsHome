@@ -973,7 +973,12 @@ def _stable_window(results: list[dict], limit: int, key: tuple) -> list[dict]:
     import os
     if os.getenv("AIONSHOME_LIGHT_HISTORY_PADDING", "1").lower() not in ("0", "false", "off", "no"):
         costs = [len(str(m.get("content") or "")) + 64 for m in window]
-        if len(window) > limit and sum(costs) > 6500:
+        # A long mandatory history already exceeds the old 6500-character
+        # threshold. Give it a small bounded padding allowance instead of
+        # shifting the cache head on every new row. Never trim the base history.
+        base_cost = sum(costs[-limit:])
+        budget = max(6500, base_cost + 1200)
+        if len(window) > limit and sum(costs) > budget:
             # Reset in one batch rather than sliding the cache head every turn.
             window = window[-limit:]
     if window:
