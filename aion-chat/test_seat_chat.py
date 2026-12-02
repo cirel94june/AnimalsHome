@@ -374,3 +374,97 @@ def test_autonomy_group_handoffs_never_capture_a_user_turn():
     import autonomy
     source = inspect.getsource(autonomy._reply_in_group)
     assert source.count("capture_user_turn=False") == 3  # 小克、Lucien、座位三处
+
+
+def _seat_images(history):
+    return [a for m in history for a in m.get("attachments", [])]
+
+
+def test_seat_images_same_room_two_user_turns_and_merge(seats):
+    import copy
+    import json
+    old = "/cr-uploads/2026-12-02/old.jpg"
+    recent = "/cr-uploads/2026-12-02/first.jpg"
+    latest = {"type": "image/jpeg", "url": "/cr-uploads/2026-12-02/latest.jpg"}
+    private = "/cr-uploads/2026-12-02/private.jpg"
+    rows = [
+        {"room_id":"g","source":"group","sender":"user","content":"old","attachments":[old]},
+        {"room_id":"g","source":"group","sender":"user","content":"first","attachments":json.dumps([recent])},
+        {"room_id":"p","source":"private","sender":"user","content":"private","attachments":[private]},
+        {"room_id":"g","source":"group","sender":"aion","content":"look","attachments":[private]},
+        {"room_id":"g","source":"group","sender":"user","content":"","attachments":[latest, {"type":"link_preview","url":private},
+                       "/cr-uploads/../secret.jpg", "https://example.invalid/a.jpg",
+                       {"type":"group_reactions","items":[]}]},
+        {"room_id":"g","source":"group","sender":"connor","content":"reply"},
+    ]
+    original = copy.deepcopy(rows)
+    hist = seat_chat._history("ai3", rows, 30, group=True, image_room_id="g")
+    assert _seat_images(hist) == [recent,latest]
+    assert len(hist) == 1  # consecutive human/other actor text folds into one turn
+    assert "[图片]" in hist[0]["content"]
+    assert rows == original
+    assert _seat_images(seat_chat._history("ai3", rows, 30, image_room_id="p")) == [private]
+    assert not _seat_images(seat_chat._history("ai3", rows, 30, group=True, image_room_id="g",
+                                              include_image_attachments=False))
+    assert not _seat_images(seat_chat._history("ai3", rows, 30, group=True, image_room_id="unknown"))
+
+
+def test_seat_current_upload_reaches_real_multimodal_builder(seats, monkeypatch):
+    import ai_providers
+    from PIL import Image
+    path = seats / "2026-12-02" / "image.jpg"
+    path.parent.mkdir()
+    Image.new("RGB",(8,8),"red").save(path)
+    monkeypatch.setattr(ai_providers,"CODEX_UPLOADS_DIR",seats)
+    monkeypatch.setattr(seat_chat,"load_worldbook",lambda:{"user_name":"小猫"})
+    monkeypatch.setattr(memory_hub_bridge,"context_block",AsyncMock(return_value=""))
+    for group in (False, True):
+        rows=[{"sender":"user","content":"","attachments":["/cr-uploads/2026-12-02/image.jpg"]}]
+        messages=asyncio.run(seat_chat.build_context("ai3",rows,chat_id="room",group=group))
+        if group:
+            from group_post import append_group_turn_style
+            append_group_turn_style(messages)
+        wire=ai_providers.build_multimodal_messages(
+            ai_providers._without_context_tags(ai_providers._cache_friendly_order(messages)))
+        parts=[p for m in wire if isinstance(m["content"],list) for p in m["content"]]
+        images=[p for p in parts if p.get("type")=="image_url"]
+        assert len(images)==1 and images[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_merged_seat_history_preserves_room_identity_and_excludes_other_seats(monkeypatch):
+    import database
+    async def run():
+        async with _memory_db() as get_db:
+            monkeypatch.setattr(database,"get_db",get_db)
+            async with get_db() as db:
+                await db.executescript("""
+                    CREATE TABLE chatroom_messages (id TEXT PRIMARY KEY, room_id TEXT, sender TEXT,
+                        content TEXT, attachments TEXT, created_at REAL);
+                    INSERT INTO chatroom_rooms(id,type,actor) VALUES
+                        ('g','group',''),('p','seat_1v1','ai3'),('other','seat_1v1','ai4');
+                    INSERT INTO chatroom_messages VALUES
+                        ('1','g','user','group','[]',1),
+                        ('2','p','user','own','[]',2),
+                        ('3','other','user','other','[]',3);
+                """)
+            rows=await seat_chat.merged_messages("ai3",15)
+            assert [(m["id"],m["room_id"],m["source"]) for m in rows]==[("1","g","group"),("2","p","private")]
+    asyncio.run(run())
+
+
+def test_seat_monitor_wakeup_only_uses_explicit_snapshot(seats, monkeypatch):
+    ctx=AsyncMock(return_value=[{"role":"user","content":"context"}])
+    monkeypatch.setattr(seat_chat,"build_context",ctx)
+    monkeypatch.setattr(seat_chat,"merged_messages",AsyncMock(return_value=[]))
+    seen=[]
+    async def stream(messages, model_key, meta=None):
+        seen.extend(messages)
+        yield "看到啦"
+    monkeypatch.setattr(chatroom_routes,"stream_ai",stream)
+    monkeypatch.setattr(chatroom_routes,"_save_msg",AsyncMock(return_value={"id":"m","sender":"ai3","content":"看到啦"}))
+    monkeypatch.setattr(memory_hub_bridge,"schedule_capture",MagicMock())
+    snapshot="/screenshots/synthetic.jpg"
+    asyncio.run(chatroom_routes._generate_seat_reply("room",{"actor":"ai3"},[],asyncio.Queue(),15,
+                 extra_prompt="定时查看",extra_attachments=[snapshot]))
+    assert ctx.await_args.kwargs["include_image_attachments"] is False
+    assert _seat_images(seen)==[snapshot]

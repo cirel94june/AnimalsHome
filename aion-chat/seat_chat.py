@@ -17,7 +17,8 @@ from datetime import datetime
 import actors
 import memory_hub_bridge
 from config import MODELS, is_model_deprecated, load_worldbook
-from context_builder import append_message_meta
+from context_builder import (append_message_meta, _parse_timeline_attachments,
+                             _is_timeline_image_attachment, TIMELINE_IMAGE_CONTEXT_USER_TURNS)
 from group_post import group_privacy_rule
 import group_mentions
 
@@ -106,7 +107,7 @@ async def merged_messages(actor_id: str, limit: int) -> list[dict]:
     from database import get_db
     async with get_db() as db:
         cur = await db.execute(
-            "SELECT m.sender, m.content, m.created_at, m.attachments, r.type, m.id FROM chatroom_messages m "
+            "SELECT m.sender, m.content, m.created_at, m.attachments, r.type, m.id, m.room_id FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id "
             "WHERE (m.sender != 'system' OR (r.type = 'group' AND m.content LIKE '🐢 汤主%')) AND r.id NOT GLOB 'billiards_*' "
             "AND (r.type = 'group' OR (r.type = ? AND r.actor = ?)) "
@@ -115,25 +116,63 @@ async def merged_messages(actor_id: str, limit: int) -> list[dict]:
         )
         rows = await cur.fetchall()
     out = []
-    for sender, content, created_at, attachments, room_type, message_id in reversed(rows):
+    for sender, content, created_at, attachments, room_type, message_id, room_id in reversed(rows):
         try:
             atts = json.loads(attachments) if attachments else []
         except ValueError:
             atts = []
-        out.append({"id": message_id, "sender": sender, "content": content, "created_at": created_at,
+        out.append({"id": message_id, "room_id": room_id, "sender": sender, "content": content, "created_at": created_at,
                     "attachments": atts if isinstance(atts, list) else [],
                     "source": "group" if room_type == "group" else "private"})
     return out
 
 
-def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False, user_name: str = "用户") -> list[dict]:
+def _seat_image(attachment) -> bool:
+    """Only known local image uploads, never link cards or unrelated metadata."""
+    if isinstance(attachment, str):
+        url = attachment
+    elif isinstance(attachment, dict):
+        kind = str(attachment.get("type") or "").lower()
+        if kind and kind != "image" and not kind.startswith("image/"):
+            return False
+        url = attachment.get("url")
+    else:
+        return False
+    if not isinstance(url, str) or not url.startswith(("/cr-uploads/", "/uploads/", "/screenshots/")):
+        return False
+    if any(c in url for c in ("?", "#", "\\", "%")) or ".." in url.split("/"):
+        return False
+    return _is_timeline_image_attachment(attachment)
+
+
+def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False, user_name: str = "用户",
+             image_room_id: str = "", include_image_attachments: bool = True) -> list[dict]:
     """房间消息 → 对话轮。私聊只保留用户和该座位的发言；群聊里别人（小猫和其他 AI）的话都标上名字、
     合并成 user 一侧。失败提示不进上下文。
     消息带 source（私聊 + 群聊合并的时间线）时按每条自己的来源处理，并在发送时间后标「群聊 / 私聊」。"""
     out: list[dict] = []
-    for msg in msgs[-max(1, limit):]:
+    window = msgs[-max(1, limit):]
+    # The merged text timeline includes this actor's other rooms. Do not carry
+    # private photos into a group request, or images from another private room.
+    # The local-room fallback has no source label and may lack room_id.
+    def same_room(msg):
+        if not image_room_id:
+            return not msg.get("source")
+        if msg.get("room_id"):
+            return msg["room_id"] == image_room_id
+        return not msg.get("source")
+
+    eligible = [
+        i for i, msg in enumerate(window)
+        if msg.get("sender") == "user" and same_room(msg)
+        and not any(isinstance(a, dict) and a.get("type") == "chatroom_reply_failure"
+                    for a in _parse_timeline_attachments(msg.get("attachments")))
+    ]
+    retained = set(eligible[-TIMELINE_IMAGE_CONTEXT_USER_TURNS:]) if include_image_attachments else set()
+    for idx, msg in enumerate(window):
         sender = msg.get("sender")
-        atts = msg.get("attachments") or []
+        atts = _parse_timeline_attachments(msg.get("attachments"))
+        images = [a for a in atts if _seat_image(a)] if idx in retained else []
         source = msg.get("source")
         in_group = source == "group" if source else group
         label = ("群聊" if in_group else "私聊") if source else ""
@@ -153,12 +192,16 @@ def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False
                 out[-1]["content"] += "\n" + line
             else:
                 out.append({"role": "user", "content": line})
+            if images:
+                out[-1].setdefault("attachments", []).extend(images)
         elif in_group and sender:
             line = append_message_meta(f"【{_speaker_name(sender, user_name)}】{content}", msg.get("created_at"), label)
             if out and out[-1]["role"] == "user":
                 out[-1]["content"] += "\n" + line  # 连着几个人说话：并成一轮
             else:
                 out.append({"role": "user", "content": line})
+            if images:
+                out[-1].setdefault("attachments", []).extend(images)
     while out and out[0]["role"] == "assistant":  # 前缀以 assistant 结尾，避免两条 assistant 相连
         out.pop(0)
     return out
@@ -179,7 +222,8 @@ def hub_query_for(actor_id: str, room_msgs: list[dict], *, system_wake: bool = F
 
 
 async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int = 30, chat_id: str = "",
-                        group: bool = False, query_text: str = "", background: bool = False) -> list[dict]:
+                        group: bool = False, query_text: str = "", background: bool = False,
+                        include_image_attachments: bool = True) -> list[dict]:
     actor = actors.get_actor(actor_id) or {"name": actor_id}
     wb = load_worldbook()
     user_name = (wb.get("user_name") or "").strip() or "用户"
@@ -268,7 +312,8 @@ async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int =
                                 ('seat',actor_id,chat_id,group,limit))
     else:
         window = list(msgs[-limit:])
-    history = _history(actor_id, window, len(window), group=group, user_name=user_name)
+    history = _history(actor_id, window, len(window), group=group, user_name=user_name,
+                       image_room_id=chat_id, include_image_attachments=include_image_attachments)
     if history:history[0] = {**history[0], "_context":"history"}
     messages += history
     # 「当前时间」在一大段记录最前面，离要回的那句太远（11-07：狗蛋早上七点说成十二点半）。
