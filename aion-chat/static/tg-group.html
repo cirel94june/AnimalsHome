@@ -31,11 +31,24 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
 .empty { text-align: center; color: var(--ib-tx3, #7d92b5); font-size: 13px; padding: 48px 20px; line-height: 1.7; }
 .toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: rgba(10,30,66,.86); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 86vw; }
 .toast.on { opacity: 1; }
+#model-panel { margin: 0 12px 8px; border: 1px solid var(--ib-line,#cbd8ec); border-radius: 14px; padding: 10px; max-height: 48dvh; overflow: auto; }
+#model-panel[hidden] { display:none; }
+#model-panel h3 { font-size: 15px; margin: 0 0 6px; }
+#model-panel p { font-size: 12px; line-height: 1.5; color: var(--ib-tx3,#7d92b5); }
+#model-panel section { border-top: 1px solid var(--ib-line,#cbd8ec); padding: 10px 0; display:grid; gap:6px; }
+#model-panel select, #model-panel button, #model-toggle { font:inherit; color:inherit; padding:7px; border:1px solid var(--ib-line,#cbd8ec); border-radius:8px; background:rgba(255,255,255,.7); min-width:0; max-width:100%; }
+#model-panel button:disabled { opacity:.5; }
 </style>
 </head>
 <body>
-<div class="top-bar"><a href="/" aria-label="返回">←</a><h2>TG 大群</h2></div>
+<div class="top-bar"><a href="/" aria-label="返回">←</a><h2>TG 大群</h2><button id="model-toggle" type="button" aria-expanded="false">BOT 模型</button></div>
 <div class="note">这里的话默认不给 AI 看。点几条选中，再点「带回家」，就能回家里的群聊和 AI 讨论，不会发到 TG。</div>
+<div id="model-panel" hidden>
+<h3>BOT 模型调度</h3>
+<p>仅切换各 BOT 已配置的线路；家里聊天模型不受影响。保存后在 BOT 下次读取设置时生效，接收不代表模型实测可用。</p>
+<button id="model-refresh" type="button">刷新接收状态</button>
+<div id="model-status" role="status"></div><div id="model-cards"></div>
+</div>
 <div id="list"></div>
 <div class="bar">
   <textarea id="text" rows="1" placeholder="只有想说给 TG 群里所有人才写这里"></textarea>
@@ -173,5 +186,6 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
   setInterval(function () { if (!document.hidden) refresh(false); }, 4000);
 })();
 </script>
+<script src="/static/tg-model-control.js"></script>
 </body>
 </html>
