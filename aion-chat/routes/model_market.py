@@ -85,27 +85,103 @@ def _groups(value) -> list[str]:
     return result
 
 
-def _configured_routes() -> dict[str, set[str]]:
-    """仅在服务端用地址和模型 ID 做匹配；不把 Key 或完整线路配置返回浏览器。"""
-    configured: dict[str, set[str]] = {}
+def _origin_key(value: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlsplit(str(value or ""))
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
+        has_userinfo = bool(parsed.username or parsed.password)
+    except ValueError:
+        return None
+    if scheme not in ("https", "http") or not host or has_userinfo:
+        return None
+    return scheme, host, port
+
+
+def _configured_routes() -> dict[tuple[str, str, int], set[str]]:
+    """仅在服务端按精确 origin 和模型 ID 匹配；不返回 Key 或完整线路配置。"""
+    configured: dict[tuple[str, str, int], set[str]] = {}
     for key in ("custom_model_routes", SEAT_ROUTES_KEY):
         try:
             routes = normalize_custom_model_routes(SETTINGS.get(key))
         except Exception:
             routes = []
         for route in routes:
-            host = (urlsplit(str(route.get("base_url") or "")).hostname or "").lower()
-            if not host:
+            origin = _origin_key(route.get("base_url"))
+            if not origin:
                 continue
-            names = configured.setdefault(host, set())
+            names = configured.setdefault(origin, set())
             for model in route.get("models") or []:
-                if not isinstance(model, dict):
-                    continue
-                for field in ("model",):
-                    value = _text(model.get(field), 200)
+                if isinstance(model, dict):
+                    value = _text(model.get("model"), 200)
                     if value:
                         names.add(value.casefold())
     return configured
+
+
+def _configured_route_index() -> dict[tuple[tuple[str, str, int], str], list[dict]]:
+    """精确关联站点 origin + 上游模型 ID；只返回非敏感线路标识，不返回 Key/base URL。"""
+    index: dict[tuple[str, str], list[dict]] = {}
+    for setting_key in (SEAT_ROUTES_KEY, "custom_model_routes"):
+        try:
+            routes = normalize_custom_model_routes(SETTINGS.get(setting_key))
+        except Exception:
+            routes = []
+        for route in routes:
+            origin = _origin_key(route.get("base_url"))
+            if not origin:
+                continue
+            route_id = _text(route.get("id"), 200)
+            route_name = _text(route.get("name"), 120) or route_id
+            for model in route.get("models") or []:
+                if not isinstance(model, dict):
+                    continue
+                model_id = _text(model.get("model"), 200)
+                model_key = _text(model.get("key"), 200)
+                if not model_id or not model_key:
+                    continue
+                key = (origin, model_id.casefold())
+                entry = {
+                    "route_id": route_id,
+                    "route_name": route_name,
+                    "model_key": model_key,
+                    "protocol": "anthropic" if model.get("protocol") == "anthropic" else "openai",
+                    "route_scope": "角色专属线路" if route_id.startswith("seat_") else "自定义线路",
+                }
+                bucket = index.setdefault(key, [])
+                if not any(x["route_id"] == route_id and x["model_key"] == model_key for x in bucket):
+                    bucket.append(entry)
+    for entries in index.values():
+        entries.sort(key=lambda item: (item["route_name"], item["model_key"]))
+    return index
+
+
+def _safe_route_activity(activity: dict | None, prices: dict | None = None, usage_module=None) -> dict | None:
+    if not isinstance(activity, dict):
+        return None
+    keys = ("requests", "prompt", "completion", "estimated", "cache_read", "cache_write",
+            "cache_write_1h", "completed", "failed", "interrupted", "last_seen")
+    result = {key: max(0, int(activity.get(key) or 0)) for key in keys}
+    result["last_day"] = _text(activity.get("last_day"), 10)
+    raw_errors = activity.get("error_types")
+    if isinstance(raw_errors, dict):
+        safe_errors = {}
+        for name, count in sorted(raw_errors.items(), key=lambda item: (-int(item[1] or 0), str(item[0])))[:6]:
+            safe_name = "".join(ch for ch in str(name) if ch.isascii() and (ch.isalnum() or ch == "_"))[:80]
+            if safe_name:
+                safe_errors[safe_name] = max(0, int(count or 0))
+        result["error_types"] = safe_errors
+    else:
+        result["error_types"] = {}
+    if isinstance(prices, dict) and usage_module is not None:
+        token_cost = usage_module.token_cost(result, prices)
+        call_cost = usage_module.call_cost(result, prices)
+        chosen = usage_module.chosen_cost(token_cost, call_cost, prices.get("billing", ""))
+        if chosen is not None:
+            result["cost_cny"] = round(chosen, 4)
+            result["cost_basis"] = prices.get("billing") or ("token" if token_cost is not None else "call")
+    return result
 
 
 def _nonnegative(value):
@@ -204,8 +280,8 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: di
             if vendor_id is not None and vendor_name:
                 vendor_names[str(vendor_id)] = vendor_name
 
-    host = (urlsplit(provider["base"]).hostname or "").lower()
-    configured_models = _configured_routes().get(host, set())
+    origin = _origin_key(provider["base"])
+    configured_models = _configured_routes().get(origin, set())
     rows = []
     for item in raw_rows:
         if not isinstance(item, dict):
@@ -247,6 +323,7 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: di
                 "tags": _text(item.get("tags"), 300),
                 "description": _text(item.get("description"), 500),
                 "configured": model_name.casefold() in configured_models,
+                "configured_routes": [],
                 "pricing_available": True,
                 "monitor": None,
                 "fetched_at": fetched_at,
@@ -647,6 +724,7 @@ def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_mode
             "billing_expr": "", "ordinary_pricing": False, "protocols": [],
             "vendor": "", "tags": "", "description": "该模型来自公开监控目录；价格接口尚未公开读取",
             "configured": model_name.casefold() in configured_models,
+            "configured_routes": [],
             "pricing_available": False, "monitor": item,
             "fetched_at": 0, "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
         })
@@ -677,21 +755,43 @@ async def build_catalog(force: bool = False) -> dict:
         )
         result_by_id = {result["provider_id"]: result for result in results}
         monitor_by_id = {provider["id"]: result for provider, result in zip(PROVIDERS, monitor_results)}
-        configured_by_host = _configured_routes()
-        configured_hosts = set(configured_by_host)
+        configured_by_origin = _configured_routes()
+        configured_origins = set(configured_by_origin)
+        route_index = _configured_route_index()
+        usage_module = None
+        try:
+            import usage_log as usage_module
+            activity_rows = usage_module.route_model_activity(30)
+            configured_prices = usage_module.load_prices().get("routes", {})
+        except Exception:
+            activity_rows = []
+            configured_prices = {}
+        activity_by_route_model = {
+            (str(item.get("route") or ""), str(item.get("model") or "")): item
+            for item in activity_rows if isinstance(item, dict)
+        }
         providers = []
         models = []
         for provider in PROVIDERS:
             result = result_by_id[provider["id"]]
             monitor = monitor_by_id[provider["id"]]
-            host = (urlsplit(provider["base"]).hostname or "").lower()
+            origin = _origin_key(provider["base"])
             monitor_rows = monitor.get("rows") or []
             rows = [dict(row) for row in result["rows"]]
             for row in rows:
-                row["configured"] = row["model_name"].casefold() in configured_by_host.get(host, set())
+                row["configured"] = row["model_name"].casefold() in configured_by_origin.get(origin, set())
+                matches = route_index.get((origin, row["model_name"].casefold()), [])
+                row["configured_routes"] = []
+                for route_info in matches:
+                    route_copy = dict(route_info)
+                    activity = activity_by_route_model.get((route_info["route_id"], route_info["model_key"]))
+                    route_copy["activity"] = _safe_route_activity(
+                        activity, configured_prices.get(route_info["route_id"]), usage_module
+                    )
+                    row["configured_routes"].append(route_copy)
                 row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows)
             if provider["id"] == "jumeng" and not rows and monitor_rows:
-                rows = _monitor_only_rows(provider, monitor_rows, configured_by_host.get(host, set()))
+                rows = _monitor_only_rows(provider, monitor_rows, configured_by_origin.get(origin, set()))
             for row in rows:
                 if row.get("monitor"):
                     observed = dict(row["monitor"])
@@ -705,7 +805,7 @@ async def build_catalog(force: bool = False) -> dict:
                 "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
                 "status": result["status"], "message": result["message"],
                 "model_count": result["model_count"], "fetched_at": result["fetched_at"],
-                "configured": host in configured_hosts,
+                "configured": origin in configured_origins,
                 "monitor_status": monitor.get("status", "not_integrated"),
                 "monitor_message": monitor.get("message", ""),
                 "monitor_count": len(monitor_rows),

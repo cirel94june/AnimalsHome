@@ -66,7 +66,7 @@
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
     $('resultCount').textContent = rows.length + ' 条线路报价';
-    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '每条卡片代表一个站点＋模型 ID＋分组；先确认配置与权限，再比较真实口粮成本。未知价格不参与排名。';
+    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '每条卡片代表一个站点＋模型 ID＋分组；先确认配置与权限，再比较公开报价与本机用量记录。未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
     $('marketResults').innerHTML = cards.slice(0,state.shown).map(groupRows => {
       const first = groupRows[0];
@@ -79,6 +79,34 @@
         monitorPill,
         ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')
       ].filter(Boolean).join('');
+      const configuredRoutes = Array.isArray(first.configured_routes) ? first.configured_routes : [];
+      const routeDetails = configuredRoutes.length ? configuredRoutes.map(route => {
+        const activity = route.activity || null;
+        const healthCount = activity ? Number(activity.completed || 0) + Number(activity.failed || 0) + Number(activity.interrupted || 0) : 0;
+        const hasUsage = activity && Number(activity.requests || 0) > 0;
+        let activityText = '近30天暂无调用记录';
+        if (activity && healthCount > 0) {
+          const normalRate = (Number(activity.completed || 0) * 100 / healthCount).toFixed(1);
+          activityText = '近30天调用正常结束率 ' + normalRate + '%：正常结束 ' + fmt(activity.completed || 0) + ' · 异常 ' + fmt(activity.failed || 0) + ' · 中断 ' + fmt(activity.interrupted || 0);
+          const errorLabels = {ProviderErrorMarker:'上游错误提示',TimeoutError:'超时',ReadTimeout:'读取超时',ConnectTimeout:'连接超时',HTTPStatusError:'HTTP 状态错误',RuntimeError:'运行错误',ValueError:'返回数据错误'};
+          const errors = Object.entries(activity.error_types || {}).sort((a,b) => Number(b[1])-Number(a[1])).slice(0,3);
+          if (errors.length) activityText += ' · 异常类型：' + errors.map(([name,count]) => (errorLabels[name] || name) + ' ' + fmt(count)).join('、');
+        } else if (hasUsage) {
+          activityText = '近30天用量账本：' + fmt(activity.requests) + ' 次记录';
+        }
+        if (hasUsage) {
+          activityText += ' · 输入 ' + fmt(activity.prompt || 0) + ' / 输出 ' + fmt(activity.completion || 0) + ' Token';
+          if (Number(activity.cache_read || 0)) activityText += ' · 缓存读 ' + fmt(activity.cache_read);
+          if (Number(activity.cache_write || 0)) activityText += ' · 缓存写 ' + fmt(activity.cache_write);
+          if (Number(activity.estimated || 0)) activityText += ' · 估算 ' + fmt(activity.estimated) + ' 次';
+          if (!healthCount) activityText += ' · 旧记录没有结果状态';
+          if (Number.isFinite(Number(activity.cost_cny))) activityText += ' · 小本本单价估算 ¥' + fmt(activity.cost_cny) + '（' + (activity.cost_basis === 'call' ? '按次' : '按量') + '）';
+        }
+        if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
+        else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
+        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + activityText + '</div></div>';
+      }).join('') : (first.configured ? '<div class="market-route-meta">本机存在同名配置，但无法解析到具体线路。</div>' : '<div class="market-route-meta">本机尚未配置这个站点与模型 ID。</div>');
+      const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；线路配置不包含分组授权信息，因此当前分组仍未验证。正常结束率只表示调用流正常收尾，不评价回答质量；历史用量按内部模型键统计，不代表本分组实测。</div></div>';
       const groups = groupRows.map(row => {
         let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
         html += '<div class="market-price-line">' + priceText(row) + '</div>';
@@ -105,7 +133,7 @@
         else if (monitor.updated_at) bits.push('更新 ' + String(monitor.updated_at));
         monitorText = '监控：' + bits.join(' · ');
       } else if (provider.monitor_status === 'ok') monitorText = '监控页有数据，但未匹配到此模型';
-      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div><div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
+      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div>' + routePanel + '<div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
     }).join('');
     $('showMore').hidden = cards.length <= state.shown;
     $('showMore').textContent = '再显示 ' + Math.min(80,cards.length-state.shown) + ' 条线路';

@@ -69,6 +69,74 @@ def test_configured_matching_uses_exact_host_and_model_without_returning_secrets
     assert "api_key" not in row
     other = market._normalize_payload(market.PROVIDERS[0], payload, 123)[0]
     assert other["configured"] is False
+    monkeypatch.setitem(market.SETTINGS["custom_model_routes"][0], "base_url", "https://api.shuaiapi.com:8443/v1")
+    wrong_port = market._normalize_payload(provider, payload, 123)[0]
+    assert wrong_port["configured"] is False
+
+
+def test_configured_route_index_exposes_safe_route_and_model_key_metadata(monkeypatch):
+    monkeypatch.setattr(market, "SETTINGS", {
+        "custom_model_routes": [{
+            "id": "private-route", "name": "my relay", "base_url": "https://api.shuaiapi.com/v1",
+            "api_key": "sk-never-return-this", "models": [{"key": "my-opus", "model": "claude-opus-4-6", "protocol": "anthropic"}],
+        }],
+        "seat_model_routes": [{
+            "id": "seat_lucien", "name": "Lucien 专属线路", "base_url": "https://api.shuaiapi.com/v2",
+            "api_key": "sk-seat-secret", "models": [{"key": "lucien-opus", "model": "claude-opus-4-6"}],
+        }],
+    })
+    index = market._configured_route_index()
+    entries = index[("https", "api.shuaiapi.com", 443), "claude-opus-4-6"]
+    assert {(item["route_id"], item["model_key"], item["route_scope"]) for item in entries} == {
+        ("private-route", "my-opus", "自定义线路"), ("seat_lucien", "lucien-opus", "角色专属线路")
+    }
+    assert "api_key" not in repr(index)
+    assert "sk-never-return-this" not in repr(index)
+    assert "sk-seat-secret" not in repr(index)
+
+
+def test_catalog_attaches_route_level_usage_without_claiming_group_access(monkeypatch):
+    import usage_log
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    monkeypatch.setattr(market, "PROVIDERS", (provider,))
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    monkeypatch.setattr(market, "SETTINGS", {
+        "custom_model_routes": [{
+            "id": "route-a", "name": "My Shuai Route", "base_url": "https://api.shuaiapi.com/v1",
+            "api_key": "sk-do-not-expose", "models": [{"key": "my-opus", "model": "claude-opus-4-6"}],
+        }]
+    })
+    async def fake_provider(item, force=False):
+        return {"provider_id": item["id"], "status": "ok", "message": "", "rows": [{
+            "id": "line-1", "provider_id": item["id"], "provider": item["name"],
+            "model_name": "claude-opus-4-6", "group": "Claude-标准", "configured": False,
+            "pricing_available": True, "price_url": item["price_url"], "monitor_url": item["monitor_url"],
+        }], "fetched_at": 123, "model_count": 1}
+    async def fake_monitor(item, force=False):
+        return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
+    monkeypatch.setattr(market, "_load_provider", fake_provider)
+    monkeypatch.setattr(market, "_load_monitor", fake_monitor)
+    monkeypatch.setattr(usage_log, "load_prices", lambda: {"routes": {"route-a": {
+        "billing": "token", "inp": 10, "out": 20, "cache": 2, "write": 5, "call": None,
+    }}})
+    monkeypatch.setattr(usage_log, "route_model_activity", lambda days: [{
+        "route": "route-a", "model": "my-opus", "requests": 7, "prompt": 700,
+        "completion": 70, "estimated": 1, "cache_read": 200, "cache_write": 50,
+        "cache_write_1h": 20, "completed": 5, "failed": 1, "interrupted": 1,
+        "error_types": {"HTTPStatusError": 1}, "last_seen": 123, "private_prompt": "must-not-leak",
+    }])
+    result = asyncio.run(market.build_catalog(False))
+    row = result["models"][0]
+    assert row["configured"] is True
+    assert row["configured_routes"][0]["route_id"] == "route-a"
+    assert row["configured_routes"][0]["model_key"] == "my-opus"
+    assert row["configured_routes"][0]["activity"]["requests"] == 7
+    assert row["configured_routes"][0]["activity"]["cost_cny"] == 0.0066
+    assert row["configured_routes"][0]["activity"]["cost_basis"] == "token"
+    assert row["configured_routes"][0]["activity"]["error_types"] == {"HTTPStatusError": 1}
+    assert "private_prompt" not in repr(row)
+    assert "sk-do-not-expose" not in repr(result)
+    assert "api_key" not in repr(result) and "base_url" not in repr(result)
 
 
 def test_bad_payload_is_not_treated_as_empty_success():

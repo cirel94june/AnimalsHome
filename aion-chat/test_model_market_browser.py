@@ -15,7 +15,7 @@ def test_market_page_search_and_configured_filter():
             {"id":"shuaiapi","name":"帅API","price_url":"https://example.org/pricing","monitor_url":"https://example.org/status","status":"ok","model_count":1,"fetched_at":1796000000,"configured":False,"monitor_status":"not_integrated","monitor_count":0},
         ],
         "models": [
-            {"id":"a","provider_id":"kbq","provider":"空悲切","model_name":"[MAX-CC]claude-opus-4-6","group":"default","group_ratio":1,"group_description":"默认分组","auto_group":True,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"tier(base, p * 5 + c * 25)","protocols":["anthropic"],"configured":True,"price_url":"https://example.com/pricing","monitor_url":"https://example.com/status","vendor":"Anthropic","pricing_available":True,"monitor":{"status":"warning","label":"波动","success_rate":89.0,"total_requests":4348,"average_use_time_sec":56,"time_window":"6h","updated_at":1796000000}},
+            {"id":"a","provider_id":"kbq","provider":"空悲切","model_name":"[MAX-CC]claude-opus-4-6","group":"default","group_ratio":1,"group_description":"默认分组","auto_group":True,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"tier(base, p * 5 + c * 25)","protocols":["anthropic"],"configured":True,"price_url":"https://example.com/pricing","monitor_url":"https://example.com/status","vendor":"Anthropic","pricing_available":True,"configured_routes":[{"route_id":"route-a","route_name":"我的空悲切线路","model_key":"my-opus","protocol":"anthropic","route_scope":"自定义线路","activity":{"requests":7,"prompt":700,"completion":70,"estimated":1,"cache_read":200,"cache_write":50,"completed":5,"failed":1,"interrupted":1,"last_seen":1796000000,"cost_cny":0.0066,"cost_basis":"token","error_types":{"HTTPStatusError":1}}}],"monitor":{"status":"warning","label":"波动","success_rate":89.0,"total_requests":4348,"average_use_time_sec":56,"time_window":"6h","updated_at":1796000000}},
             {"id":"b","provider_id":"shuaiapi","provider":"帅API","model_name":"claude-opus-4-6","group":"Claude-标准","group_ratio":1,"group_description":"标准组","auto_group":False,"quota_type":0,"model_ratio":2.5,"model_price":0,"completion_ratio":5,"cache_ratio":0.1,"create_cache_ratio":1.25,"billing_expr":"","protocols":["openai","anthropic"],"configured":False,"price_url":"https://example.org/pricing","monitor_url":"https://example.org/status","vendor":"Anthropic","pricing_available":True,"monitor":None},
         ],
         "generated_at":1796000000,
@@ -36,6 +36,12 @@ def test_market_page_search_and_configured_filter():
         assert page.locator(".market-card").count()==2
         assert "空悲切" in page.locator(".market-card").first.inner_text()
         assert "89% 成功率" in page.locator(".market-card").first.inner_text()
+        assert "我的空悲切线路" in page.locator(".market-card").first.inner_text()
+        assert "内部模型键：my-opus" in page.locator(".market-card").first.inner_text()
+        assert "正常结束 5" in page.locator(".market-card").first.inner_text()
+        assert "当前分组仍未验证" in page.locator(".market-card").first.inner_text()
+        assert "小本本单价估算 ¥0.0066（按量）" in page.locator(".market-card").first.inner_text()
+        assert "HTTP 状态错误 1" in page.locator(".market-card").first.inner_text()
         page.locator("#statusFilter").select_option("warning")
         assert page.locator(".market-card").count()==1
         page.locator("#statusFilter").select_option("all")
