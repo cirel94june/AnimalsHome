@@ -185,6 +185,31 @@ class SessionTests(unittest.TestCase):
         messages=context(row("first"),row("answer"),row("next"))
         messages[-1]["attachments"]=["a.png"]
         self.assertIsNone(plan(meta,messages))
+        self.assertEqual(meta["codex_ephemeral_reason"],"attachments")
+    def test_reaction_metadata_does_not_break_text_continuation(self):
+        self.first();meta={};s.begin(meta,"a","private",30)
+        messages=context(row("first"),row("answer"),row("next"))
+        messages[4]["attachments"]=[{"type":"group_reactions","items":[{"actor":"aion","emoji":"x"}]}]
+        messages[-1]["attachments"]=[{"type":"group_likes","actors":["aion"]}]
+        p=plan(meta,messages)
+        self.assertEqual(p.thread_id,"tid")
+        self.assertIn(row("next"),p.prompt)
+    def test_reaction_metadata_does_not_hide_real_or_unknown_attachments(self):
+        reaction={"type":"group_reactions","items":[]}
+        for extra in ("a.png", {"type":"voice","url":"a.wav"}, {"type":"unknown"},
+                      {"type":"group_reactions","items":[],"url":"a.png"}):
+            self.first();meta={};s.begin(meta,"a","private",30)
+            messages=context(row("first"),row("answer"),row("next"))
+            messages[-1]["attachments"]=[reaction,extra]
+            self.assertIsNone(plan(meta,messages))
+            self.assertEqual(meta["codex_ephemeral_reason"],"attachments")
+    def test_ephemeral_reason_does_not_leak_context(self):
+        meta={};s.begin(meta,"a","private",30,allowed=False)
+        self.assertIsNone(plan(meta,context(row("first"))))
+        self.assertEqual(meta["codex_ephemeral_reason"],"route_disallowed")
+        meta={};s.begin(meta,"a","private",30)
+        self.assertIsNone(plan(meta,[m("bad shape")]))
+        self.assertEqual(meta["codex_ephemeral_reason"],"context_shape")
     def test_mismatched_save_never_confirms(self):
         meta={};s.begin(meta,"a","private",30);p=plan(meta,context(row("first")))
         s.stage(meta,p,"tid",{"inputTokens":100,"outputTokens":5},"raw")

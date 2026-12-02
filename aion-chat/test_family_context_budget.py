@@ -14,10 +14,13 @@ def test_history_budget_only_removes_padding_not_base(tmp_path,monkeypatch):
     rows=[{"id":str(i),"source":"group","created_at":i,"content":"字"*420} for i in range(30)]
     key=("synthetic",15)
     assert c._stable_window(rows[:15],15,key)==rows[:15]
-    assert c._stable_window(rows[:16],15,key)==rows[1:16]
-    big={**rows[16],"content":"字"*10000}
-    window=c._stable_window(rows[2:16]+[big],15,key)
-    assert len(window)==15 and window[-1]==big
+    assert c._stable_window(rows[:16],15,key)==rows[:16]
+    assert c._stable_window(rows[:17],15,key)==rows[:17]
+    assert c._stable_window(rows[:18],15,key)==rows[3:18]
+    big={**rows[18],"content":"字"*10000}
+    window=c._stable_window(rows[3:18]+[big],15,key)
+    assert len(window)==16 and window[-1]==big
+    assert sum(len(m["content"])+64 for m in window[:-15]) <= 1200
     monkeypatch.setenv("AIONSHOME_LIGHT_HISTORY_PADDING","0")
     key=("off",15)
     c._stable_window(rows[:15],15,key)

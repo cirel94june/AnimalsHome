@@ -88,7 +88,8 @@ def attachments(meta):
         allowed = (
             'provider', 'model', 'scope', 'conversation_id', 'route_id', 'context_limit', 'messages',
             'fixed_messages', 'fixed_bytes', 'fixed_id', 'request_bytes', 'approx_tokens', 'stream',
-            'same_fixed_prefix', 'shared_prefix_messages', 'marked_messages', 'options_id',
+            'same_fixed_prefix', 'shared_prefix_messages', 'shared_content_prefix_messages',
+            'marked_messages', 'options_id',
         )
         item['cache_debug'] = {key: trace[key] for key in allowed if key in trace}
     sections = (meta or {}).get("_context_sections")
@@ -115,6 +116,12 @@ def attachments(meta):
                           "turn_limit", "history_changed", "saved_reply_not_next",
                           "no_new_messages", "context_budget", "validated_continuation"):
         item["codex_session_reason"] = session_reason
+    ephemeral_reason = (meta or {}).get("codex_ephemeral_reason")
+    if session_mode == "ephemeral" and ephemeral_reason in (
+            "route_disallowed", "disabled", "missing_room", "not_seeded",
+            "superseded_generation", "attachments", "context_shape",
+            "prompt_budget", "planner_error", "image_attachment"):
+        item["codex_ephemeral_reason"] = ephemeral_reason
     sources = (meta or {}).get('usage_sources')
     if isinstance(sources, dict):
         item['usage_sources'] = {

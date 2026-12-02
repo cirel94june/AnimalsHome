@@ -2289,10 +2289,17 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
             except Exception:
                 meta.pop("_codex_session_seed", None)
                 meta.pop("_codex_session_context", None)
+                meta["codex_ephemeral_reason"] = "planner_error"
         if image_paths:
             plan = None
+            if meta is not None:
+                meta["codex_ephemeral_reason"] = "image_attachment"
         if meta is not None:
             meta["codex_session_mode"] = ("resumed" if plan.thread_id else "new") if plan else "ephemeral"
+            if plan:
+                meta.pop("codex_ephemeral_reason", None)
+            else:
+                meta.setdefault("codex_ephemeral_reason", "not_seeded")
         async with _codex_semaphore():
             while True:
                 chunks = []

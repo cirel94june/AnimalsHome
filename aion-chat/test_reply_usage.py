@@ -94,3 +94,19 @@ def test_cache_creation_and_reasoning_are_persisted_without_raw_payload():
     assert receipt['cache_creation_tokens'] == 70
     assert receipt['reasoning_tokens'] == 3
     assert 'raw' not in receipt
+
+
+def test_ephemeral_reason_and_content_prefix_are_persisted_without_private_data():
+    meta = {'prompt_tokens': 100, 'raw': {'cached_tokens': 0},
+            'codex_session_mode': 'ephemeral', 'codex_ephemeral_reason': 'attachments',
+            '_cache_request_shape': {'shared_content_prefix_messages': 12,
+                                     'content_ids': ['private hash'], 'prompt': 'private text'}}
+    reply_usage.observe(meta, True)
+    receipt = reply_usage.attachments(meta)[0]
+    assert receipt['codex_ephemeral_reason'] == 'attachments'
+    assert receipt['cache_debug'] == {'shared_content_prefix_messages': 12}
+    meta['codex_ephemeral_reason'] = 'private text'
+    assert 'codex_ephemeral_reason' not in reply_usage.attachments(meta)[0]
+    meta['codex_ephemeral_reason'] = 'attachments'
+    meta['codex_session_mode'] = 'resumed'
+    assert 'codex_ephemeral_reason' not in reply_usage.attachments(meta)[0]
