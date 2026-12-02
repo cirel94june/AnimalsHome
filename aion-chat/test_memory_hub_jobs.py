@@ -80,7 +80,7 @@ def env(tmp_path, monkeypatch, fake_hub):
     monkeypatch.setattr(jobs, "load_worldbook", lambda: {"user_name": "Ceci", "ai_persona": "小克的人设"})
     monkeypatch.setitem(jobs.MODELS, "relay-claude", {"provider": "custom_openai", "model": "claude-x"})
     monkeypatch.setitem(jobs.MODELS, "relay-gemini", {"provider": "custom_openai", "model": "gemini-x"})
-    for key in ("MEMORY_HUB_URL", "MEMORY_HUB_TOKEN", "MEMORY_HUB_ENABLED"):
+    for key in ("MEMORY_HUB_URL", "MEMORY_HUB_TOKEN", "MEMORY_HUB_ENABLED", "MEMORY_HUB_HANDOFF_MODE"):
         monkeypatch.delenv(key, raising=False)
     (tmp_path / "memory_hub.json").write_text(json.dumps({"enabled": True, "url": fake_hub}), encoding="utf-8")
     actors._save_raw({"seats": {
@@ -255,3 +255,33 @@ def test_own_model_never_falls_back(env):
     assert jobs.own_model("aion") == ""
     assert jobs.own_model("connor") == ""
     assert jobs.own_model("ai3") == "relay-gemini"
+
+
+def test_raw_first_does_not_scan_or_generate_subjective_handoffs(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("raw-first scheduled handoff touched backend or model")
+    monkeypatch.setenv("MEMORY_HUB_HANDOFF_MODE", "raw_first")
+    monkeypatch.setattr(bridge, "load_config", forbidden)
+    monkeypatch.setattr(jobs, "_due_handoffs", forbidden)
+    monkeypatch.setattr(jobs, "write_handoff", forbidden)
+    assert asyncio.run(jobs.run_handoffs()) == {}
+
+
+def test_raw_first_preserves_history_and_legacy_rollback(env, monkeypatch):
+    bridge._enqueue("aion", "synthetic recent turn", "reply", "private")
+    _age_activity(31 * 60)
+    before = bridge.OUTBOX_PATH.read_bytes()
+    monkeypatch.setenv("MEMORY_HUB_HANDOFF_MODE", "raw_first")
+    assert asyncio.run(jobs.run_handoffs()) == {}
+    assert env == [] and CALLS == []
+    assert bridge.OUTBOX_PATH.read_bytes() == before
+    monkeypatch.setenv("MEMORY_HUB_HANDOFF_MODE", "legacy")
+    assert asyncio.run(jobs.run_handoffs()) == {"aion": "saved"}
+    assert len(env) == 1
+    assert asyncio.run(jobs.run_handoffs()) == {}
+
+
+def test_raw_first_does_not_disable_dream_job(env, monkeypatch):
+    monkeypatch.setenv("MEMORY_HUB_HANDOFF_MODE", "raw_first")
+    results = asyncio.run(jobs.run_dreams(_night()))
+    assert results["aion"] == "dreamed"
