@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'comparison-asc', comparisonMode: 'plain', profile: null, maxPrice: '', shown: 80, busy: false };
+  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, onlyRegistered: false, provider: 'all', groupFilter: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'comparison-asc', comparisonMode: 'plain', profile: null, maxPrice: '', shown: 80, busy: false };
   let declarationBusy = false;
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
@@ -12,7 +12,7 @@
     return row.price_quote && row.price_quote[currency] || null;
   }
   function metricValue(row, metric, currency) {
-    if (providerById(row.provider_id).status !== 'ok') return null;
+    if (providerById(row.provider_id).status !== 'ok' || row.price_scope === 'public_base') return null;
     if (metric === 'comparison') {
       const estimates = row.comparison_quote && row.comparison_quote[currency];
       const estimate = estimates ? number(estimates[state.comparisonMode]) : null;
@@ -47,6 +47,8 @@
     return state.models.filter(row => {
       if (q && !(String(row.model_name) + ' ' + String(row.provider) + ' ' + String(row.group) + ' ' + String(row.vendor) + ' ' + String(row.tags)).toLocaleLowerCase().includes(q)) return false;
       if (state.onlyConfigured && !row.configured) return false;
+      if (state.onlyRegistered && !isRegistered(row)) return false;
+      if (state.groupFilter !== 'all' && groupKey(row) !== state.groupFilter) return false;
       if (state.provider !== 'all' && row.provider_id !== state.provider) return false;
       if (state.billing === 'token' && row.quota_type !== 0) return false;
       if (state.billing === 'request' && row.quota_type !== 1) return false;
@@ -68,6 +70,49 @@
       return a.provider.localeCompare(b.provider,'zh-CN') || a.model_name.localeCompare(b.model_name) || a.group.localeCompare(b.group,'zh-CN');
     });
   }
+  const isRegistered = row => (row.configured_routes || []).some(r => r.group_association?.status === 'owner_declared');
+  const groupKey = row => JSON.stringify([row.provider_id,row.group]);
+  function renderGroupFilter() {
+    const groups = new Map();
+    for (const row of state.models) {
+      if (state.provider !== 'all' && row.provider_id !== state.provider) continue;
+      groups.set(groupKey(row), (state.provider === 'all' ? row.provider + ' · ' : '') + row.group);
+    }
+    const previous = state.groupFilter;
+    $('groupFilter').innerHTML = '<option value="all">全部分组</option>' + [...groups].sort((a,b)=>a[1].localeCompare(b[1],'zh-CN')).map(([key,name])=>'<option value="' + esc(key) + '">' + esc(name) + '</option>').join('');
+    state.groupFilter = groups.has(previous) ? previous : 'all';
+    $('groupFilter').value = state.groupFilter;
+  }
+  function declarationOptions(row, route) {
+    // A route-wide choice can originate from any configured model on that route.
+    // Model-only fallback must still match this exact model and internal key.
+    const options = new Map(), ambiguous = new Set();
+    for (const candidate of state.models) {
+      if (candidate.provider_id !== row.provider_id) continue;
+      for (const r of candidate.configured_routes || []) {
+        const a = r.group_association;
+        if (r.route_id !== route.route_id || !(a?.route_ticket || a?.ticket)) continue;
+        const scope = a.route_ticket ? 'route' : 'model';
+        if (scope === 'model' && (candidate.model_name !== row.model_name || r.model_key !== route.model_key)) continue;
+        if (a.status === 'owner_declared' && a.scope === 'route') continue;
+        const action = {provider_id:row.provider_id,group:candidate.group,route_id:route.route_id,
+          model_key:r.model_key,model_name:candidate.model_name,ticket:a.route_ticket || a.ticket,
+          clear:false,scope,coverage:a.route_coverage,total:a.route_total,legacy:a.legacy_groups || [],
+          routeName:route.route_name || route.route_id};
+        const old = options.get(candidate.group);
+        if (!old || (old.scope === 'model' && scope === 'route')) {
+          options.set(candidate.group,action);
+        } else if (old.scope === 'model' && scope === 'model') {
+          ambiguous.add(candidate.group);
+        } else if (old.scope === 'route' && scope === 'route' &&
+                    (old.coverage !== action.coverage || old.total !== action.total)) {
+          ambiguous.add(candidate.group);
+        }
+      }
+    }
+    for (const group of ambiguous) options.delete(group);
+    return [...options.values()].sort((a,b)=>a.group.localeCompare(b.group,'zh-CN'));
+  }
   function renderResults() {
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
@@ -82,14 +127,16 @@
       const status = provider.status === 'ok' ? '公开价格目录已更新' : provider.status === 'stale' ? '显示旧报价，需复核' : '价格暂不可读';
       const monitorPill = first.monitor ? '<span class="market-pill status-' + esc(first.monitor.status) + '">' + esc(first.monitor.label || '已监控') + '</span>' : (provider.monitor_status === 'ok' ? '<span class="market-pill warn">未匹配监控</span>' : '');
       const pills = [
-        first.configured ? '<span class="market-pill good">本机已配置同名模型 · 分组权限待核实</span>' : '<span class="market-pill warn">本机尚未配置</span>',
+        isRegistered(first) ? '<span class="market-pill good">有线路登记为此组 · 权限未核验</span>' : first.configured ? '<span class="market-pill warn">仅同名线路 · 非本组已用证明</span>' : '<span class="market-pill warn">本机尚未配置</span>',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
         monitorPill,
         ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')
       ].filter(Boolean).join('');
       const configuredRoutes = Array.isArray(first.configured_routes) ? first.configured_routes : [];
       const routeDetails = configuredRoutes.length ? configuredRoutes.map(route => {
-        const activity = route.activity || null;
+        const association = route.group_association;
+        const otherGroup = association?.status === 'declared_elsewhere';
+        const activity = otherGroup ? null : (route.activity || null);
         const healthCount = activity ? Number(activity.completed || 0) + Number(activity.failed || 0) + Number(activity.interrupted || 0) : 0;
         const hasUsage = activity && Number(activity.requests || 0) > 0;
         let activityText = '近30天暂无调用记录';
@@ -113,20 +160,29 @@
         }
         if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
         else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
-        const association = route.group_association;
         let associationHtml = '';
         if (association) {
-          const labels = {unassigned:'分组待确认',owner_declared:'已登记为此分组（未核实权限）',identity_changed:'地址、凭据或模型已改变，旧关联待确认',declared_elsewhere:'已登记其他分组：' + (association.group || '')};
+          const labels = {ambiguous_quote:'该组报价重复，不能确认关联',unassigned:'实际分组待确认，不是本组已配置',owner_declared:(association.scope === 'route' ? '整条线路已登记为此分组' : '已登记为此分组') + '（未核实权限）',identity_changed:'地址、凭据或模型已改变，旧关联待确认',declared_elsewhere:'已登记其他分组：' + (association.group || '') + '（非此报价组）'};
           associationHtml = '<div class="market-route-meta">' + esc(labels[association.status] || '分组待确认') + '</div>';
-          if (association.ticket) {
-            const action = {provider_id:first.provider_id,group:first.group,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:association.ticket,clear:association.status === 'owner_declared'};
+          if ((association.ticket || association.route_ticket) && association.status === 'owner_declared') {
+            const scope = association.scope === 'route' ? 'route' : 'model';
+            const action = {provider_id:first.provider_id,group:first.group,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:scope === 'route' ? association.route_ticket : association.ticket,clear:true,scope,routeName:route.route_name || route.route_id};
+            if (action.ticket) {
             const index = state.declarationActions.push(action) - 1;
-            associationHtml += '<button type="button" class="market-declare" data-declaration-index="' + index + '">' + (action.clear ? '撤销分组登记' : '登记此分组') + '</button>';
+            associationHtml += '<button type="button" class="market-declare" data-declaration-index="' + index + '">' + (scope === 'route' ? '撤销整条线路登记' : '撤销分组登记') + '</button>';
+            }
+          }
+          const choices = declarationOptions(first,route);
+          if (choices.length) {
+            const options = choices.map(action=>'<option value="' + (state.declarationActions.push(action)-1) + '">' + esc(action.group + (action.scope === 'route' ? ' · 整条线路 ' + action.coverage + '/' + action.total + ' 个模型列在该组' : ' · 仅此模型')) + '</option>').join('');
+            const legacy = association.legacy_groups || [];
+            const note = legacy.length ? '<div class="market-route-meta">旧逐模型登记：' + esc(legacy.join('、')) + '。统一登记后以新记录为准；旧记录保留。</div>' : '';
+            associationHtml += '<div class="market-group-choice">' + note + '<label>这条线路实际使用的分组<select aria-label="实际使用的分组" data-group-choice><option value="">请选择实际分组（不默认当前报价）</option>' + options + '</select></label><button type="button" class="market-declare" data-group-submit disabled>保存所选分组</button></div>';
           }
         }
         const directory = route.directory_evidence;
         let directoryHtml = '';
-        if (directory) {
+        if (directory && !otherGroup) {
           const labels = {unchecked:'本 Key 的模型目录尚未核验',listed:'本 Key 请求的目录包含此模型 ID',not_listed:'本 Key 请求的目录未列出此模型 ID',unavailable:'本 Key 的模型目录暂不可读'};
           directoryHtml = '<div class="market-route-meta">' + esc(labels[directory.status] || labels.unchecked) + (directory.checked_at ? ' · ' + esc(date(directory.checked_at)) : '') + '（不证明分组、余额或实际调用权限）</div>';
           if (directory.ticket) {
@@ -134,13 +190,13 @@
             directoryHtml += '<button type="button" class="market-declare" data-directory-index="' + index + '">核验本 Key 模型目录</button>';
           }
         }
-        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div>' + associationHtml + directoryHtml + '</div>';
+        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(otherGroup ? '本线路历史不归入此报价组' : (association?.status === 'owner_declared' ? '线路历史（含旧配置，非分组实测）：' : '同名线路历史（分组未确认）：') + activityText) + '</div>' + associationHtml + directoryHtml + '</div>';
       }).join('') : (first.configured ? '<div class="market-route-meta">本机存在同名配置，但无法解析到具体线路。</div>' : '<div class="market-route-meta">本机尚未配置这个站点与模型 ID。</div>');
       const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；分组登记仅表示主人确认对应关系，不验证权限或余额；角色专属线路不开放此操作。历史用量按原线路 ID 和内部模型键统计，可能包含旧地址或旧凭据，不代表当前分组实测或回答质量。</div></div>';
       const estimate = metricValue(first, 'comparison', state.currency);
-      const costPanel = '<div class="market-comparison-cost"><span>100次请求参考费用</span><strong>' + esc(estimate === null ? '暂不能估算' : money(estimate,state.currency)) + '</strong><small>' + (estimate === null ? '当前口径报价或所需费率不完整' : state.comparisonMode === 'cached' ? '按共同缓存结构估算' : '按共同文本用量，不计缓存') + '</small></div>';
+      const costPanel = '<div class="market-comparison-cost"><span>100次请求参考费用 · 此报价组</span><strong>' + esc(estimate === null ? '暂不能估算' : money(estimate,state.currency)) + '</strong><small>' + (estimate === null ? '当前口径报价或所需费率不完整' : state.comparisonMode === 'cached' ? '按共同缓存结构估算' : '按共同文本用量，不计缓存') + '</small></div>';
       const groups = groupRows.map(row => {
-        let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.pricing_available === false ? '仅监控 · 无公开报价' : row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
+        let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.pricing_available === false ? '仅监控 · 无公开报价' : row.price_scope === 'public_base' ? '公开基础价 · 实际分组价格未知，不参与分组排序' : row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
         html += '<div class="market-price-line">' + priceText(row) + '</div>';
         if (row.monitor && row.monitor.latency_ms !== null && row.monitor.latency_ms !== undefined) html += '<div class="market-group-desc">监控响应耗时 ' + esc(fmt(row.monitor.latency_ms)) + ' ms</div>';
         if (row.group_description) html += '<div class="market-group-desc">' + esc(row.group_description) + '</div>';
@@ -213,6 +269,7 @@
     $('providerFilter').innerHTML = '<option value="all">全部站点</option>' + state.providers.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
     $('providerFilter').value = state.providers.some(p => p.id === previous) ? previous : 'all';
     state.provider = $('providerFilter').value;
+    renderGroupFilter();
     state.profile = payload.comparison_profile || null;
     const profile = state.profile;
     const cacheOption = $('comparisonMode').querySelector('option[value="cached"]');
@@ -254,7 +311,9 @@
     }
   }
   $('modelSearch').addEventListener('input', e => { state.query = e.target.value; state.shown = 80; renderResults(); });
-  $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.shown = 80; renderResults(); });
+  $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.groupFilter = 'all'; renderGroupFilter(); state.shown = 80; renderResults(); });
+  $('groupFilter').addEventListener('change', e => { state.groupFilter = e.target.value; state.shown = 80; renderResults(); });
+  $('onlyRegistered').addEventListener('change', e => { state.onlyRegistered = e.target.checked; state.shown = 80; renderResults(); });
   $('billingFilter').addEventListener('change', e => {
     state.billing = e.target.value;
     if (state.billing === 'request' && !state.priceSort.startsWith('request-') && !state.priceSort.startsWith('comparison-')) {
@@ -287,19 +346,28 @@
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
+  $('marketResults').addEventListener('change', e => {
+    if (!e.target.matches('[data-group-choice]')) return;
+    const button = e.target.closest('.market-group-choice').querySelector('[data-group-submit]');
+    button.disabled = !e.target.value;
+  });
   $('marketResults').addEventListener('click', async e => {
-    const button = e.target.closest('button[data-declaration-index],button[data-directory-index]');
+    const button = e.target.closest('button[data-declaration-index],button[data-directory-index],button[data-group-submit]');
     if (!button || state.busy || declarationBusy) return;
     const checking = button.hasAttribute('data-directory-index');
-    const action = checking ? state.directoryActions[Number(button.dataset.directoryIndex)] : state.declarationActions[Number(button.dataset.declarationIndex)];
+    const choice = button.hasAttribute('data-group-submit') ? button.closest('.market-group-choice').querySelector('[data-group-choice]').value : null;
+    if (choice === '') return;
+    const action = checking ? state.directoryActions[Number(button.dataset.directoryIndex)] : state.declarationActions[Number(choice === null ? button.dataset.declarationIndex : choice)];
     if (!action) return;
-    const question = checking ? '使用本机已保存的 Key 向当前相同站点查询模型目录？只发目录 GET 请求，不发送聊天内容、不切换线路，也不证明分组权限或余额。' : action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
+    const scopeNote = action.scope === 'route' ? '整条线路登记，仅在站方确实列出该组的模型上显示对应关系；未公布倍率仍无可比报价。' + (action.clear ? '撤销后不会恢复旧逐模型登记。' : '当前 ' + action.coverage + '/' + action.total + ' 个模型列在该组，旧逐模型记录将不再生效。') : '仅此模型。';
+    const question = checking ? '使用本机已保存的 Key 向当前相同站点查询模型目录？只发目录 GET 请求，不发送聊天内容、不切换线路，也不证明分组权限或余额。' : action.clear ? '撤销分组登记？' + scopeNote : '确认把线路「' + (action.routeName || action.route_id) + '」' + (action.scope === 'route' ? '整体' : '的模型「' + action.model_name + '」') + '登记为你选择的「' + action.group + '」？\n' + scopeNote + '\n此选择与当前报价卡无关，只登记对应关系，不会调用模型、换线路或证明权限。';
     if (!window.confirm(question)) return;
     declarationBusy = true; button.disabled = true;
     $('refreshButton').disabled = true;
     try {
+      const {coverage,total,legacy,routeName,...body} = action;
       const response = await fetch(checking ? '/api/model-market/directory-check' : '/api/model-market/group-declaration', {
-        method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(action)
+        method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)
       });
       if (!response.ok) {
         const payload = await response.json().catch(()=>({}));
