@@ -182,12 +182,12 @@
     }).join('');
   }
   function renderSummary(payload) {
-    const ok = state.providers.filter(p => p.status === 'ok' || p.status === 'stale').length;
+    const ok = state.providers.filter(p => p.status === 'ok').length;
     const uniqueModels = new Set(state.models.map(row => row.provider_id + '|' + row.model_name)).size;
-    $('providerCount').textContent = ok + '/20';
+    $('providerCount').textContent = ok + '/' + state.providers.length;
     $('modelCount').textContent = state.models.filter(r=>r.pricing_available !== false).length.toLocaleString('zh-CN');
-    const monitorSources = state.providers.filter(p => p.monitor_status === 'ok' || p.monitor_status === 'stale').length;
-    $('monitorCount').textContent = monitorSources + '/12';
+    const monitorSources = state.providers.filter(p => p.monitor_status === 'ok').length;
+    $('monitorCount').textContent = monitorSources + '/' + state.providers.filter(p => p.monitor_url).length;
     const times = state.providers.flatMap(p => [p.fetched_at,p.monitor_fetched_at]).filter(Boolean);
     $('updatedAt').textContent = times.length ? date(Math.max(...times)) : '未获取';
     $('providerSummary').textContent = state.providers.length + ' 家收藏';
