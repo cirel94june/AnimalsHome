@@ -209,6 +209,7 @@ class GroupDeclaration(BaseModel):
     model_name: str = Field(min_length=1, max_length=200)
     ticket: str = Field(pattern=r"^[0-9a-f]{1,16}\.[0-9a-f]{64}$", min_length=66, max_length=81)
     clear: bool = False
+    scope: str = Field(default="model", pattern=r"^(model|route)$")
 
 
 @router.post("/api/model-market/group-declaration")
@@ -230,7 +231,26 @@ async def declare_group(request: Request, body: GroupDeclaration):
             raise HTTPException(409, "线路或分组已改变，请刷新")
         route, model = candidate
         try:
-            saved = market_identity.read_all().get((body.route_id, body.model_key))
+            route_saved = market_identity.read_routes().get(body.route_id)
+            legacy = market_identity.read_all()
+            if body.scope == "route":
+                if not market_identity.verify_route_ticket(route, provider["id"], body.group, route_saved, legacy, body.ticket):
+                    raise HTTPException(409, "线路身份或整条线路登记已改变，请刷新")
+                if route["base_url"] is None or _association(rows[0], provider, route, model, None, fresh=False) is None:
+                    raise HTTPException(409, "线路或报价分组已改变，请刷新")
+                # Do not silently include ambiguous model keys or role-private models.
+                eligible = _binding_candidates()
+                if any((route["id"], m["key"]) not in eligible for m in route["models"]):
+                    raise HTTPException(409, "线路包含不明确的模型配置，不能整条登记")
+                current = market_identity.route_description(route_saved, route, provider["id"], body.group)
+                if body.clear and (current or {}).get("status") != "owner_declared":
+                    raise HTTPException(409, "该线路没有当前分组登记")
+                market_identity.set_route_binding(route, provider["id"], body.group,
+                                                  market_identity.revision(route_saved), clear=body.clear)
+                return {"ok": True, "status": "unassigned" if body.clear else "owner_declared", "scope": "route"}
+            if route_saved is not None:
+                raise HTTPException(409, "这条线路已采用统一分组管理，请刷新")
+            saved = legacy.get((body.route_id, body.model_key))
             association = _association(rows[0], provider, route, model, saved, fresh=True)
             if association is None or not market_identity.verify_ticket(
                     route, model, provider["id"], body.group,
@@ -472,6 +492,8 @@ def _comparison_profile(summary: dict) -> dict:
 def _comparison_quote(row: dict, profile: dict) -> dict:
     """Price exactly 100 text requests on a common workload; no missing-rate guesses."""
     result = {}
+    if row.get("price_scope") == "public_base":
+        return result
     for currency in ("cny", "nominal"):
         rates = (row.get("price_quote") or {}).get(currency)
         if not isinstance(rates, dict) or row.get("pricing_available") is False:
@@ -610,6 +632,7 @@ def _normalize_codeflow(provider: dict, payload: dict, fetched_at: int) -> list[
         row = _normalize_payload(provider, {"data": [{
             "model_name": name, "quota_type": 0, "description": item.get("displayName"),
         }]}, fetched_at)[0]
+        row["price_scope"] = "public_base"
         if item.get("rules") != []:
             row["billing_expr"] = "Codeflow 条件计费规则，请查看站方详情"
         else:
@@ -1179,9 +1202,11 @@ async def build_catalog(force: bool = False) -> dict:
             profile = _comparison_profile({})
         try:
             declarations = market_identity.read_all()
+            route_declarations = market_identity.read_routes()
             binding_candidates = _binding_candidates()
         except (sqlite3.Error, OSError):
             declarations = {}
+            route_declarations = {}
             binding_candidates = {}
         providers = []
         models = []
@@ -1191,10 +1216,16 @@ async def build_catalog(force: bool = False) -> dict:
             origin = _origin_key(provider["base"])
             monitor_rows = monitor.get("rows") or []
             rows = [dict(row) for row in result["rows"]]
+            group_counts = {}
+            for listed in rows:
+                if _concrete_group(listed):
+                    key = (listed["group"],listed["model_name"])
+                    group_counts[key] = group_counts.get(key,0) + 1
             for row in rows:
                 row["configured"] = row["model_name"].casefold() in configured_by_origin.get(origin, set())
                 matches = route_index.get((origin, row["model_name"].casefold()), [])
                 row["configured_routes"] = []
+                row["group_configured"] = False
                 for route_info in matches:
                     route_copy = dict(route_info)
                     activity = activity_by_route_model.get((route_info["route_id"], route_info["model_key"]))
@@ -1211,6 +1242,37 @@ async def build_catalog(force: bool = False) -> dict:
                             row, provider, *candidate, declarations.get(pair),
                             fresh=result["status"] == "ok" and time.time() - (result.get("fetched_at") or 0) <= CACHE_SECONDS,
                         )
+                    association = route_copy.get("group_association") or {}
+                    if candidate and association and group_counts.get((row["group"],row["model_name"])) != 1:
+                        association = {"status":"ambiguous_quote"}
+                        route_copy["group_association"] = association
+                    if candidate and association and association["status"] != "ambiguous_quote":
+                        saved_route, saved_model = candidate
+                        whole = route_declarations.get(saved_route["id"])
+                        current = market_identity.route_description(whole, saved_route, provider["id"], row["group"])
+                        if current is not None:
+                            association = current
+                        else:
+                            association = {**association, "scope": "model"}
+                        # Expose an explicit route-wide action, not an inferred group.
+                        complete = all((saved_route["id"], m["key"]) in binding_candidates for m in saved_route["models"])
+                        if complete and result["status"] == "ok" and 0 <= time.time()-(result.get("fetched_at") or 0) <= CACHE_SECONDS:
+                            association["route_ticket"] = market_identity.route_ticket(saved_route, provider["id"], row["group"], whole, declarations)
+                            legacy_groups = set()
+                            for m in saved_route["models"]:
+                                record = declarations.get((saved_route["id"],m["key"]))
+                                if record and record.get("group_name") and market_identity.describe(record,saved_route,m,provider["id"],record["group_name"])["status"] == "owner_declared":
+                                    legacy_groups.add(record["group_name"])
+                            association["legacy_groups"] = sorted(legacy_groups) if whole is None else []
+                            association["route_coverage"] = sum(group_counts.get((row["group"],m["model"])) == 1 for m in saved_route["models"])
+                            association["route_total"] = len(saved_route["models"])
+                        route_copy["group_association"] = association
+                    route_copy["group_match"] = association.get("status", "unknown")
+                    if association.get("status") == "owner_declared":
+                        row["group_configured"] = True
+                    elif association.get("status") == "declared_elsewhere":
+                        route_copy["activity"] = None
+                        route_copy["directory_evidence"] = None
                     row["configured_routes"].append(route_copy)
                 row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows, row["group"])
             if not rows and monitor_rows:

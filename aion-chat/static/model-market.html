@@ -47,12 +47,14 @@
       </div>
       <div class="market-filters">
         <label class="market-filter"><span>中转站</span><select id="providerFilter"><option value="all">全部站点</option></select></label>
+        <label class="market-filter"><span>报价分组</span><select id="groupFilter"><option value="all">全部分组</option></select></label>
         <label class="market-filter"><span>计费方式</span><select id="billingFilter"><option value="all">全部方式</option><option value="token">按量计费</option><option value="request">按次计费</option></select></label>
         <label class="market-filter"><span>站方监控状态</span><select id="statusFilter"><option value="all">全部状态</option><option value="healthy">正常</option><option value="warning">波动</option><option value="error">异常</option><option value="unknown">未匹配监控</option></select></label>
         <label class="market-filter"><span>价格口径</span><select id="currencyFilter"><option value="cny">人民币充值参考价</option><option value="nominal">名义美元额度价</option></select></label>
         <label class="market-filter"><span>按价格排序</span><select id="priceSort"><option value="comparison-asc">100次口粮费：低到高</option><option value="comparison-desc">100次口粮费：高到低</option><option value="input-asc">输入：低到高</option><option value="input-desc">输入：高到低</option><option value="output-asc">输出：低到高</option><option value="output-desc">输出：高到低</option><option value="cache_read-asc">缓存读：低到高</option><option value="cache_read-desc">缓存读：高到低</option><option value="cache_write-asc">缓存写：低到高</option><option value="cache_write-desc">缓存写：高到低</option><option value="request-asc">每次：低到高</option><option value="request-desc">每次：高到低</option></select></label>
         <label class="market-filter"><span id="priceCapLabel">100次口粮费最高不超过（选定币种）</span><input id="maxPrice" type="number" min="0" step="any" inputmode="decimal" placeholder="不限"></label>
-        <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看已配置同名模型（分组权限仍需核实）</span></label>
+        <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看有本机同名线路的报价（不代表已用该组）</span></label>
+        <label class="market-own-filter"><input id="onlyRegistered" type="checkbox"><span>只看我已登记对应的分组</span></label>
       </div>
     </section>
     <section class="market-results-section">
@@ -82,7 +84,7 @@
     </section>
     <aside class="market-disclaimer">
       <strong>口粮状态怎么判断</strong>
-      <p>“已配置同名模型”只表示本机存在相同站点地址和模型 ID 的配置，不证明 Key 有权访问该分组，也不证明当前调用成功。公开监控是站方数据，不等于你的 Key 实测。</p>
+      <p>公开报价按站点、模型和分组区分。同名线路不等于已使用该组；登记时必须主动选择实际分组，不会根据当前报价卡或排序自动选择。已登记也不证明 Key 有权调用。公开监控是站方数据，不等于你的 Key 实测。</p>
       <p>普通按量、按次及可完整识别的单档计费公式已计算分组单价。人民币使用站点公开充值参考价，不含个人充值优惠、订阅或专属分组倍率。自定义积分或缺少公开换算的站点只显示名义美元额度价；复杂阶梯价、未知、旧报价不参与当前单价排序及价格上限筛选。</p>
       <p>个人用量花费只在「用量小本本」已填写该线路单价时显示，是按账本 Token 数（含估算记录）计算的参考值，不是中转站账单或余额扣款证明。</p>
       <p>页面刷新只读取固定名单的公开目录。手动确认核验本 Key 模型目录时，服务器只向当前保存的同一 HTTPS 站点发送目录 GET；不会把 Key 交给浏览器，不发送聊天请求，不验证余额、分组权限，也不切换动物线路。核验结果仅临时保留10分钟。</p>
