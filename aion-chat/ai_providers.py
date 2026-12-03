@@ -2658,6 +2658,8 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
     previous = {key: meta.pop(key) for key in _USAGE_KEYS if key in meta}
     output: list[str] = []
     completed_normally = False
+    # The inner stream may return normally when the caller sets its stop event.
+    cancel_event = kwargs.get("cancel_event", args[2] if len(args) > 2 else None)
     saw_error_marker = False
     error_type = ""
     try:
@@ -2672,7 +2674,7 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
                     if not chunk.startswith(CLI_STATUS_PREFIX):
                         output.append(chunk)
                 yield chunk
-        completed_normally = True
+        completed_normally = not (cancel_event is not None and cancel_event.is_set())
     except BaseException as error:
         error_type = type(error).__name__
         raise

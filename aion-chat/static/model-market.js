@@ -2,6 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'comparison-asc', comparisonMode: 'plain', profile: null, maxPrice: '', shown: 80, busy: false };
+  let declarationBusy = false;
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
   const fmt = value => { const n = number(value); return n === null ? '未公布' : n.toLocaleString('zh-CN',{maximumFractionDigits:4}); };
@@ -92,8 +93,9 @@
         const hasUsage = activity && Number(activity.requests || 0) > 0;
         let activityText = '近30天暂无调用记录';
         if (activity && healthCount > 0) {
-          const normalRate = (Number(activity.completed || 0) * 100 / healthCount).toFixed(1);
-          activityText = '近30天调用正常结束率 ' + normalRate + '%：正常结束 ' + fmt(activity.completed || 0) + ' · 异常 ' + fmt(activity.failed || 0) + ' · 中断 ' + fmt(activity.interrupted || 0);
+          const settled = Number(activity.completed || 0) + Number(activity.failed || 0);
+          const normalRate = settled > 0 ? (Number(activity.completed || 0) * 100 / settled).toFixed(1) + '%' : '样本不足';
+          activityText = '近30天已结束调用正常率（不含中断） ' + normalRate + '：正常结束 ' + fmt(activity.completed || 0) + ' · 异常 ' + fmt(activity.failed || 0) + ' · 中断 ' + fmt(activity.interrupted || 0);
           const errorLabels = {ProviderErrorMarker:'上游错误提示',TimeoutError:'超时',ReadTimeout:'读取超时',ConnectTimeout:'连接超时',HTTPStatusError:'HTTP 状态错误',RuntimeError:'运行错误',ValueError:'返回数据错误'};
           const errors = Object.entries(activity.error_types || {}).sort((a,b) => Number(b[1])-Number(a[1])).slice(0,3);
           if (errors.length) activityText += ' · 异常类型：' + errors.map(([name,count]) => (errorLabels[name] || name) + ' ' + fmt(count)).join('、');
@@ -106,7 +108,7 @@
           if (Number(activity.cache_write || 0)) activityText += ' · 缓存写 ' + fmt(activity.cache_write);
           if (Number(activity.estimated || 0)) activityText += ' · 估算 ' + fmt(activity.estimated) + ' 次';
           if (!healthCount) activityText += ' · 旧记录没有结果状态';
-          if (Number.isFinite(Number(activity.cost_cny))) activityText += ' · 小本本单价估算 ¥' + fmt(activity.cost_cny) + '（' + (activity.cost_basis === 'call' ? '按次' : '按量') + '）';
+          if (number(activity.cost_cny) !== null && number(activity.cost_cny) >= 0) activityText += ' · 小本本单价估算 ¥' + fmt(activity.cost_cny) + '（' + (activity.cost_basis === 'call' ? '按次' : '按量') + '）';
         }
         if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
         else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
@@ -235,7 +237,7 @@
       if (!state.models.length) $('marketResults').innerHTML = '<div class="market-empty"><strong>暂时没有拿到报价</strong><span>检查连接后点右上角刷新。</span></div>';
     } finally {
       state.busy = false;
-      $('refreshButton').disabled = false;
+      $('refreshButton').disabled = declarationBusy;
       $('refreshButton').textContent = '刷新报价';
     }
   }
@@ -273,7 +275,6 @@
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
-  let declarationBusy = false;
   $('marketResults').addEventListener('click', async e => {
     const button = e.target.closest('button[data-declaration-index]');
     if (!button || state.busy || declarationBusy) return;
@@ -282,6 +283,7 @@
     const question = action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
     if (!window.confirm(question)) return;
     declarationBusy = true; button.disabled = true;
+    $('refreshButton').disabled = true;
     try {
       const response = await fetch('/api/model-market/group-declaration', {
         method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(action)
@@ -294,9 +296,12 @@
     } catch (error) {
       $('marketError').textContent = error.message || '登记失败，请刷新重试';
       $('marketError').hidden = false;
-    } finally { declarationBusy = false; button.disabled = false; }
+    } finally {
+      declarationBusy = false; button.disabled = false;
+      $('refreshButton').disabled = state.busy;
+    }
   });
   $('showMore').addEventListener('click', () => { state.shown += 80; renderResults(); });
-  $('refreshButton').addEventListener('click', () => load(true));
+  $('refreshButton').addEventListener('click', () => { if (!declarationBusy) load(true); });
   load(false);
 })();

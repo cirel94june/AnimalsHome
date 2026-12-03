@@ -103,6 +103,29 @@ def test_cancelled_stream_is_still_counted_once(book, monkeypatch):
     assert activity["interrupted"] == 1 and activity["completed"] == 0
 
 
+@pytest.mark.parametrize("positional", [False, True])
+def test_stop_event_normal_return_is_interrupted(book, monkeypatch, positional):
+    async def upstream(*args, **kwargs):
+        yield "first"
+        yield "second"
+    monkeypatch.setattr(ai_providers, "call_custom_openai", upstream)
+
+    async def run():
+        stop = asyncio.Event()
+        if positional:
+            gen = ai_providers.stream_ai([], "测试模型", {}, None, None, stop,
+                                         include_device_context=False)
+        else:
+            gen = ai_providers.stream_ai([], "测试模型", {}, cancel_event=stop,
+                                         include_device_context=False)
+        assert await gen.__anext__() == "first"
+        stop.set()
+        assert await _drain(gen) == ""
+    asyncio.run(run())
+    activity = usage_log.route_model_activity(1)[0]
+    assert (activity["requests"], activity["completed"], activity["failed"], activity["interrupted"]) == (1, 0, 0, 1)
+
+
 def test_error_marker_is_recorded_as_failed_without_storing_error_text(book, monkeypatch):
     async def failed(messages, model_key, meta=None, *args, **kwargs):
         yield "[错误] 429: private upstream response"

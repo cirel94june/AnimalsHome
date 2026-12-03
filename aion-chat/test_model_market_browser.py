@@ -50,9 +50,23 @@ def test_market_page_search_and_configured_filter():
         assert "我的空悲切线路" in page.locator(".market-card").first.inner_text()
         assert "内部模型键：my-opus" in page.locator(".market-card").first.inner_text()
         assert "正常结束 5" in page.locator(".market-card").first.inner_text()
+        assert "（不含中断） 83.3%" in page.locator(".market-card").first.inner_text()
+        assert "中断 1" in page.locator(".market-card").first.inner_text()
         assert "不验证权限或余额" in page.locator(".market-card").first.inner_text()
         assert "小本本单价估算 ¥0.0066（按量）" in page.locator(".market-card").first.inner_text()
         assert "HTTP 状态错误 1" in page.locator(".market-card").first.inner_text()
+        # Null is unknown, not free; interrupted-only history is not a quality sample.
+        activity = fixture["models"][0]["configured_routes"][0]["activity"]
+        saved = dict(activity)
+        activity.update(cost_cny=None, completed=0, failed=0, interrupted=7)
+        page.evaluate("window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#refreshButton").click()
+        page.get_by_text("样本不足：正常结束 0", exact=False).wait_for()
+        assert "小本本单价估算" not in page.locator(".market-card").first.inner_text()
+        activity.update(saved)
+        page.evaluate("window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#refreshButton").click()
+        page.get_by_text("83.3%：正常结束 5", exact=False).wait_for()
         page.locator("#statusFilter").select_option("warning")
         assert page.locator(".market-card").count()==1
         page.locator("#statusFilter").select_option("all")
@@ -101,5 +115,115 @@ def test_market_page_search_and_configured_filter():
         assert page.locator(".market-card").count()==1
         assert "¥0.15" in page.locator(".market-card").first.inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert not errors, errors
+        browser.close()
+
+
+def test_market_group_declaration_actions():
+    """Exercise exact group selection, cancellation, pending refresh and conflict UI."""
+    html = (ROOT / "static" / "model-market.html").read_text()
+    js = (ROOT / "static" / "model-market.js").read_text()
+    base = {
+        "provider_id": "fixture", "provider": "Example relay",
+        "model_name": "claude-opus-4-6", "group_ratio": 1,
+        "group_description": "", "quota_type": 0, "protocols": ["anthropic"],
+        "configured": True, "price_url": "https://example.com/pricing",
+        "vendor": "Anthropic", "pricing_available": True, "monitor": None,
+        "price_quote": {"cny": {"input": 1, "output": 5}},
+        "comparison_quote": {"cny": {"plain": 1.25}},
+    }
+    fixture = {
+        "providers": [{"id": "fixture", "name": "Example relay",
+                       "price_url": "https://example.com/pricing", "status": "ok",
+                       "model_count": 1, "monitor_status": "not_integrated"}],
+        "models": [
+            {**base, "id": group, "group": group, "configured_routes": [{
+                "route_id": "r", "route_name": "fixture route", "model_key": "m",
+                "protocol": "anthropic",
+                "group_association": {"status": "unassigned", "ticket": "receipt-" + group},
+            }]} for group in ("standard", "cheap")
+        ],
+    }
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--no-sandbox","--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width":390,"height":844})
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.evaluate("""fixture => {
+            window.catalog = fixture;
+            window.declarations = [];
+            window.catalogReads = 0;
+            window.fetch = async (url, opts = {}) => {
+                if (url === '/api/model-market/group-declaration') {
+                    window.declarations.push({body: JSON.parse(opts.body),
+                        marker: opts.headers['X-AH-Request'], credentials: opts.credentials});
+                    return new Promise(resolve => {
+                        window.finishDeclaration = (status, body) => resolve({
+                            ok: status === 200, status, json: async () => body
+                        });
+                    });
+                }
+                window.catalogReads += 1;
+                return {ok:true, status:200, json:async()=>structuredClone(window.catalog)};
+            };
+        }""", fixture)
+        page.add_script_tag(content=js)
+        cheap = page.get_by_text("cheap", exact=True).locator("xpath=ancestor::article")
+        standard = page.get_by_text("standard", exact=True).locator("xpath=ancestor::article")
+        cheap.get_by_role("button", name="登记此分组").wait_for()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        cheap.get_by_role("button", name="登记此分组").click()
+        assert page.evaluate("window.declarations.length") == 0
+
+        page.once("dialog", lambda dialog: dialog.accept())
+        cheap.get_by_role("button", name="登记此分组").click()
+        page.wait_for_function("window.declarations.length === 1")
+        posted = page.evaluate("window.declarations[0]")
+        assert posted == {"body": {"provider_id": "fixture", "group": "cheap",
+                                   "route_id": "r", "model_key": "m",
+                                   "model_name": "claude-opus-4-6",
+                                   "ticket": "receipt-cheap", "clear": False},
+                          "marker": "1", "credentials": "same-origin"}
+        assert page.locator("#refreshButton").is_disabled(), "refresh must not race a declaration"
+        assert page.evaluate("window.catalogReads") == 1
+        page.evaluate("""() => {
+            window.catalog.models[0].configured_routes[0].group_association =
+                {status:'declared_elsewhere', group:'cheap', ticket:'new-standard'};
+            window.catalog.models[1].configured_routes[0].group_association =
+                {status:'owner_declared', group:'cheap', ticket:'new-cheap'};
+            window.finishDeclaration(200, {ok:true,status:'owner_declared'});
+        }""")
+        cheap.get_by_role("button", name="撤销分组登记").wait_for()
+        assert "已登记其他分组：cheap" in standard.inner_text()
+        assert "未核实权限" in cheap.inner_text()
+        assert page.locator("#refreshButton").is_enabled()
+
+        page.once("dialog", lambda dialog: dialog.accept())
+        cheap.get_by_role("button", name="撤销分组登记").click()
+        page.wait_for_function("window.declarations.length === 2")
+        assert page.evaluate("window.declarations[1].body.clear") is True
+        assert page.evaluate("window.declarations[1].body.ticket") == "new-cheap"
+        page.evaluate("window.finishDeclaration(409, {detail:'线路身份或关联已改变，请刷新'})")
+        page.get_by_text("线路身份或关联已改变，请刷新", exact=True).wait_for()
+        assert cheap.get_by_role("button", name="撤销分组登记").is_visible()
+        assert page.locator("#refreshButton").is_enabled()
+        page.evaluate("""() => {
+            window.catalog.models[1].configured_routes[0].group_association.ticket = 'fresh-cheap';
+        }""")
+        page.locator("#refreshButton").click()
+        page.wait_for_function("window.catalogReads === 3 && !document.getElementById('refreshButton').disabled")
+        page.once("dialog", lambda dialog: dialog.accept())
+        cheap.get_by_role("button", name="撤销分组登记").click()
+        page.wait_for_function("window.declarations.length === 3")
+        assert page.evaluate("window.declarations[2].body.ticket") == "fresh-cheap"
+        page.evaluate("""() => {
+            for (const row of window.catalog.models) {
+                row.configured_routes[0].group_association = {status:'unassigned',ticket:'cleared-' + row.group};
+            }
+            window.finishDeclaration(200, {ok:true,status:'unassigned'});
+        }""")
+        cheap.get_by_role("button", name="登记此分组").wait_for()
+        assert "分组待确认" in cheap.inner_text()
         assert not errors, errors
         browser.close()
