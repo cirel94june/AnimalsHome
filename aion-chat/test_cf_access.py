@@ -212,7 +212,10 @@ def service_token(**claims):
     ("/api/outing/tool", lambda: service_token(aud=[AUD]), False),          # 整站应用签的服务钥匙也不行
     ("/api/chat", lambda: service_token(), False),                          # 服务钥匙进不了别的地方
     ("/api/chat", lambda: service_token(aud=[AUD]), False),                 # 哪怕是整站应用签的
-    ("/api/chat", lambda: token(), True),                                   # 小猫照常
+    ("/api/chat", lambda: token(), True),
+    ("/api/model-market/directory-check", lambda: service_token(), False),
+    ("/api/model-market/directory-check", lambda: service_token(aud=[AUD]), False),
+    ("/api/model-market/directory-check", lambda: token(), True),                                   # 小猫照常
     ("/api/outing-settings", lambda: service_token(), False),               # 设置页不算借工具的门
     ("/api/outing/../chat", lambda: service_token(), False),               # 带 .. 的一律不放
 ])

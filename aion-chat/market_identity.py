@@ -135,3 +135,18 @@ def set_binding(route: dict, model: dict, provider_id: str, group: str, expected
         conn.execute("INSERT OR REPLACE INTO bindings VALUES (?,?,?,?,?,?,?,?)", (
             route["id"], model["key"], provider_id, group, salt.hex(),
             _digest(salt, route, model), int(time.time()), secrets.token_hex(16)))
+
+def directory_identity(route: dict) -> str:
+    """Process-local credential-bound identity; never sent to the browser or disk."""
+    payload = json.dumps([route["id"],route["base_url"],route.get("api_key","")],
+                         ensure_ascii=False,separators=(",",":")).encode()
+    return hmac.new(_SESSION,b"market-directory-v1\0"+payload,hashlib.sha256).hexdigest()
+
+
+def directory_ticket(route: dict, model: dict, provider_id: str) -> str:
+    # Separate provider namespace: a group-declaration ticket cannot authorize this.
+    return ticket(route,model,"directory:"+provider_id,"","")
+
+
+def verify_directory_ticket(route: dict, model: dict, provider_id: str, supplied: str) -> bool:
+    return verify_ticket(route,model,"directory:"+provider_id,"","",supplied)

@@ -787,3 +787,147 @@ def test_auth_page_and_official_status_do_not_count_as_relay_monitor(monkeypatch
     assert codeflow["status"] == "not_integrated" and "非本站线路实测" in codeflow["message"]
     kbq = asyncio.run(market._load_monitor(providers["kbq"], True))
     assert kbq["status"] == "not_integrated" and "匿名读取被拒绝" in kbq["message"]
+
+def test_directory_observation_is_opt_in_and_expires(monkeypatch):
+    import time
+    import market_identity as identity
+    provider = market.PROVIDERS[0]
+    route = {"id":"fixture","name":"fixture","base_url":provider["base"]+"/v1",
+             "api_key":"synthetic-fixture","models":[{"key":"m","model":"Opus"},
+                                                     {"key":"n","model":"Other"}]}
+    monkeypatch.setattr(market,"SETTINGS",{"custom_model_routes":[route]})
+    now = [int(time.time())]
+    monkeypatch.setattr(market.time,"time",lambda:now[0])
+    monkeypatch.setattr(market,"_provider_cache",{provider["id"]:{
+        "status":"ok","fetched_at":now[0],"rows":[{"model_name":"Opus"},{"model_name":"Other"}]}})
+    monkeypatch.setattr(market,"_catalog_lock",asyncio.Lock())
+    monkeypatch.setattr(market,"_directory_cache",{})
+    monkeypatch.setattr(market,"_directory_busy",False)
+    calls=[]
+    async def offline_directory(*args):
+        calls.append(1)
+        return frozenset({"Opus","other"})
+    monkeypatch.setattr(market.relay_models,"fetch_market_list",offline_directory)
+    app=FastAPI()
+    app.include_router(market.router)
+    client=TestClient(app)
+    headers={"X-AH-Request":"1","Sec-Fetch-Site":"same-origin"}
+    url="/api/model-market/directory-check"
+    def body(key="m",name="Opus"):
+        saved,model=market._binding_candidates()[("fixture",key)]
+        return {"provider_id":provider["id"],"route_id":"fixture","model_key":key,"model_name":name,
+                "ticket":identity.directory_ticket(saved,model,provider["id"]),"confirmed":True}
+    initial=body()
+    assert client.post(url,json=initial).status_code==403
+    assert client.post(url,json={**initial,"confirmed":False},headers=headers).status_code==400
+    assert client.post(url,json={**initial,"model_name":"opus"},headers=headers).status_code==409
+    assert not calls and not market._directory_cache
+    assert client.post(url,json=initial,headers=headers).json()["status"]=="listed"
+    assert client.post(url,json=body("n","Other"),headers=headers).json()["status"]=="not_listed"
+    assert len(calls)==1
+    route["api_key"]="new-synthetic-fixture"
+    assert client.post(url,json=initial,headers=headers).status_code==409
+    saved,model=market._binding_candidates()[("fixture","m")]
+    assert market._directory_evidence(provider,saved,model,"Opus",fresh=False)=={"status":"unchecked"}
+    assert client.post(url,json=body(),headers=headers).json()["status"]=="listed"
+    now[0]+=601
+    assert market._directory_evidence(provider,saved,model,"Opus",fresh=False)=={"status":"unchecked"}
+    assert client.post(url,json=body(),headers=headers).status_code==409
+    assert len(calls)==2
+
+
+def test_directory_check_rejects_changed_config_and_unsupported_paths(monkeypatch):
+    import time
+    import market_identity as identity
+    provider=market.PROVIDERS[0]
+    route={"id":"r","base_url":provider["base"]+"/v1","api_key":"fixture",
+           "models":[{"key":"m","model":"sample"}]}
+    monkeypatch.setattr(market,"SETTINGS",{"custom_model_routes":[route]})
+    monkeypatch.setattr(market,"_provider_cache",{provider["id"]:{
+        "status":"ok","fetched_at":int(time.time()),"rows":[{"model_name":"sample"}]}})
+    monkeypatch.setattr(market,"_catalog_lock",asyncio.Lock())
+    monkeypatch.setattr(market,"_directory_cache",{})
+    monkeypatch.setattr(market,"_directory_busy",False)
+    saved,model=market._binding_candidates()[("r","m")]
+    ticket=identity.directory_ticket(saved,model,provider["id"])
+    assert not identity.verify_directory_ticket(saved,model,provider["id"],identity.ticket(saved,model,provider["id"],"standard",""))
+    assert not market._directory_candidate(provider,{**saved,"base_url":"https://other.example/v1"},model,"sample")
+    assert not market._directory_candidate(provider,{**saved,"base_url":provider["base"]+"/other"},model,"sample")
+    async def changed(*args):
+        route["api_key"]="changed-fixture"
+        return frozenset({"sample"})
+    monkeypatch.setattr(market.relay_models,"fetch_market_list",changed)
+    app=FastAPI()
+    app.include_router(market.router)
+    client=TestClient(app)
+    result=client.post("/api/model-market/directory-check",
+        json={"provider_id":provider["id"],"route_id":"r","model_key":"m","model_name":"sample",
+              "ticket":ticket,"confirmed":True},headers={"X-AH-Request":"1"})
+    assert result.status_code==409 and not market._directory_cache and not market._directory_busy
+
+def test_market_directory_parser_rejects_partial_or_malformed_lists():
+    import pytest
+    import relay_models as relay
+    assert relay._exact_market_ids({"data":[{"id":"Opus"},{"id":"models/opus"}]}) == frozenset({"Opus","models/opus"})
+    assert relay._exact_market_ids({"data":[]}) == frozenset()
+    for payload in ({"data":[{"id":"model"}],"has_more":True},
+                    {"data":[{"id":"model"}],"next_page":"page2"},
+                    {"data":[{"id":"model"}],"success":False},
+                    {"data":[{"id":"model"}],"error":{"message":"failed"}},
+                    {"data":[{"id":"model"},{"name":"missing id"}]},
+                    {"data":[{"id":" model"}]},
+                    {"data":[{"id":"x"}]*(relay.MAX_ITEMS+1)},
+                    {"models":["model"]},None):
+        with pytest.raises(relay.RelayModelsError):
+            relay._exact_market_ids(payload)
+
+def test_market_directory_network_policy_uses_no_private_addresses(monkeypatch):
+    import pytest
+    import httpx
+    import relay_models as relay
+    async def resolve(*args):
+        return ["93.184.216.34","127.0.0.1"]
+    monkeypatch.setattr(relay,"_resolve",resolve)
+    monkeypatch.setenv("AIONSHOME_RELAY_ALLOW","fixture.example:443")
+    u=httpx.URL("https://fixture.example/v1/models")
+    with pytest.raises(relay.RelayModelsError):
+        asyncio.run(relay._pick_address(u,public_only=True))
+    async def multicast(*args):
+        return ["224.0.0.1"]
+    monkeypatch.setattr(relay,"_resolve",multicast)
+    with pytest.raises(relay.RelayModelsError):
+        asyncio.run(relay._pick_address(u,public_only=True))
+    async def public(*args):
+        return ["93.184.216.34"]
+    monkeypatch.setattr(relay,"_resolve",public)
+    assert asyncio.run(relay._pick_address(u,public_only=True))=="93.184.216.34"
+
+def test_market_directory_fetch_with_offline_http_transport(monkeypatch):
+    import pytest
+    import httpx
+    import relay_models as relay
+    calls=[]
+    async def resolve(url, *, public_only=False):
+        assert public_only and url.host=="fixture.example"
+        return "93.184.216.34"
+    monkeypatch.setattr(relay,"_pick_address",resolve)
+    monkeypatch.setattr(relay,"_active",0)
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self,body):
+            self.body=body
+        async def __aiter__(self):
+            yield self.body
+    def handler(request):
+        calls.append((request.method,request.url.path,request.headers["Host"]))
+        assert not request.content
+        if len(calls)==1:
+            return httpx.Response(200,stream=Stream(b'{"data":[{"id":"Opus"},{"id":"models/opus"}]}'))
+        return httpx.Response(302,headers={"Location":"https://other.example/v1/models"},stream=Stream(b""))
+    monkeypatch.setattr(relay,"_client",lambda:httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                                                follow_redirects=False,trust_env=False))
+    result=asyncio.run(relay.fetch_market_list("https://fixture.example/v1","synthetic-fixture"))
+    assert result==frozenset({"Opus","models/opus"})
+    with pytest.raises(relay.RelayModelsError):
+        asyncio.run(relay.fetch_market_list("https://fixture.example/v1","synthetic-fixture"))
+    assert calls==[("GET","/v1/models","fixture.example")]*2
+    assert relay._active==0

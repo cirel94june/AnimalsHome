@@ -1,4 +1,4 @@
-"""只读模型行情目录：仅访问代码内固定的公开价格接口，不接触用户凭据。"""
+"""公开行情与手动目录核验：刷新不使用凭据；确认后仅向已保存且同源的线路读取模型目录。"""
 from __future__ import annotations
 
 import asyncio
@@ -58,6 +58,11 @@ _catalog_lock = asyncio.Lock()
 _provider_cache: dict[str, dict] = {}
 _monitor_cache: dict[str, dict] = {}
 _last_force_refresh = 0.0
+# Ephemeral opt-in model-list observations only; never persist credentials or raw lists.
+DIRECTORY_TTL = 600
+DIRECTORY_COOLDOWN = 60
+_directory_cache: dict[str, dict] = {}
+_directory_busy = False
 
 
 def _text(value, limit: int = 500) -> str:
@@ -240,6 +245,96 @@ async def declare_group(request: Request, body: GroupDeclaration):
         except (sqlite3.Error, OSError):
             raise HTTPException(503, "分组档案暂不可读写，未确认保存") from None
         return {"ok": True, "status": "unassigned" if body.clear else "owner_declared"}
+
+
+def _directory_candidate(provider: dict, route: dict, model: dict, model_name: str) -> bool:
+    if model["model"] != model_name or _origin_key(route["base_url"]) != _origin_key(provider["base"]):
+        return False
+    try:
+        url = relay_models.models_url(route["base_url"])
+        approved = httpx.URL(provider["base"])
+        return (url.scheme == "https" and url.host == approved.host
+                and relay_models._port(url) == relay_models._port(approved) == 443
+                and url.path == "/v1/models")
+    except (relay_models.RelayModelsError, ValueError):
+        return False
+
+
+def _directory_evidence(provider: dict, route: dict, model: dict, model_name: str,
+                        *, fresh: bool) -> dict | None:
+    if not _directory_candidate(provider, route, model, model_name):
+        return None
+    result = {"status":"unchecked"}
+    now = time.time()
+    cached = _directory_cache.get(route["id"])
+    if (cached and hmac.compare_digest(cached["identity"], market_identity.directory_identity(route))
+            and 0 <= now-cached["checked_at"] <= DIRECTORY_TTL):
+        ids = cached["ids"]
+        result = {"status":"unavailable" if ids is None else "listed" if model_name in ids else "not_listed",
+                  "checked_at":cached["checked_at"]}
+    if fresh:
+        result["ticket"] = market_identity.directory_ticket(route,model,provider["id"])
+    return result
+
+
+class DirectoryCheck(BaseModel):
+    provider_id: str = Field(min_length=1,max_length=80)
+    route_id: str = Field(min_length=1,max_length=200)
+    model_key: str = Field(min_length=1,max_length=300)
+    model_name: str = Field(min_length=1,max_length=200)
+    ticket: str = Field(pattern=r"^[0-9a-f]{1,16}\.[0-9a-f]{64}$",min_length=66,max_length=81)
+    confirmed: bool = False
+
+
+@router.post("/api/model-market/directory-check")
+async def check_directory(request: Request, body: DirectoryCheck):
+    """Explicit owner action. One GET to a saved matching origin, no chat or setting mutation."""
+    global _directory_busy
+    _same_origin(request)
+    if request.headers.get("content-type","").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415,"需要 JSON 请求")
+    if not body.confirmed:
+        raise HTTPException(400,"请先确认只读目录核验")
+    async with _catalog_lock:
+        provider = next((p for p in PROVIDERS if p["id"] == body.provider_id),None)
+        catalog = _provider_cache.get(body.provider_id) or {}
+        candidate = _binding_candidates().get((body.route_id,body.model_key))
+        if (not provider or candidate is None or catalog.get("status") != "ok"
+                or not 0 <= time.time()-(catalog.get("fetched_at") or 0) <= CACHE_SECONDS
+                or not any(r.get("model_name")==body.model_name for r in catalog.get("rows",[]))):
+            raise HTTPException(409,"线路或公开目录已改变，请刷新")
+        route, model = candidate
+        if (not _directory_candidate(provider,route,model,body.model_name)
+                or not market_identity.verify_directory_ticket(route,model,body.provider_id,body.ticket)):
+            raise HTTPException(409,"线路身份已改变，请刷新")
+        identity = market_identity.directory_identity(route)
+        previous = _directory_cache.get(route["id"])
+        if previous and hmac.compare_digest(previous["identity"],identity) and 0 <= time.time()-previous["checked_at"] < DIRECTORY_COOLDOWN:
+            return _directory_evidence(provider,route,model,body.model_name,fresh=False)
+        if _directory_busy:
+            raise HTTPException(429,"正在核验其他线路，请稍后再试")
+        _directory_busy = True
+    try:
+        try:
+            ids = await relay_models.fetch_market_list(route["base_url"],route["api_key"])
+        except relay_models.RelayModelsError:
+            ids = None
+        async with _catalog_lock:
+            current = _binding_candidates().get((body.route_id,body.model_key))
+            if (current is None or not _directory_candidate(provider,*current,body.model_name)
+                    or not market_identity.verify_directory_ticket(*current,body.provider_id,body.ticket)
+                    or not hmac.compare_digest(market_identity.directory_identity(current[0]),identity)):
+                raise HTTPException(409,"核验期间线路身份已改变，结果已丢弃")
+            now = int(time.time())
+            for key, value in list(_directory_cache.items()):
+                if not 0 <= now-value["checked_at"] <= DIRECTORY_TTL:
+                    _directory_cache.pop(key,None)
+            if route["id"] not in _directory_cache and len(_directory_cache)>=128:
+                _directory_cache.pop(min(_directory_cache,key=lambda k:_directory_cache[k]["checked_at"]))
+            _directory_cache[route["id"]] = {"identity":identity,"checked_at":now,"ids":ids}
+            return _directory_evidence(provider,*current,body.model_name,fresh=False)
+    finally:
+        _directory_busy = False
 
 
 def _safe_route_activity(activity: dict | None, prices: dict | None = None, usage_module=None) -> dict | None:
@@ -1109,6 +1204,9 @@ async def build_catalog(force: bool = False) -> dict:
                     pair = (route_info["route_id"], route_info["model_key"])
                     candidate = binding_candidates.get(pair)
                     if candidate:
+                        route_copy["directory_evidence"] = _directory_evidence(
+                            provider,*candidate,row["model_name"],
+                            fresh=result["status"] == "ok" and 0 <= time.time()-(result.get("fetched_at") or 0) <= CACHE_SECONDS)
                         route_copy["group_association"] = _association(
                             row, provider, *candidate, declarations.get(pair),
                             fresh=result["status"] == "ok" and time.time() - (result.get("fetched_at") or 0) <= CACHE_SECONDS,
