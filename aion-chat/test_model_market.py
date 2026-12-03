@@ -69,6 +69,74 @@ def test_configured_matching_uses_exact_host_and_model_without_returning_secrets
     assert "api_key" not in row
     other = market._normalize_payload(market.PROVIDERS[0], payload, 123)[0]
     assert other["configured"] is False
+    monkeypatch.setitem(market.SETTINGS["custom_model_routes"][0], "base_url", "https://api.shuaiapi.com:8443/v1")
+    wrong_port = market._normalize_payload(provider, payload, 123)[0]
+    assert wrong_port["configured"] is False
+
+
+def test_configured_route_index_exposes_safe_route_and_model_key_metadata(monkeypatch):
+    monkeypatch.setattr(market, "SETTINGS", {
+        "custom_model_routes": [{
+            "id": "private-route", "name": "my relay", "base_url": "https://api.shuaiapi.com/v1",
+            "api_key": "sk-never-return-this", "models": [{"key": "my-opus", "model": "claude-opus-4-6", "protocol": "anthropic"}],
+        }],
+        "seat_model_routes": [{
+            "id": "seat_lucien", "name": "Lucien 专属线路", "base_url": "https://api.shuaiapi.com/v2",
+            "api_key": "sk-seat-secret", "models": [{"key": "lucien-opus", "model": "claude-opus-4-6"}],
+        }],
+    })
+    index = market._configured_route_index()
+    entries = index[("https", "api.shuaiapi.com", 443), "claude-opus-4-6"]
+    assert {(item["route_id"], item["model_key"], item["route_scope"]) for item in entries} == {
+        ("private-route", "my-opus", "自定义线路"), ("seat_lucien", "lucien-opus", "角色专属线路")
+    }
+    assert "api_key" not in repr(index)
+    assert "sk-never-return-this" not in repr(index)
+    assert "sk-seat-secret" not in repr(index)
+
+
+def test_catalog_attaches_route_level_usage_without_claiming_group_access(monkeypatch):
+    import usage_log
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    monkeypatch.setattr(market, "PROVIDERS", (provider,))
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    monkeypatch.setattr(market, "SETTINGS", {
+        "custom_model_routes": [{
+            "id": "route-a", "name": "My Shuai Route", "base_url": "https://api.shuaiapi.com/v1",
+            "api_key": "sk-do-not-expose", "models": [{"key": "my-opus", "model": "claude-opus-4-6"}],
+        }]
+    })
+    async def fake_provider(item, force=False):
+        return {"provider_id": item["id"], "status": "ok", "message": "", "rows": [{
+            "id": "line-1", "provider_id": item["id"], "provider": item["name"],
+            "model_name": "claude-opus-4-6", "group": "Claude-标准", "configured": False,
+            "pricing_available": True, "price_url": item["price_url"], "monitor_url": item["monitor_url"],
+        }], "fetched_at": 123, "model_count": 1}
+    async def fake_monitor(item, force=False):
+        return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
+    monkeypatch.setattr(market, "_load_provider", fake_provider)
+    monkeypatch.setattr(market, "_load_monitor", fake_monitor)
+    monkeypatch.setattr(usage_log, "load_prices", lambda: {"routes": {"route-a": {
+        "billing": "token", "inp": 10, "out": 20, "cache": 2, "write": 5, "call": None,
+    }}})
+    monkeypatch.setattr(usage_log, "route_model_activity", lambda days: [{
+        "route": "route-a", "model": "my-opus", "requests": 7, "prompt": 700,
+        "completion": 70, "estimated": 1, "cache_read": 200, "cache_write": 50,
+        "cache_write_1h": 20, "completed": 5, "failed": 1, "interrupted": 1,
+        "error_types": {"HTTPStatusError": 1}, "last_seen": 123, "private_prompt": "must-not-leak",
+    }])
+    result = asyncio.run(market.build_catalog(False))
+    row = result["models"][0]
+    assert row["configured"] is True
+    assert row["configured_routes"][0]["route_id"] == "route-a"
+    assert row["configured_routes"][0]["model_key"] == "my-opus"
+    assert row["configured_routes"][0]["activity"]["requests"] == 7
+    assert row["configured_routes"][0]["activity"]["cost_cny"] == 0.0066
+    assert row["configured_routes"][0]["activity"]["cost_basis"] == "token"
+    assert row["configured_routes"][0]["activity"]["error_types"] == {"HTTPStatusError": 1}
+    assert "private_prompt" not in repr(row)
+    assert "sk-do-not-expose" not in repr(result)
+    assert "api_key" not in repr(result) and "base_url" not in repr(result)
 
 
 def test_bad_payload_is_not_treated_as_empty_success():
@@ -270,3 +338,260 @@ def test_price_status_failure_keeps_catalog_without_inventing_currency(monkeypat
     monkeypatch.setattr(market, "_read_public_json", fake_read)
     result = asyncio.run(market._load_provider(provider, True))
     assert result["status"] == "ok" and result["rows"][0]["price_quote"] is None
+
+
+def test_comparison_profile_uses_shared_chat_sample_and_does_not_invent_cache():
+    fallback = market._comparison_profile({})
+    assert fallback["source"] == "example" and not fallback["cache_profile_available"]
+    chat = {"name": "聊天", "requests": 20, "prompt": 200000, "completion": 10000,
+            "cache_read": 100000, "cache_write": 20000, "cache_write_1h": 10000, "estimated": 0}
+    p = market._comparison_profile({"by_kind": [chat]})
+    assert p["source"] == "home_chat" and p["samples"] == 20
+    assert (p["prompt"], p["completion"], p["cache_read"], p["cache_write"], p["cache_write_1h"]) == (10000, 500, 5000, 1000, 500)
+    assert p["cache_profile_available"]
+    assert not market._comparison_profile({"by_kind": [{**chat, "estimated": 1}]})["cache_profile_available"]
+    assert not market._comparison_profile({"by_kind": [{**chat, "cache_read": 200000}]})["cache_profile_available"]
+    assert market._comparison_profile({"by_kind": [{**chat, "requests": 0}]}) == fallback
+
+
+def test_comparison_quote_same_workload_per_request_and_per_token():
+    import pytest
+    p = {"prompt": 10000, "completion": 500, "cache_read": 5000, "cache_write": 1000,
+         "cache_write_1h": 500, "cache_profile_available": True}
+    rates = {"input": 2, "output": 10, "cache_read": .2, "cache_write": 2.5, "cache_write_1h": 4}
+    row = {"quota_type": 0, "price_quote": {"cny": rates, "nominal": None}}
+    assert market._comparison_quote(row, p) == {"cny": {"plain": pytest.approx(2.5), "cached": pytest.approx(1.725)}}
+    missing = {**row, "price_quote": {"cny": {**rates, "cache_write_1h": None}}}
+    assert market._comparison_quote(missing, p) == {"cny": {"plain": pytest.approx(2.5)}}
+    zero = {**row, "price_quote": {"cny": {k: 0 for k in rates}}}
+    assert market._comparison_quote(zero, p)["cny"] == {"plain": 0, "cached": 0}
+    fixed = {"quota_type": 1, "price_quote": {"cny": {"request": .02}}}
+    assert market._comparison_quote(fixed, p)["cny"] == {"plain": 2, "cached": 2}
+    assert market._comparison_quote({**row, "pricing_available": False}, p) == {}
+    assert market._comparison_quote({**row, "price_quote": None}, p) == {}
+    assert "cached" not in market._comparison_quote(row, {**p, "cache_profile_available": False})["cny"]
+
+
+def test_comparison_catalog_prices_current_not_stale_and_keeps_unknown_group(monkeypatch):
+    import usage_log
+    p = market.PROVIDERS[0]
+    q = market.PROVIDERS[1]
+    monkeypatch.setattr(market, "PROVIDERS", (p, q))
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    monkeypatch.setattr(market, "SETTINGS", {})
+    monkeypatch.setattr(usage_log, "summary", lambda days: {"by_kind": [
+        {"name": "聊天", "requests": 10, "prompt": 100000, "completion": 5000,
+         "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "estimated": 0}]})
+    monkeypatch.setattr(usage_log, "route_model_activity", lambda days: [])
+    monkeypatch.setattr(usage_log, "load_prices", lambda: {"routes": {}})
+    async def load(provider, force=False):
+        row = {"model_name": "same-model", "group": "g", "quota_type": 1,
+               "price_quote": {"cny": {"request": .01}}, "pricing_available": True}
+        return {"provider_id": provider["id"], "status": "ok" if provider == p else "stale",
+                "message": "", "model_count": 1, "fetched_at": 123, "rows": [row]}
+    async def monitor(provider, force=False):
+        return {"status": "not_integrated", "rows": []}
+    monkeypatch.setattr(market, "_load_provider", load)
+    monkeypatch.setattr(market, "_load_monitor", monitor)
+    result = asyncio.run(market.build_catalog())
+    assert result["comparison_profile"]["samples"] == 10
+    assert result["models"][0]["comparison_quote"] == {"cny": {"plain": 1}}
+    assert result["models"][1]["comparison_quote"] == {}
+    assert not result["models"][0]["configured"]
+
+
+def test_group_declaration_endpoint_requires_current_exact_route_and_catalog(monkeypatch, tmp_path):
+    import time
+    import market_identity as identity
+    monkeypatch.setattr(identity, "DB", tmp_path / "identity.db")
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    model = {"key": "my-opus", "model": "claude-opus-4-6"}
+    route = {"id": "route-a", "name": "my relay", "base_url": provider["base"] + "/v1",
+             "api_key": "test-key-not-for-browser", "models": [model]}
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [route]})
+    row = {"model_name": model["model"], "group": "standard", "pricing_available": True}
+    other = {**row, "group": "cheap"}
+    cache = {provider["id"]: {"status": "ok", "fetched_at": int(time.time()), "rows": [row, other]}}
+    monkeypatch.setattr(market, "_provider_cache", cache)
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    app = FastAPI()
+    app.include_router(market.router)
+    headers = {"X-AH-Request": "1", "Sec-Fetch-Site": "same-origin"}
+    client = TestClient(app)
+    def association(r=row):
+        candidate = market._binding_candidates()[("route-a", "my-opus")]
+        return market._association(r, provider, *candidate,
+                                   identity.read_all().get(("route-a", "my-opus")), fresh=True)
+    def body(r=row, **kw):
+        return {"provider_id": provider["id"], "group": r["group"], "route_id": "route-a",
+                "model_key": model["key"], "model_name": model["model"], "ticket": association(r)["ticket"], **kw}
+    url = "/api/model-market/group-declaration"
+    assert not identity.DB.exists()
+    initial = body()
+    assert not identity.DB.exists()
+    assert client.post(url, json=initial).status_code == 403
+    assert client.post(url, json={**initial, "group": "cheap"}, headers=headers).status_code == 409
+    assert client.post(url, json=initial, headers=headers).json() == {"ok": True, "status": "owner_declared"}
+    assert association()["status"] == "owner_declared"
+    assert association(other)["status"] == "declared_elsewhere"
+    assert "test-key-not-for-browser" not in repr(identity.read_all())
+    assert "signature" not in association() and "salt" not in association()
+    assert client.post(url, json=initial, headers=headers).status_code == 409
+    previous = body()
+    route["api_key"] = "replacement-key"
+    assert association()["status"] == "identity_changed"
+    assert client.post(url, json=previous, headers=headers).status_code == 409
+    assert client.post(url, json=body(other), headers=headers).status_code == 200
+    assert association(other)["status"] == "owner_declared"
+    route["base_url"] = provider["base"] + "/other"
+    assert association(other)["status"] == "identity_changed"
+    assert client.post(url, json=body(other), headers=headers).status_code == 200
+    assert client.post(url, json=body(other, clear=True), headers=headers).status_code == 200
+    assert association(other)["status"] == "unassigned"
+    # Restore the original credential/config: an old pre-declaration ticket
+    # must still be rejected after revocation.
+    route["api_key"] = "test-key-not-for-browser"
+    route["base_url"] = provider["base"] + "/v1"
+    assert client.post(url, json=initial, headers=headers).status_code == 409
+    route["base_url"] = "https://new-site.example/v1"
+    assert association(other) is None
+    route["base_url"] = provider["base"] + "/v1"
+    cache[provider["id"]]["fetched_at"] = 1
+    assert client.post(url, json=body(), headers=headers).status_code == 409
+
+
+def test_group_binding_rejects_case_aliases_and_private_routes(monkeypatch):
+    provider = market.PROVIDERS[0]
+    route = {"id": "a", "base_url": provider["base"] + "/v1", "api_key": "fixture",
+             "models": [{"key":"m", "model":"Opus"}]}
+    row = {"model_name":"opus", "group":"standard", "pricing_available": True}
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes":[route]})
+    candidate = market._binding_candidates()[("a", "m")]
+    assert market._association(row, provider, *candidate, None, fresh=True) is None
+    row["model_name"] = "Opus"
+    assert market._association({**row, "group":"auto"}, provider, *candidate, None, fresh=True) is None
+    assert market._association(row, provider, *candidate, None, fresh=False) == {"status":"unassigned"}
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes":[route], "seat_model_routes":[
+        {**route, "id":"seat_test"}]})
+    assert market._binding_candidates() == {}
+
+
+def test_group_declaration_ticket_expires_even_if_service_stays_up(monkeypatch, tmp_path):
+    import market_identity as identity
+    import time
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(identity, "DB", tmp_path / "market-identity.db")
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    model = {"key": "private-model", "model": "claude-opus-4-6"}
+    route = {"id": "test-route", "name": "sample", "base_url": provider["base"] + "/v1",
+             "api_key": "test-only", "models": [model]}
+    row = {"model_name": model["model"], "group": "standard", "pricing_available": True}
+    issued_at = 1_800_000_000
+    monkeypatch.setattr(identity.time, "time", lambda: issued_at)
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [route]})
+    monkeypatch.setattr(market, "_provider_cache", {
+        provider["id"]: {"status": "ok", "fetched_at": issued_at, "rows": [row]}
+    })
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    association = market._association(row, provider, route, model, None, fresh=True)
+    receipt = association["ticket"]
+    body = {"provider_id": provider["id"], "group": "standard",
+            "route_id": route["id"], "model_key": model["key"],
+            "model_name": model["model"], "ticket": receipt}
+    app = FastAPI()
+    app.include_router(market.router)
+    client = TestClient(app)
+    headers = {"X-AH-Request": "1", "Sec-Fetch-Site": "same-origin"}
+    url = "/api/model-market/group-declaration"
+    assert identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)
+    assert not identity.verify_ticket(route, model, provider["id"], "other", "", receipt)
+    assert not identity.verify_ticket({**route, "api_key": "changed"}, model, provider["id"], "standard", "", receipt)
+    assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt + "a")
+    monkeypatch.setattr(identity.time, "time", lambda: issued_at + 601)
+    assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)
+    # Catalog itself remains fresh, but the owner receipt alone has expired.
+    assert client.post(url, json=body, headers=headers).status_code == 409
+    assert not identity.DB.exists()
+    # Future forged timestamps are refused even with a valid MAC.
+    future_receipt = receipt.split(".", 1)[0]
+    monkeypatch.setattr(identity.time, "time", lambda: issued_at - 31)
+    assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)
+
+
+def test_group_declaration_real_access_middleware(monkeypatch, tmp_path):
+    """Use the production access wrappers with synthetic signed credentials.
+    No production app state, network, real credentials or paid requests.
+    """
+    import time
+    import httpx
+    import cf_access
+    import market_identity as identity
+    from request_limits import BodySizeLimitMiddleware
+    from security_access import SecurityAccessMiddleware, SecurityAccessService
+    from test_cf_access import TEAM, AUD, HOST, OUTING_AUD, _jwks, token, service_token
+
+    monkeypatch.setenv("AIONSHOME_CF_ACCESS_TEAM", TEAM)
+    monkeypatch.setenv("AIONSHOME_CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("AIONSHOME_PUBLIC_HOST", HOST)
+    monkeypatch.setenv("AIONSHOME_CF_ACCESS_OUTING_AUD", OUTING_AUD)
+    monkeypatch.setattr(cf_access, "_CERTS", cf_access._Certs())
+
+    async def fake_certs(issuer):
+        return _jwks()
+
+    monkeypatch.setattr(cf_access, "_fetch_certs", fake_certs)
+    monkeypatch.setattr(identity, "DB", tmp_path / "identity.db")
+    provider = market.PROVIDERS[0]
+    model = {"key": "m", "model": "sample"}
+    route = {"id": "r", "name": "sample", "base_url": provider["base"] + "/v1",
+             "api_key": "fixture-only", "models": [model]}
+    rows = [{"model_name": model["model"], "group": group, "pricing_available": True}
+            for group in ("standard", "cheap")]
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [route]})
+    monkeypatch.setattr(market, "_provider_cache", {
+        provider["id"]: {"status": "ok", "fetched_at": int(time.time()), "rows": rows}
+    })
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    service = SecurityAccessService(tmp_path / "audit")
+    app = FastAPI()
+    app.include_router(market.router)
+    app.add_middleware(SecurityAccessMiddleware, service=service)
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(cf_access.CloudflareAccessMiddleware)
+    common = {"X-AH-Request": "1", "Sec-Fetch-Site": "same-origin", "Origin": f"https://{HOST}"}
+    owner = {**common, "Cf-Access-Jwt-Assertion": token()}
+    url = "/api/model-market/group-declaration"
+
+    def body(row):
+        return {"provider_id": provider["id"], "group": row["group"],
+                "route_id": route["id"], "model_key": model["key"], "model_name": model["model"],
+                "ticket": market._association(row, provider, route, model, None, fresh=True)["ticket"]}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url=f"https://{HOST}") as client:
+            first, second = map(body, rows)
+            # Even knowing a valid declaration receipt cannot bypass Access.
+            for headers in (common,
+                            {**common, "Cf-Access-Jwt-Assertion": service_token()},
+                            {**common, "Cf-Access-Jwt-Assertion": service_token(aud=[AUD])},
+                            {**common, "Cf-Access-Jwt-Assertion": token(exp=time.time()-3600)},
+                            {**owner, "Origin": "https://different.example"},
+                            {**owner, "Sec-Fetch-Site": "cross-site"},
+                            {k:v for k,v in owner.items() if k != "X-AH-Request"}):
+                result = await client.post(url, json=first, headers=headers)
+                assert result.status_code == 403
+                assert not identity.DB.exists()
+            # Two competing declarations for the same route/revision:
+            # one succeeds and the other must conflict, not overwrite.
+            results = await asyncio.gather(client.post(url, json=first, headers=owner),
+                                           client.post(url, json=second, headers=owner))
+            assert sorted(r.status_code for r in results) == [200, 409]
+            saved = identity.read_all()[("r", "m")]
+            winner = first if results[0].status_code == 200 else second
+            assert saved["group_name"] == winner["group"]
+            assert (await client.post(url, json=winner, headers=owner)).status_code == 409
+        await service.stop()
+
+    asyncio.run(run())

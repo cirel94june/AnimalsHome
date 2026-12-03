@@ -1,7 +1,8 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'input-asc', maxPrice: '', shown: 80, busy: false };
+  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'comparison-asc', comparisonMode: 'plain', profile: null, maxPrice: '', shown: 80, busy: false };
+  let declarationBusy = false;
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
   const fmt = value => { const n = number(value); return n === null ? '未公布' : n.toLocaleString('zh-CN',{maximumFractionDigits:4}); };
@@ -12,6 +13,11 @@
   }
   function metricValue(row, metric, currency) {
     if (providerById(row.provider_id).status !== 'ok') return null;
+    if (metric === 'comparison') {
+      const estimates = row.comparison_quote && row.comparison_quote[currency];
+      const estimate = estimates ? number(estimates[state.comparisonMode]) : null;
+      return estimate !== null && estimate >= 0 ? estimate : null;
+    }
     const values = quoted(row, currency);
     const n = values ? number(values[metric]) : null;
     return n !== null && n >= 0 ? n : null;
@@ -65,20 +71,63 @@
   function renderResults() {
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
+    state.declarationActions = [];
     $('resultCount').textContent = rows.length + ' 条线路报价';
-    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '按站点、模型、分组逐条比较；未核实的单价排在末尾。';
+    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '每条卡片代表一个站点＋模型 ID＋分组；先确认配置与权限，再比较公开报价与本机用量记录。未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
     $('marketResults').innerHTML = cards.slice(0,state.shown).map(groupRows => {
       const first = groupRows[0];
       const provider = providerById(first.provider_id);
-      const status = provider.status === 'ok' ? '价格目录已更新' : provider.status === 'stale' ? '显示旧报价' : '价格暂不可读';
+      const status = provider.status === 'ok' ? '公开价格目录已更新' : provider.status === 'stale' ? '显示旧报价，需复核' : '价格暂不可读';
       const monitorPill = first.monitor ? '<span class="market-pill status-' + esc(first.monitor.status) + '">' + esc(first.monitor.label || '已监控') + '</span>' : (provider.monitor_status === 'ok' ? '<span class="market-pill warn">未匹配监控</span>' : '');
       const pills = [
-        first.configured ? '<span class="market-pill good">已配置同名模型（分组未核实）</span>' : '',
+        first.configured ? '<span class="market-pill good">本机已配置同名模型 · 分组权限待核实</span>' : '<span class="market-pill warn">本机尚未配置</span>',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
         monitorPill,
         ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')
       ].filter(Boolean).join('');
+      const configuredRoutes = Array.isArray(first.configured_routes) ? first.configured_routes : [];
+      const routeDetails = configuredRoutes.length ? configuredRoutes.map(route => {
+        const activity = route.activity || null;
+        const healthCount = activity ? Number(activity.completed || 0) + Number(activity.failed || 0) + Number(activity.interrupted || 0) : 0;
+        const hasUsage = activity && Number(activity.requests || 0) > 0;
+        let activityText = '近30天暂无调用记录';
+        if (activity && healthCount > 0) {
+          const settled = Number(activity.completed || 0) + Number(activity.failed || 0);
+          const normalRate = settled > 0 ? (Number(activity.completed || 0) * 100 / settled).toFixed(1) + '%' : '样本不足';
+          activityText = '近30天已结束调用正常率（不含中断） ' + normalRate + '：正常结束 ' + fmt(activity.completed || 0) + ' · 异常 ' + fmt(activity.failed || 0) + ' · 中断 ' + fmt(activity.interrupted || 0);
+          const errorLabels = {ProviderErrorMarker:'上游错误提示',TimeoutError:'超时',ReadTimeout:'读取超时',ConnectTimeout:'连接超时',HTTPStatusError:'HTTP 状态错误',RuntimeError:'运行错误',ValueError:'返回数据错误'};
+          const errors = Object.entries(activity.error_types || {}).sort((a,b) => Number(b[1])-Number(a[1])).slice(0,3);
+          if (errors.length) activityText += ' · 异常类型：' + errors.map(([name,count]) => (errorLabels[name] || name) + ' ' + fmt(count)).join('、');
+        } else if (hasUsage) {
+          activityText = '近30天用量账本：' + fmt(activity.requests) + ' 次记录';
+        }
+        if (hasUsage) {
+          activityText += ' · 输入 ' + fmt(activity.prompt || 0) + ' / 输出 ' + fmt(activity.completion || 0) + ' Token';
+          if (Number(activity.cache_read || 0)) activityText += ' · 缓存读 ' + fmt(activity.cache_read);
+          if (Number(activity.cache_write || 0)) activityText += ' · 缓存写 ' + fmt(activity.cache_write);
+          if (Number(activity.estimated || 0)) activityText += ' · 估算 ' + fmt(activity.estimated) + ' 次';
+          if (!healthCount) activityText += ' · 旧记录没有结果状态';
+          if (number(activity.cost_cny) !== null && number(activity.cost_cny) >= 0) activityText += ' · 小本本单价估算 ¥' + fmt(activity.cost_cny) + '（' + (activity.cost_basis === 'call' ? '按次' : '按量') + '）';
+        }
+        if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
+        else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
+        const association = route.group_association;
+        let associationHtml = '';
+        if (association) {
+          const labels = {unassigned:'分组待确认',owner_declared:'已登记为此分组（未核实权限）',identity_changed:'地址、凭据或模型已改变，旧关联待确认',declared_elsewhere:'已登记其他分组：' + (association.group || '')};
+          associationHtml = '<div class="market-route-meta">' + esc(labels[association.status] || '分组待确认') + '</div>';
+          if (association.ticket) {
+            const action = {provider_id:first.provider_id,group:first.group,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:association.ticket,clear:association.status === 'owner_declared'};
+            const index = state.declarationActions.push(action) - 1;
+            associationHtml += '<button type="button" class="market-declare" data-declaration-index="' + index + '">' + (action.clear ? '撤销分组登记' : '登记此分组') + '</button>';
+          }
+        }
+        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div>' + associationHtml + '</div>';
+      }).join('') : (first.configured ? '<div class="market-route-meta">本机存在同名配置，但无法解析到具体线路。</div>' : '<div class="market-route-meta">本机尚未配置这个站点与模型 ID。</div>');
+      const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；分组登记仅表示主人确认对应关系，不验证权限或余额；角色专属线路不开放此操作。历史用量按原线路 ID 和内部模型键统计，可能包含旧地址或旧凭据，不代表当前分组实测或回答质量。</div></div>';
+      const estimate = metricValue(first, 'comparison', state.currency);
+      const costPanel = '<div class="market-comparison-cost"><span>100次请求参考费用</span><strong>' + esc(estimate === null ? '暂不能估算' : money(estimate,state.currency)) + '</strong><small>' + (estimate === null ? '当前口径报价或所需费率不完整' : state.comparisonMode === 'cached' ? '按共同缓存结构估算' : '按共同文本用量，不计缓存') + '</small></div>';
       const groups = groupRows.map(row => {
         let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
         html += '<div class="market-price-line">' + priceText(row) + '</div>';
@@ -105,7 +154,7 @@
         else if (monitor.updated_at) bits.push('更新 ' + String(monitor.updated_at));
         monitorText = '监控：' + bits.join(' · ');
       } else if (provider.monitor_status === 'ok') monitorText = '监控页有数据，但未匹配到此模型';
-      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div><div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
+      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div>' + costPanel + routePanel + '<div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
     }).join('');
     $('showMore').hidden = cards.length <= state.shown;
     $('showMore').textContent = '再显示 ' + Math.min(80,cards.length-state.shown) + ' 条线路';
@@ -152,6 +201,16 @@
     $('providerFilter').innerHTML = '<option value="all">全部站点</option>' + state.providers.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
     $('providerFilter').value = state.providers.some(p => p.id === previous) ? previous : 'all';
     state.provider = $('providerFilter').value;
+    state.profile = payload.comparison_profile || null;
+    const profile = state.profile;
+    const cacheOption = $('comparisonMode').querySelector('option[value="cached"]');
+    cacheOption.disabled = !(profile && profile.cache_profile_available);
+    if (cacheOption.disabled && state.comparisonMode === 'cached') {
+      state.comparisonMode = 'plain'; $('comparisonMode').value = 'plain'; resetPriceCap();
+    }
+    $('comparisonProfile').textContent = profile && profile.source === 'home_chat'
+      ? '近7天家庭聊天 ' + fmt(profile.samples) + ' 次记账样本（含估算 ' + fmt(profile.estimated) + ' 次）。平均每次输入约 ' + fmt(Math.round(profile.prompt)) + '、输出约 ' + fmt(Math.round(profile.completion)) + ' Token。各线路使用相同用量。'
+      : '家庭用量不足，暂用示例：每次输入 10,000、输出 500 Token，不计缓存。';
     renderSummary(payload || {});
     renderProviders();
     renderResults();
@@ -178,7 +237,7 @@
       if (!state.models.length) $('marketResults').innerHTML = '<div class="market-empty"><strong>暂时没有拿到报价</strong><span>检查连接后点右上角刷新。</span></div>';
     } finally {
       state.busy = false;
-      $('refreshButton').disabled = false;
+      $('refreshButton').disabled = declarationBusy;
       $('refreshButton').textContent = '刷新报价';
     }
   }
@@ -186,21 +245,29 @@
   $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.shown = 80; renderResults(); });
   $('billingFilter').addEventListener('change', e => {
     state.billing = e.target.value;
-    if (state.billing === 'request' && !state.priceSort.startsWith('request-')) {
+    if (state.billing === 'request' && !state.priceSort.startsWith('request-') && !state.priceSort.startsWith('comparison-')) {
       state.priceSort = 'request-asc'; $('priceSort').value = state.priceSort; resetPriceCap();
     } else if (state.billing === 'token' && state.priceSort.startsWith('request-')) {
       state.priceSort = 'input-asc'; $('priceSort').value = state.priceSort; resetPriceCap();
     }
-    state.shown = 80; renderResults();
+    updateCapLabel(); state.shown = 80; renderResults();
   });
   $('statusFilter').addEventListener('change', e => { state.status = e.target.value; state.shown = 80; renderResults(); });
   function resetPriceCap() { state.maxPrice = ''; $('maxPrice').value = ''; }
+  function updateCapLabel() {
+    $('priceCapLabel').textContent = state.priceSort.startsWith('comparison-') ? '100次口粮费最高不超过（选定币种）' : '所选单价最高不超过（选定币种）';
+  }
+  $('comparisonMode').addEventListener('change', e => {
+    state.comparisonMode = e.target.value;
+    if (state.priceSort.startsWith('comparison-')) resetPriceCap();
+    state.shown = 80; renderResults();
+  });
   $('currencyFilter').addEventListener('change', e => { state.currency = e.target.value; resetPriceCap(); state.shown = 80; renderResults(); });
   $('priceSort').addEventListener('change', e => {
     state.priceSort = e.target.value;
-    state.billing = state.priceSort.startsWith('request-') ? 'request' : 'token';
+    state.billing = state.priceSort.startsWith('comparison-') ? 'all' : state.priceSort.startsWith('request-') ? 'request' : 'token';
     $('billingFilter').value = state.billing;
-    resetPriceCap(); state.shown = 80; renderResults();
+    resetPriceCap(); updateCapLabel(); state.shown = 80; renderResults();
   });
   $('maxPrice').addEventListener('input', e => { state.maxPrice = e.target.value; state.shown = 80; renderResults(); });
   $('onlyConfigured').addEventListener('change', e => { state.onlyConfigured = e.target.checked; state.shown = 80; renderResults(); });
@@ -208,7 +275,33 @@
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
+  $('marketResults').addEventListener('click', async e => {
+    const button = e.target.closest('button[data-declaration-index]');
+    if (!button || state.busy || declarationBusy) return;
+    const action = state.declarationActions[Number(button.dataset.declarationIndex)];
+    if (!action) return;
+    const question = action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
+    if (!window.confirm(question)) return;
+    declarationBusy = true; button.disabled = true;
+    $('refreshButton').disabled = true;
+    try {
+      const response = await fetch('/api/model-market/group-declaration', {
+        method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(action)
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(()=>({}));
+        throw new Error(typeof payload.detail === 'string' ? payload.detail : '登记失败（HTTP '+response.status+'）');
+      }
+      await load(false);
+    } catch (error) {
+      $('marketError').textContent = error.message || '登记失败，请刷新重试';
+      $('marketError').hidden = false;
+    } finally {
+      declarationBusy = false; button.disabled = false;
+      $('refreshButton').disabled = state.busy;
+    }
+  });
   $('showMore').addEventListener('click', () => { state.shown += 80; renderResults(); });
-  $('refreshButton').addEventListener('click', () => load(true));
+  $('refreshButton').addEventListener('click', () => { if (!declarationBusy) load(true); });
   load(false);
 })();

@@ -11,6 +11,7 @@ import usage_log
 def book(tmp_path, monkeypatch):
     monkeypatch.setattr(usage_log, "USAGE_DB", tmp_path / "usage.db")
     monkeypatch.setattr(usage_log, "_last_prune", "")
+    monkeypatch.setattr(usage_log, "_last_health_prune", "")
     monkeypatch.setitem(ai_providers.MODELS, "测试模型", {"provider": "custom_openai", "model": "m"})
     return tmp_path
 
@@ -35,6 +36,8 @@ def test_real_usage_is_recorded_under_the_calling_feature(book, monkeypatch):
     # 从测试模块调用，归到「其他（模块名）」
     assert s["by_kind"][0]["name"] == f"其他（{__name__}）"
     assert s["by_model"][0]["name"] == "测试模型"
+    activity = usage_log.route_model_activity(1)[0]
+    assert (activity["requests"], activity["completed"], activity["failed"], activity["interrupted"]) == (1, 1, 0, 0)
 
 
 def test_missing_usage_is_estimated_and_marked(book, monkeypatch):
@@ -96,6 +99,71 @@ def test_cancelled_stream_is_still_counted_once(book, monkeypatch):
         await gen.aclose()
     asyncio.run(first_chunk_only())
     assert usage_log.summary(1)["total"]["requests"] == 1
+    activity = usage_log.route_model_activity(1)[0]
+    assert activity["interrupted"] == 1 and activity["completed"] == 0
+
+
+@pytest.mark.parametrize("positional", [False, True])
+def test_stop_event_normal_return_is_interrupted(book, monkeypatch, positional):
+    async def upstream(*args, **kwargs):
+        yield "first"
+        yield "second"
+    monkeypatch.setattr(ai_providers, "call_custom_openai", upstream)
+
+    async def run():
+        stop = asyncio.Event()
+        if positional:
+            gen = ai_providers.stream_ai([], "测试模型", {}, None, None, stop,
+                                         include_device_context=False)
+        else:
+            gen = ai_providers.stream_ai([], "测试模型", {}, cancel_event=stop,
+                                         include_device_context=False)
+        assert await gen.__anext__() == "first"
+        stop.set()
+        assert await _drain(gen) == ""
+    asyncio.run(run())
+    activity = usage_log.route_model_activity(1)[0]
+    assert (activity["requests"], activity["completed"], activity["failed"], activity["interrupted"]) == (1, 0, 0, 1)
+
+
+def test_error_marker_is_recorded_as_failed_without_storing_error_text(book, monkeypatch):
+    async def failed(messages, model_key, meta=None, *args, **kwargs):
+        yield "[错误] 429: private upstream response"
+    monkeypatch.setattr(ai_providers, "_stream_ai", failed)
+    assert "429" in asyncio.run(_drain(ai_providers.stream_ai([], "测试模型")))
+    activity = usage_log.route_model_activity(1)[0]
+    assert activity["failed"] == 1 and activity["completed"] == 0
+    assert activity["error_types"] == {"ProviderErrorMarker": 1}
+    with sqlite3.connect(usage_log.USAGE_DB) as conn:
+        rows = conn.execute("SELECT error_type FROM route_health").fetchall()
+    assert rows == [("ProviderErrorMarker",)]
+
+
+def test_exception_records_only_exception_class_not_message(book, monkeypatch):
+    async def broken(messages, model_key, meta=None, *args, **kwargs):
+        yield "partial"
+        raise RuntimeError("secret upstream body must not be stored")
+    monkeypatch.setattr(ai_providers, "_stream_ai", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(_drain(ai_providers.stream_ai([], "测试模型")))
+    activity = usage_log.route_model_activity(1)[0]
+    assert activity["failed"] == 1
+    assert activity["error_types"] == {"RuntimeError": 1}
+    with sqlite3.connect(usage_log.USAGE_DB) as conn:
+        rows = conn.execute("SELECT error_type FROM route_health").fetchall()
+    assert rows == [("RuntimeError",)]
+
+
+def test_route_model_activity_merges_usage_and_result_counts(book):
+    usage_log.record("my-opus", "聊天", 100, 20, estimated=True, route="route-A")
+    usage_log.record_route_health("my-opus", "route-A", "completed")
+    usage_log.record_route_health("my-opus", "route-A", "failed", "HTTPStatusError")
+    usage_log.record_route_health("my-opus", "route-A", "failed", "<script>Injected</script>")
+    usage_log.record_route_health("my-opus", "route-A", "interrupted", "CancelledError")
+    item = usage_log.route_model_activity(30)[0]
+    assert item["route"] == "route-A" and item["model"] == "my-opus"
+    assert (item["requests"], item["estimated"], item["completed"], item["failed"], item["interrupted"]) == (1, 1, 1, 2, 1)
+    assert item["error_types"] == {"HTTPStatusError": 1, "scriptInjectedscript": 1}
 
 
 def test_unknown_model_is_counted_under_the_model_actually_used(book, monkeypatch):

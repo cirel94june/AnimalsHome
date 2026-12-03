@@ -2657,14 +2657,36 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
     # 同一个 meta 可能被调用方重复用：先把上一次的用量拿走，这次中转站给了才算真实数字
     previous = {key: meta.pop(key) for key in _USAGE_KEYS if key in meta}
     output: list[str] = []
+    completed_normally = False
+    # The inner stream may return normally when the caller sets its stop event.
+    cancel_event = kwargs.get("cancel_event", args[2] if len(args) > 2 else None)
+    saw_error_marker = False
+    error_type = ""
     try:
         # aclosing：被提前关闭时，先等下层的请求真正关掉，再记账、再返回
         async with aclosing(_stream_ai(messages, model_key, meta, *args, **kwargs)) as inner:
             async for chunk in inner:
-                if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):
-                    output.append(chunk)
+                if isinstance(chunk, str):
+                    marker = chunk.lstrip()[:80].casefold()
+                    if marker.startswith(("[错误]", "[自定义中转站错误", "[硅基流动错误", "[gemini错误",
+                                         "[geminicli错误", "[antigravitycli错误", "[codexcli错误")):
+                        saw_error_marker = True
+                    if not chunk.startswith(CLI_STATUS_PREFIX):
+                        output.append(chunk)
                 yield chunk
+        completed_normally = not (cancel_event is not None and cancel_event.is_set())
+    except BaseException as error:
+        error_type = type(error).__name__
+        raise
     finally:
+        if counted:
+            if saw_error_marker or (error_type and error_type not in ("CancelledError", "GeneratorExit")):
+                outcome = "failed"
+            elif completed_normally:
+                outcome = "completed"
+            else:
+                outcome = "interrupted"
+            usage_log.record_route_health(resolved, route, outcome, error_type or ("ProviderErrorMarker" if saw_error_marker else ""))
         reported = any(key in meta for key in ("prompt_tokens", "completion_tokens"))
         import reply_usage
         reply_usage.observe(meta, reported)

@@ -25,6 +25,7 @@ USAGE_DB = DATA_DIR / "usage.db"
 KEEP_DAYS = 120
 _lock = threading.Lock()
 _last_prune = ""
+_last_health_prune = ""
 
 # 发起请求的模块 → 用途
 MODULE_KINDS = {
@@ -76,6 +77,17 @@ def _connect() -> sqlite3.Connection:
             conn.close()
             raise
     return conn
+
+
+def _ensure_route_health(conn: sqlite3.Connection) -> None:
+    """Keep the optional outcome table outside the legacy usage-table migration transaction."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS route_health ("
+        "day TEXT NOT NULL, route TEXT NOT NULL, model TEXT NOT NULL, "
+        "outcome TEXT NOT NULL, error_type TEXT NOT NULL DEFAULT '', "
+        "requests INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (day, route, model, outcome, error_type))"
+    )
 
 
 def _migrate_add_route(conn: sqlite3.Connection) -> None:
@@ -221,6 +233,92 @@ def record_json(model: str, kind: str, data: Any, prompt_text: str, output_text:
                      route=route)
         return
     record(model, kind, estimate_tokens(prompt_text), estimate_tokens(output_text), estimated=True, route=route)
+
+
+def record_route_health(model: str, route: str | None, outcome: str, error_type: str = "") -> None:
+    """只记录线路/模型级调用结果，不保存提示词、回复或上游错误正文。"""
+    global _last_health_prune
+    if outcome not in ("completed", "failed", "interrupted"):
+        return
+    day = time.strftime("%Y-%m-%d")
+    route_value = route_for_model(model) if route is None else str(route)
+    model_value = str(model or "未知模型")[:200]
+    safe_error = "".join(ch for ch in str(error_type or "") if ch.isascii() and (ch.isalnum() or ch == "_"))[:80]
+    if outcome != "failed":
+        safe_error = ""
+    now = int(time.time())
+    try:
+        with _lock:
+            conn = _connect()
+            try:
+                _ensure_route_health(conn)
+                with conn:
+                    conn.execute(
+                        "INSERT INTO route_health (day, route, model, outcome, error_type, requests, last_seen) "
+                        "VALUES (?,?,?,?,?,1,?) ON CONFLICT(day, route, model, outcome, error_type) "
+                        "DO UPDATE SET requests=requests+1, last_seen=MAX(last_seen, excluded.last_seen)",
+                        (day, route_value, model_value, outcome, safe_error, now),
+                    )
+                    if _last_health_prune != day:
+                        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - KEEP_DAYS * 86400))
+                        conn.execute("DELETE FROM route_health WHERE day < ?", (cutoff,))
+                        _last_health_prune = day
+            finally:
+                conn.close()
+    except Exception as error:
+        log.warning("线路状态记账失败：%s", type(error).__name__)
+
+
+def route_model_activity(days: int = 30) -> list[dict]:
+    """近 N 天按线路 ID + 内部模型键汇总用量账本和新版本调用结果。"""
+    days = max(1, min(int(days or 30), KEEP_DAYS))
+    since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))
+    merged: dict[tuple[str, str], dict] = {}
+    try:
+        conn = _connect()
+        try:
+            _ensure_route_health(conn)
+            usage_rows = conn.execute(
+                "SELECT route, model, SUM(requests), SUM(prompt), SUM(completion), SUM(estimated), "
+                "SUM(cache_read), SUM(cache_write), SUM(cache_write_1h), MAX(day) "
+                "FROM usage WHERE day >= ? GROUP BY route, model",
+                (since,),
+            ).fetchall()
+            health_rows = conn.execute(
+                "SELECT route, model, outcome, error_type, SUM(requests), MAX(last_seen) FROM route_health "
+                "WHERE day >= ? GROUP BY route, model, outcome, error_type",
+                (since,),
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in usage_rows:
+            key = (str(row[0] or ""), str(row[1] or ""))
+            merged[key] = {
+                "route": key[0], "model": key[1], "requests": _num(row[2]),
+                "prompt": _num(row[3]), "completion": _num(row[4]), "estimated": _num(row[5]),
+                "cache_read": _num(row[6]), "cache_write": _num(row[7]),
+                "cache_write_1h": _num(row[8]), "last_day": str(row[9] or ""),
+                "completed": 0, "failed": 0,
+                "interrupted": 0, "last_seen": 0, "error_types": {},
+            }
+        for row in health_rows:
+            key = (str(row[0] or ""), str(row[1] or ""))
+            item = merged.setdefault(key, {
+                "route": key[0], "model": key[1], "requests": 0, "prompt": 0,
+                "completion": 0, "estimated": 0, "cache_read": 0, "cache_write": 0,
+                "cache_write_1h": 0, "last_day": "", "completed": 0, "failed": 0,
+                "interrupted": 0, "last_seen": 0, "error_types": {},
+            })
+            count = _num(row[4])
+            if row[2] in ("completed", "failed", "interrupted"):
+                item[row[2]] += count
+            if row[2] == "failed" and row[3]:
+                item["error_types"][str(row[3])[:80]] = item["error_types"].get(str(row[3])[:80], 0) + count
+            item["last_seen"] = max(item["last_seen"], _num(row[5]))
+    except Exception as error:
+        log.warning("线路活动汇总失败：%s", type(error).__name__)
+        return []
+    return sorted(merged.values(), key=lambda item: (-item["requests"], item["route"], item["model"]))
 
 
 def summary(days: int) -> dict:

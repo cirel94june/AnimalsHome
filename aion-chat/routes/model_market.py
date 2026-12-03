@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import hmac
+import sqlite3
 import re
 import time
 from urllib.parse import urlsplit
@@ -11,8 +13,10 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 import relay_models
+import market_identity
 from config import SETTINGS, SEAT_ROUTES_KEY, normalize_custom_model_routes
 
 router = APIRouter()
@@ -85,27 +89,182 @@ def _groups(value) -> list[str]:
     return result
 
 
-def _configured_routes() -> dict[str, set[str]]:
-    """仅在服务端用地址和模型 ID 做匹配；不把 Key 或完整线路配置返回浏览器。"""
-    configured: dict[str, set[str]] = {}
+def _origin_key(value: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlsplit(str(value or ""))
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
+        has_userinfo = bool(parsed.username or parsed.password)
+    except ValueError:
+        return None
+    if scheme not in ("https", "http") or not host or has_userinfo:
+        return None
+    return scheme, host, port
+
+
+def _configured_routes() -> dict[tuple[str, str, int], set[str]]:
+    """仅在服务端按精确 origin 和模型 ID 匹配；不返回 Key 或完整线路配置。"""
+    configured: dict[tuple[str, str, int], set[str]] = {}
     for key in ("custom_model_routes", SEAT_ROUTES_KEY):
         try:
             routes = normalize_custom_model_routes(SETTINGS.get(key))
         except Exception:
             routes = []
         for route in routes:
-            host = (urlsplit(str(route.get("base_url") or "")).hostname or "").lower()
-            if not host:
+            origin = _origin_key(route.get("base_url"))
+            if not origin:
                 continue
-            names = configured.setdefault(host, set())
+            names = configured.setdefault(origin, set())
             for model in route.get("models") or []:
-                if not isinstance(model, dict):
-                    continue
-                for field in ("model",):
-                    value = _text(model.get(field), 200)
+                if isinstance(model, dict):
+                    value = _text(model.get("model"), 200)
                     if value:
                         names.add(value.casefold())
     return configured
+
+
+def _configured_route_index() -> dict[tuple[tuple[str, str, int], str], list[dict]]:
+    """精确关联站点 origin + 上游模型 ID；只返回非敏感线路标识，不返回 Key/base URL。"""
+    index: dict[tuple[str, str], list[dict]] = {}
+    for setting_key in (SEAT_ROUTES_KEY, "custom_model_routes"):
+        try:
+            routes = normalize_custom_model_routes(SETTINGS.get(setting_key))
+        except Exception:
+            routes = []
+        for route in routes:
+            origin = _origin_key(route.get("base_url"))
+            if not origin:
+                continue
+            route_id = _text(route.get("id"), 200)
+            route_name = _text(route.get("name"), 120) or route_id
+            for model in route.get("models") or []:
+                if not isinstance(model, dict):
+                    continue
+                model_id = _text(model.get("model"), 200)
+                model_key = _text(model.get("key"), 200)
+                if not model_id or not model_key:
+                    continue
+                key = (origin, model_id.casefold())
+                entry = {
+                    "route_id": route_id,
+                    "route_name": route_name,
+                    "model_key": model_key,
+                    "protocol": "anthropic" if model.get("protocol") == "anthropic" else "openai",
+                    "route_scope": "角色专属线路" if route_id.startswith("seat_") else "自定义线路",
+                }
+                bucket = index.setdefault(key, [])
+                if not any(x["route_id"] == route_id and x["model_key"] == model_key for x in bucket):
+                    bucket.append(entry)
+    for entries in index.values():
+        entries.sort(key=lambda item: (item["route_name"], item["model_key"]))
+    return index
+
+
+def _binding_candidates() -> dict[tuple[str, str], tuple[dict, dict]]:
+    """Only unambiguous ordinary routes; never make role-private routes assignable."""
+    from collections import Counter
+    all_routes = [(setting, route) for setting in (SEAT_ROUTES_KEY, "custom_model_routes")
+                  for route in normalize_custom_model_routes(SETTINGS.get(setting))]
+    route_counts = Counter(route["id"] for _, route in all_routes)
+    key_counts = Counter(model["key"] for _, route in all_routes for model in route["models"])
+    result = {}
+    for setting, route in all_routes:
+        for model in route["models"]:
+            if (setting == "custom_model_routes" and not route["id"].startswith("seat_")
+                    and route.get("api_key") and not model["key"].startswith("seat_")
+                    and route_counts[route["id"]] == 1 and key_counts[model["key"]] == 1):
+                result[(route["id"], model["key"])] = (route, model)
+    return result
+
+
+def _concrete_group(row: dict) -> bool:
+    return bool(row.get("group")) and row["group"] not in ("auto", "未注明分组") and row.get("pricing_available") is True
+
+
+def _association(row: dict, provider: dict, route: dict, model: dict, saved: dict | None,
+                 *, fresh: bool) -> dict | None:
+    if _origin_key(route["base_url"]) != _origin_key(provider["base"]) or model["model"] != row["model_name"]:
+        return None
+    if not _concrete_group(row):
+        return None
+    result = market_identity.describe(saved, route, model, provider["id"], row["group"])
+    if fresh:
+        result["ticket"] = market_identity.ticket(route, model, provider["id"], row["group"], market_identity.revision(saved))
+    return result
+
+
+class GroupDeclaration(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=80)
+    group: str = Field(min_length=1, max_length=120)
+    route_id: str = Field(min_length=1, max_length=200)
+    model_key: str = Field(min_length=1, max_length=300)
+    model_name: str = Field(min_length=1, max_length=200)
+    ticket: str = Field(pattern=r"^[0-9a-f]{1,16}\.[0-9a-f]{64}$", min_length=66, max_length=81)
+    clear: bool = False
+
+
+@router.post("/api/model-market/group-declaration")
+async def declare_group(request: Request, body: GroupDeclaration):
+    _same_origin(request)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "需要 JSON 请求")
+    async with _catalog_lock:
+        provider = next((p for p in PROVIDERS if p["id"] == body.provider_id), None)
+        cached = _provider_cache.get(body.provider_id) or {}
+        # No upstream call or credential use here. Require current public evidence.
+        if (not provider or cached.get("status") != "ok"
+                or time.time() - (cached.get("fetched_at") or 0) > CACHE_SECONDS):
+            raise HTTPException(409, "公开目录已过期，请先刷新")
+        rows = [r for r in cached.get("rows", []) if r.get("model_name") == body.model_name
+                and r.get("group") == body.group and _concrete_group(r)]
+        candidate = _binding_candidates().get((body.route_id, body.model_key))
+        if len(rows) != 1 or candidate is None:
+            raise HTTPException(409, "线路或分组已改变，请刷新")
+        route, model = candidate
+        try:
+            saved = market_identity.read_all().get((body.route_id, body.model_key))
+            association = _association(rows[0], provider, route, model, saved, fresh=True)
+            if association is None or not market_identity.verify_ticket(
+                    route, model, provider["id"], body.group,
+                    market_identity.revision(saved), body.ticket):
+                raise HTTPException(409, "线路身份或关联已改变，请刷新")
+            if body.clear and association["status"] != "owner_declared":
+                raise HTTPException(409, "该分组没有当前关联")
+            market_identity.set_binding(route, model, provider["id"], body.group,
+                                        market_identity.revision(saved), clear=body.clear)
+        except market_identity.Conflict:
+            raise HTTPException(409, "关联已改变，请刷新") from None
+        except (sqlite3.Error, OSError):
+            raise HTTPException(503, "分组档案暂不可读写，未确认保存") from None
+        return {"ok": True, "status": "unassigned" if body.clear else "owner_declared"}
+
+
+def _safe_route_activity(activity: dict | None, prices: dict | None = None, usage_module=None) -> dict | None:
+    if not isinstance(activity, dict):
+        return None
+    keys = ("requests", "prompt", "completion", "estimated", "cache_read", "cache_write",
+            "cache_write_1h", "completed", "failed", "interrupted", "last_seen")
+    result = {key: max(0, int(activity.get(key) or 0)) for key in keys}
+    result["last_day"] = _text(activity.get("last_day"), 10)
+    raw_errors = activity.get("error_types")
+    if isinstance(raw_errors, dict):
+        safe_errors = {}
+        for name, count in sorted(raw_errors.items(), key=lambda item: (-int(item[1] or 0), str(item[0])))[:6]:
+            safe_name = "".join(ch for ch in str(name) if ch.isascii() and (ch.isalnum() or ch == "_"))[:80]
+            if safe_name:
+                safe_errors[safe_name] = max(0, int(count or 0))
+        result["error_types"] = safe_errors
+    else:
+        result["error_types"] = {}
+    if isinstance(prices, dict) and usage_module is not None:
+        token_cost = usage_module.token_cost(result, prices)
+        call_cost = usage_module.call_cost(result, prices)
+        chosen = usage_module.chosen_cost(token_cost, call_cost, prices.get("billing", ""))
+        if chosen is not None:
+            result["cost_cny"] = round(chosen, 4)
+            result["cost_basis"] = prices.get("billing") or ("token" if token_cost is not None else "call")
+    return result
 
 
 def _nonnegative(value):
@@ -185,6 +344,74 @@ def _line_quote(row: dict, basis: dict | None, raw_expr) -> dict | None:
     return {"nominal": nominal, "cny": cny, "cny_rate": rate}
 
 
+def _comparison_profile(summary: dict) -> dict:
+    """One shared text-request workload, not a promise of future charges."""
+    fallback = {"source": "example", "days": 0, "samples": 0, "estimated": 0,
+                "prompt": 10000, "completion": 500, "cache_read": 0,
+                "cache_write": 0, "cache_write_1h": 0, "cache_profile_available": False}
+    for row in summary.get("by_kind", []) if isinstance(summary, dict) else []:
+        if not isinstance(row, dict) or row.get("name") != "聊天":
+            continue
+        keys = ("requests", "prompt", "completion", "estimated", "cache_read", "cache_write", "cache_write_1h")
+        values = {k: _nonnegative(row.get(k)) for k in keys}
+        if any(v is None for v in values.values()):
+            return fallback
+        n = values["requests"]
+        if n < 1 or values["prompt"] <= 0 or values["completion"] <= 0 or values["estimated"] > n:
+            return fallback
+        result = {"source": "home_chat", "days": 7, "samples": int(n), "estimated": int(values["estimated"])}
+        for key in ("prompt", "completion", "cache_read", "cache_write", "cache_write_1h"):
+            result[key] = values[key] / n
+        result["cache_profile_available"] = (
+            values["estimated"] == 0
+            and values["cache_read"] + values["cache_write"] <= values["prompt"]
+            and values["cache_write_1h"] <= values["cache_write"]
+            and values["cache_read"] + values["cache_write"] > 0
+        )
+        return result
+    return fallback
+
+
+def _comparison_quote(row: dict, profile: dict) -> dict:
+    """Price exactly 100 text requests on a common workload; no missing-rate guesses."""
+    result = {}
+    for currency in ("cny", "nominal"):
+        rates = (row.get("price_quote") or {}).get(currency)
+        if not isinstance(rates, dict) or row.get("pricing_available") is False:
+            continue
+        modes = {}
+        for mode in ("plain", "cached"):
+            if mode == "cached" and not profile["cache_profile_available"]:
+                continue
+            if row.get("quota_type") == 1:
+                rate = _nonnegative(rates.get("request"))
+                cost = None if rate is None else rate * 100
+            elif row.get("quota_type") == 0:
+                read = profile["cache_read"] if mode == "cached" else 0
+                write = profile["cache_write"] if mode == "cached" else 0
+                long_write = profile["cache_write_1h"] if mode == "cached" else 0
+                # A published generic write rate is not proof of the 1h rate.
+                amounts = {"input": max(0, profile["prompt"] - read - write),
+                           "output": profile["completion"], "cache_read": read,
+                           "cache_write": write - long_write, "cache_write_1h": long_write}
+                cost = 0.0
+                for field, amount in amounts.items():
+                    if amount <= 0:
+                        continue
+                    rate = _nonnegative(rates.get(field))
+                    if rate is None:
+                        cost = None
+                        break
+                    cost += amount * rate * 100 / 1e6
+            else:
+                cost = None
+            if cost is not None and math.isfinite(cost):
+                modes[mode] = cost
+        if modes:
+            result[currency] = modes
+    return result
+
+
 def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: dict | None = None) -> list[dict]:
     raw_rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(raw_rows, list):
@@ -204,8 +431,8 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: di
             if vendor_id is not None and vendor_name:
                 vendor_names[str(vendor_id)] = vendor_name
 
-    host = (urlsplit(provider["base"]).hostname or "").lower()
-    configured_models = _configured_routes().get(host, set())
+    origin = _origin_key(provider["base"])
+    configured_models = _configured_routes().get(origin, set())
     rows = []
     for item in raw_rows:
         if not isinstance(item, dict):
@@ -247,6 +474,7 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: di
                 "tags": _text(item.get("tags"), 300),
                 "description": _text(item.get("description"), 500),
                 "configured": model_name.casefold() in configured_models,
+                "configured_routes": [],
                 "pricing_available": True,
                 "monitor": None,
                 "fetched_at": fetched_at,
@@ -647,6 +875,7 @@ def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_mode
             "billing_expr": "", "ordinary_pricing": False, "protocols": [],
             "vendor": "", "tags": "", "description": "该模型来自公开监控目录；价格接口尚未公开读取",
             "configured": model_name.casefold() in configured_models,
+            "configured_routes": [],
             "pricing_available": False, "monitor": item,
             "fetched_at": 0, "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
         })
@@ -677,21 +906,60 @@ async def build_catalog(force: bool = False) -> dict:
         )
         result_by_id = {result["provider_id"]: result for result in results}
         monitor_by_id = {provider["id"]: result for provider, result in zip(PROVIDERS, monitor_results)}
-        configured_by_host = _configured_routes()
-        configured_hosts = set(configured_by_host)
+        configured_by_origin = _configured_routes()
+        configured_origins = set(configured_by_origin)
+        route_index = _configured_route_index()
+        usage_module = None
+        try:
+            import usage_log as usage_module
+            activity_rows = usage_module.route_model_activity(30)
+            configured_prices = usage_module.load_prices().get("routes", {})
+        except Exception:
+            activity_rows = []
+            configured_prices = {}
+        activity_by_route_model = {
+            (str(item.get("route") or ""), str(item.get("model") or "")): item
+            for item in activity_rows if isinstance(item, dict)
+        }
+        try:
+            profile = _comparison_profile(usage_module.summary(7) if usage_module else {})
+        except Exception:
+            profile = _comparison_profile({})
+        try:
+            declarations = market_identity.read_all()
+            binding_candidates = _binding_candidates()
+        except (sqlite3.Error, OSError):
+            declarations = {}
+            binding_candidates = {}
         providers = []
         models = []
         for provider in PROVIDERS:
             result = result_by_id[provider["id"]]
             monitor = monitor_by_id[provider["id"]]
-            host = (urlsplit(provider["base"]).hostname or "").lower()
+            origin = _origin_key(provider["base"])
             monitor_rows = monitor.get("rows") or []
             rows = [dict(row) for row in result["rows"]]
             for row in rows:
-                row["configured"] = row["model_name"].casefold() in configured_by_host.get(host, set())
+                row["configured"] = row["model_name"].casefold() in configured_by_origin.get(origin, set())
+                matches = route_index.get((origin, row["model_name"].casefold()), [])
+                row["configured_routes"] = []
+                for route_info in matches:
+                    route_copy = dict(route_info)
+                    activity = activity_by_route_model.get((route_info["route_id"], route_info["model_key"]))
+                    route_copy["activity"] = _safe_route_activity(
+                        activity, configured_prices.get(route_info["route_id"]), usage_module
+                    )
+                    pair = (route_info["route_id"], route_info["model_key"])
+                    candidate = binding_candidates.get(pair)
+                    if candidate:
+                        route_copy["group_association"] = _association(
+                            row, provider, *candidate, declarations.get(pair),
+                            fresh=result["status"] == "ok" and time.time() - (result.get("fetched_at") or 0) <= CACHE_SECONDS,
+                        )
+                    row["configured_routes"].append(route_copy)
                 row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows)
             if provider["id"] == "jumeng" and not rows and monitor_rows:
-                rows = _monitor_only_rows(provider, monitor_rows, configured_by_host.get(host, set()))
+                rows = _monitor_only_rows(provider, monitor_rows, configured_by_origin.get(origin, set()))
             for row in rows:
                 if row.get("monitor"):
                     observed = dict(row["monitor"])
@@ -705,16 +973,19 @@ async def build_catalog(force: bool = False) -> dict:
                 "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
                 "status": result["status"], "message": result["message"],
                 "model_count": result["model_count"], "fetched_at": result["fetched_at"],
-                "configured": host in configured_hosts,
+                "configured": origin in configured_origins,
                 "monitor_status": monitor.get("status", "not_integrated"),
                 "monitor_message": monitor.get("message", ""),
                 "monitor_count": len(monitor_rows),
                 "monitor_fetched_at": monitor.get("fetched_at", 0),
             })
+            for row in rows:
+                row["comparison_quote"] = _comparison_quote(row, profile) if result["status"] == "ok" else {}
             models.extend(rows)
         return {
             "providers": providers,
             "models": models,
+            "comparison_profile": profile,
             "generated_at": int(time.time()),
             "cache_seconds": CACHE_SECONDS,
             "refresh_limited": limited,
