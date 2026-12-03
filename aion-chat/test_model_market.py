@@ -9,7 +9,7 @@ def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
     assert len(market.PROVIDERS) == 21
     public = [p for p in market.PROVIDERS if p.get("pricing_api")]
     assert len(public) == 16
-    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 5
+    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 6
     for provider in market.PROVIDERS:
         assert provider["base"].startswith("https://")
         assert provider["price_url"].startswith(("https://", "http://"))
@@ -644,3 +644,42 @@ def test_codeflow_loader_uses_verified_custom_endpoint_only(monkeypatch):
     assert result["status"] == "ok" and result["model_count"] == 1
     assert calls == ["https://codeflow.sh/api/pricing"]
     assert result["rows"][0]["price_quote"]["cny"]["output"] == .4
+
+def test_4router_public_probe_exact_group_and_model(monkeypatch):
+    from datetime import datetime, timezone
+    now = 1800000000
+    monkeypatch.setattr(market.time, "time", lambda: now)
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    stamp = datetime.fromtimestamp(now - 30, timezone.utc).isoformat()
+    def probe(id_, name, model, status, checked=stamp):
+        return {"id":id_, "latest":{"name":name,"model":model,"groupName":"Claude",
+                                     "status":status,"checkedAt":checked,"latencyMs":1200,
+                                     "message":"must-not-leak","endpoint":"https://private.example"}}
+    payload = {"providerTimelines":[probe("a","cheapClaude","claude-opus-5","error"),
+                                    probe("b","ClaudeApiV","claude-opus-5","operational"),
+                                    probe("c","ClaudeMax","opus","operational","2020-01-01T00:00:00Z")],
+               "availabilityStats":{"a":[{"period":"7d","totalChecks":100,"operationalCount":10}],
+                                    "b":[{"period":"30d","totalChecks":300,"operationalCount":299},
+                                         {"period":"7d","totalChecks":100,"operationalCount":80}],
+                                    "c":[{"period":"7d","totalChecks":100,"operationalCount":100}]}}
+    calls = []
+    async def read(url):
+        calls.append(url)
+        return payload
+    monkeypatch.setattr(market, "_read_public_json", read)
+    provider = next(p for p in market.PROVIDERS if p["id"] == "4router")
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert calls == ["https://status.4router.net/api/dashboard?trendPeriod=7d"]
+    assert result["status"] == "ok" and len(result["rows"]) == 3
+    rows = result["rows"]
+    matched = market._match_monitor("4router","claude-opus-5",rows,"ClaudeApiV")
+    assert matched["success_rate"] == 80 and matched["probe_checks"] == 100
+    assert matched["status"] == "healthy" and matched["total_requests"] is None
+    assert matched["sample_kind"] == "probe"
+    assert market._match_monitor("4router","claude-opus-5",rows,"cheapClaude")["status"] == "error"
+    assert market._match_monitor("4router","claude-opus-5",rows,"ClaudeMax") is None
+    assert market._match_monitor("4router","claude-opus-5",rows) is None
+    assert market._match_monitor("4router","claude-opus-5",rows+[matched],"ClaudeApiV") is None
+    assert market._match_monitor("4router","opus",rows,"ClaudeMax")["status"] == "unknown"
+    assert "must-not-leak" not in repr(rows) and "private.example" not in repr(rows)
