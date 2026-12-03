@@ -82,7 +82,7 @@ async def _resolve(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(info[4][0] for info in infos))
 
 
-async def _pick_address(url: httpx.URL) -> str:
+async def _pick_address(url: httpx.URL, *, public_only: bool = False) -> str:
     """解析出要连的 IP；任何一个解析结果不是公网就拒绝（除非 主机:端口 被明确放行）。"""
     host, port = url.host, _port(url)
     try:
@@ -97,9 +97,9 @@ async def _pick_address(url: httpx.URL) -> str:
     allowed = _allowed_private()
     for address in addresses:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
-        if ip.is_global:
+        if ip.is_global and (not public_only or not (ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip.is_loopback or ip.is_link_local)):
             continue
-        if f"{host.lower()}:{port}" in allowed or f"{ip}:{port}" in allowed or f"[{ip}]:{port}" in allowed:
+        if not public_only and (f"{host.lower()}:{port}" in allowed or f"{ip}:{port}" in allowed or f"[{ip}]:{port}" in allowed):
             continue
         raise RelayModelsError("这个地址在本机或内网，出于安全不替你去问；"
                                "如果是你自己的中转站，请让小克把它加进白名单")
@@ -189,3 +189,52 @@ async def _read_limited(response: httpx.Response) -> bytes:
             raise RelayModelsError("中转站返回的内容太大")
         chunks.append(chunk)
     return b"".join(chunks)
+
+async def fetch_market_list(base_url: str, api_key: str) -> frozenset[str]:
+    """Opt-in, exact OpenAI model directory; no generation or credential forwarding.
+
+    Caller must authorize the saved route and exact current supplier origin.
+    Never use a private-address allowlist for this market-specific operation.
+    """
+    global _active
+    url = models_url(base_url)
+    if url.scheme != "https" or _port(url) != 443 or url.path != "/v1/models" or not api_key.strip():
+        raise RelayModelsError("此线路不支持安全目录核验")
+    if _active >= MAX_CONCURRENT:
+        raise RelayModelsError("正在读取其他线路目录")
+    _active += 1
+    try:
+        async with asyncio.timeout(TOTAL_SECONDS):
+            address = await _pick_address(url, public_only=True)
+            target = url.copy_with(host=address)
+            headers = {"Accept":"application/json","Accept-Encoding":"identity",
+                       "Host":url.netloc.decode("ascii"),"Authorization":"Bearer "+api_key.strip()}
+            async with _client() as client:
+                request = client.build_request("GET", target, headers=headers,
+                                               extensions={"sni_hostname":url.host})
+                response = await client.send(request, stream=True)
+                try:
+                    raw = await _read_limited(response)
+                finally:
+                    await response.aclose()
+            return _exact_market_ids(json.loads(raw))
+    except (TimeoutError,httpx.HTTPError,ValueError,TypeError):
+        raise RelayModelsError("暂时无法读取目录") from None
+    finally:
+        _active -= 1
+
+
+def _exact_market_ids(payload) -> frozenset[str]:
+    """Accept an entire bounded OpenAI-style list, never a partial or guessed list."""
+    rows = payload.get("data") if isinstance(payload,dict) else None
+    if (not isinstance(rows,list) or len(rows)>MAX_ITEMS or
+            payload.get("success") is False or payload.get("error") or
+            payload.get("has_more") is True or payload.get("next") or payload.get("next_page")):
+        raise RelayModelsError("目录格式无法核实")
+    ids = set()
+    for item in rows:
+        value = item.get("id") if isinstance(item,dict) else None
+        if not isinstance(value,str) or not value or value != value.strip() or len(value)>200:
+            raise RelayModelsError("目录格式无法核实")
+        ids.add(value)
+    return frozenset(ids)

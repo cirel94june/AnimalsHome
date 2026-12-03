@@ -242,3 +242,52 @@ def test_market_group_declaration_actions():
         assert "分组待确认" in cheap.inner_text()
         assert not errors, errors
         browser.close()
+
+def test_market_directory_check_requires_confirmation():
+    html=(ROOT/"static/model-market.html").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    fixture={"providers":[{"id":"fixture","name":"Example relay","price_url":"https://example.com/pricing",
+                           "monitor_url":"","status":"ok","model_count":1,"monitor_status":"not_integrated"}],
+             "models":[{"id":"row","provider_id":"fixture","provider":"Example relay",
+                       "model_name":"claude-opus-4-6","group":"standard","group_ratio":1,"quota_type":0,
+                       "protocols":["openai"],"pricing_available":True,"configured":True,
+                       "configured_routes":[{"route_id":"r","route_name":"fixture route","model_key":"m",
+                                             "protocol":"openai","directory_evidence":{"status":"unchecked","ticket":"fixture-ticket"}}]}]}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.evaluate("""fixture => {
+            window.catalog=fixture; window.checks=[];
+            window.fetch=async (url, opts={}) => {
+                if(url==='/api/model-market/directory-check'){
+                    window.checks.push(JSON.parse(opts.body));
+                    return new Promise(resolve=>{window.finishCheck=()=>resolve({ok:true,status:200,json:async()=>({status:'listed'})});});
+                }
+                return {ok:true,status:200,json:async()=>structuredClone(window.catalog)};
+            };
+        }""",fixture)
+        page.add_script_tag(content=js)
+        b=page.get_by_role("button",name="核验本 Key 模型目录")
+        b.wait_for()
+        assert page.evaluate("window.checks.length")==0
+        page.once("dialog",lambda d:d.dismiss())
+        b.click()
+        assert page.evaluate("window.checks.length")==0
+        page.once("dialog",lambda d:d.accept())
+        b.click()
+        page.wait_for_function("window.checks.length===1")
+        assert page.evaluate("window.checks[0]")=={"provider_id":"fixture","route_id":"r","model_key":"m",
+                                                  "model_name":"claude-opus-4-6","ticket":"fixture-ticket","confirmed":True}
+        assert page.locator("#refreshButton").is_disabled()
+        page.evaluate("""() => {
+            window.catalog.models[0].configured_routes[0].directory_evidence={status:'listed',checked_at:1796280000,ticket:'next'};
+            window.finishCheck();
+        }""")
+        page.get_by_text("本 Key 请求的目录包含此模型 ID",exact=False).wait_for()
+        assert "不证明分组、余额或实际调用权限" in page.locator(".market-card").first.inner_text()
+        assert page.locator("#refreshButton").is_enabled()
+        assert not errors,errors
+        browser.close()

@@ -72,6 +72,7 @@
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
     state.declarationActions = [];
+    state.directoryActions = [];
     $('resultCount').textContent = rows.length + ' 条目录记录';
     $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '报价卡片按站点＋模型 ID＋分组列出；仅监控目录不代表计费分组。先确认配置与权限，未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
@@ -123,7 +124,17 @@
             associationHtml += '<button type="button" class="market-declare" data-declaration-index="' + index + '">' + (action.clear ? '撤销分组登记' : '登记此分组') + '</button>';
           }
         }
-        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div>' + associationHtml + '</div>';
+        const directory = route.directory_evidence;
+        let directoryHtml = '';
+        if (directory) {
+          const labels = {unchecked:'本 Key 的模型目录尚未核验',listed:'本 Key 请求的目录包含此模型 ID',not_listed:'本 Key 请求的目录未列出此模型 ID',unavailable:'本 Key 的模型目录暂不可读'};
+          directoryHtml = '<div class="market-route-meta">' + esc(labels[directory.status] || labels.unchecked) + (directory.checked_at ? ' · ' + esc(date(directory.checked_at)) : '') + '（不证明分组、余额或实际调用权限）</div>';
+          if (directory.ticket) {
+            const index = state.directoryActions.push({provider_id:first.provider_id,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:directory.ticket,confirmed:true})-1;
+            directoryHtml += '<button type="button" class="market-declare" data-directory-index="' + index + '">核验本 Key 模型目录</button>';
+          }
+        }
+        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div>' + associationHtml + directoryHtml + '</div>';
       }).join('') : (first.configured ? '<div class="market-route-meta">本机存在同名配置，但无法解析到具体线路。</div>' : '<div class="market-route-meta">本机尚未配置这个站点与模型 ID。</div>');
       const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；分组登记仅表示主人确认对应关系，不验证权限或余额；角色专属线路不开放此操作。历史用量按原线路 ID 和内部模型键统计，可能包含旧地址或旧凭据，不代表当前分组实测或回答质量。</div></div>';
       const estimate = metricValue(first, 'comparison', state.currency);
@@ -277,25 +288,26 @@
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
   $('marketResults').addEventListener('click', async e => {
-    const button = e.target.closest('button[data-declaration-index]');
+    const button = e.target.closest('button[data-declaration-index],button[data-directory-index]');
     if (!button || state.busy || declarationBusy) return;
-    const action = state.declarationActions[Number(button.dataset.declarationIndex)];
+    const checking = button.hasAttribute('data-directory-index');
+    const action = checking ? state.directoryActions[Number(button.dataset.directoryIndex)] : state.declarationActions[Number(button.dataset.declarationIndex)];
     if (!action) return;
-    const question = action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
+    const question = checking ? '使用本机已保存的 Key 向当前相同站点查询模型目录？只发目录 GET 请求，不发送聊天内容、不切换线路，也不证明分组权限或余额。' : action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
     if (!window.confirm(question)) return;
     declarationBusy = true; button.disabled = true;
     $('refreshButton').disabled = true;
     try {
-      const response = await fetch('/api/model-market/group-declaration', {
+      const response = await fetch(checking ? '/api/model-market/directory-check' : '/api/model-market/group-declaration', {
         method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(action)
       });
       if (!response.ok) {
         const payload = await response.json().catch(()=>({}));
-        throw new Error(typeof payload.detail === 'string' ? payload.detail : '登记失败（HTTP '+response.status+'）');
+        throw new Error(typeof payload.detail === 'string' ? payload.detail : (checking ? '目录核验失败' : '登记失败')+'（HTTP '+response.status+'）');
       }
       await load(false);
     } catch (error) {
-      $('marketError').textContent = error.message || '登记失败，请刷新重试';
+      $('marketError').textContent = error.message || (checking ? '目录核验失败，请刷新重试' : '登记失败，请刷新重试');
       $('marketError').hidden = false;
     } finally {
       declarationBusy = false; button.disabled = false;
