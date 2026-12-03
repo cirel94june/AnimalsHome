@@ -23,6 +23,10 @@ def test_market_page_search_and_configured_filter():
     }
     fixture["models"][0]["price_quote"] = {"nominal":{"input":1,"output":5,"cache_read":.1}, "cny":{"input":1,"output":5,"cache_read":.1}}
     fixture["models"][1]["price_quote"] = {"nominal":{"input":2,"output":10,"cache_read":.2}, "cny":{"input":2,"output":10,"cache_read":.2}}
+    fixture["comparison_profile"] = {"source":"home_chat", "days":7, "samples":20,
+        "estimated":0, "prompt":10000, "completion":500, "cache_profile_available":True}
+    fixture["models"][0]["comparison_quote"] = {"cny":{"plain":1.25,"cached":.8}}
+    fixture["models"][1]["comparison_quote"] = {"cny":{"plain":2.5}}
     with pw.sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=["--no-sandbox","--disable-dev-shm-usage"])
         page = browser.new_page(viewport={"width":390,"height":844})
@@ -35,6 +39,13 @@ def test_market_page_search_and_configured_filter():
         page.locator(".market-card").first.wait_for()
         assert page.locator(".market-card").count()==2
         assert "空悲切" in page.locator(".market-card").first.inner_text()
+        assert page.locator("#priceSort").input_value()=="comparison-asc"
+        assert "¥1.25" in page.locator(".market-comparison-cost").first.inner_text()
+        assert "20 次记账样本" in page.locator("#comparisonProfile").inner_text()
+        page.locator("#comparisonMode").select_option("cached")
+        assert "¥0.8" in page.locator(".market-comparison-cost").first.inner_text()
+        assert "暂不能估算" in page.locator(".market-comparison-cost").nth(1).inner_text()
+        page.locator("#comparisonMode").select_option("plain")
         assert "89% 成功率" in page.locator(".market-card").first.inner_text()
         assert "我的空悲切线路" in page.locator(".market-card").first.inner_text()
         assert "内部模型键：my-opus" in page.locator(".market-card").first.inner_text()

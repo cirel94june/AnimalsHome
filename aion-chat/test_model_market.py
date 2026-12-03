@@ -338,3 +338,63 @@ def test_price_status_failure_keeps_catalog_without_inventing_currency(monkeypat
     monkeypatch.setattr(market, "_read_public_json", fake_read)
     result = asyncio.run(market._load_provider(provider, True))
     assert result["status"] == "ok" and result["rows"][0]["price_quote"] is None
+
+
+def test_comparison_profile_uses_shared_chat_sample_and_does_not_invent_cache():
+    fallback = market._comparison_profile({})
+    assert fallback["source"] == "example" and not fallback["cache_profile_available"]
+    chat = {"name": "聊天", "requests": 20, "prompt": 200000, "completion": 10000,
+            "cache_read": 100000, "cache_write": 20000, "cache_write_1h": 10000, "estimated": 0}
+    p = market._comparison_profile({"by_kind": [chat]})
+    assert p["source"] == "home_chat" and p["samples"] == 20
+    assert (p["prompt"], p["completion"], p["cache_read"], p["cache_write"], p["cache_write_1h"]) == (10000, 500, 5000, 1000, 500)
+    assert p["cache_profile_available"]
+    assert not market._comparison_profile({"by_kind": [{**chat, "estimated": 1}]})["cache_profile_available"]
+    assert not market._comparison_profile({"by_kind": [{**chat, "cache_read": 200000}]})["cache_profile_available"]
+    assert market._comparison_profile({"by_kind": [{**chat, "requests": 0}]}) == fallback
+
+
+def test_comparison_quote_same_workload_per_request_and_per_token():
+    import pytest
+    p = {"prompt": 10000, "completion": 500, "cache_read": 5000, "cache_write": 1000,
+         "cache_write_1h": 500, "cache_profile_available": True}
+    rates = {"input": 2, "output": 10, "cache_read": .2, "cache_write": 2.5, "cache_write_1h": 4}
+    row = {"quota_type": 0, "price_quote": {"cny": rates, "nominal": None}}
+    assert market._comparison_quote(row, p) == {"cny": {"plain": pytest.approx(2.5), "cached": pytest.approx(1.725)}}
+    missing = {**row, "price_quote": {"cny": {**rates, "cache_write_1h": None}}}
+    assert market._comparison_quote(missing, p) == {"cny": {"plain": pytest.approx(2.5)}}
+    zero = {**row, "price_quote": {"cny": {k: 0 for k in rates}}}
+    assert market._comparison_quote(zero, p)["cny"] == {"plain": 0, "cached": 0}
+    fixed = {"quota_type": 1, "price_quote": {"cny": {"request": .02}}}
+    assert market._comparison_quote(fixed, p)["cny"] == {"plain": 2, "cached": 2}
+    assert market._comparison_quote({**row, "pricing_available": False}, p) == {}
+    assert market._comparison_quote({**row, "price_quote": None}, p) == {}
+    assert "cached" not in market._comparison_quote(row, {**p, "cache_profile_available": False})["cny"]
+
+
+def test_comparison_catalog_prices_current_not_stale_and_keeps_unknown_group(monkeypatch):
+    import usage_log
+    p = market.PROVIDERS[0]
+    q = market.PROVIDERS[1]
+    monkeypatch.setattr(market, "PROVIDERS", (p, q))
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    monkeypatch.setattr(market, "SETTINGS", {})
+    monkeypatch.setattr(usage_log, "summary", lambda days: {"by_kind": [
+        {"name": "聊天", "requests": 10, "prompt": 100000, "completion": 5000,
+         "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "estimated": 0}]})
+    monkeypatch.setattr(usage_log, "route_model_activity", lambda days: [])
+    monkeypatch.setattr(usage_log, "load_prices", lambda: {"routes": {}})
+    async def load(provider, force=False):
+        row = {"model_name": "same-model", "group": "g", "quota_type": 1,
+               "price_quote": {"cny": {"request": .01}}, "pricing_available": True}
+        return {"provider_id": provider["id"], "status": "ok" if provider == p else "stale",
+                "message": "", "model_count": 1, "fetched_at": 123, "rows": [row]}
+    async def monitor(provider, force=False):
+        return {"status": "not_integrated", "rows": []}
+    monkeypatch.setattr(market, "_load_provider", load)
+    monkeypatch.setattr(market, "_load_monitor", monitor)
+    result = asyncio.run(market.build_catalog())
+    assert result["comparison_profile"]["samples"] == 10
+    assert result["models"][0]["comparison_quote"] == {"cny": {"plain": 1}}
+    assert result["models"][1]["comparison_quote"] == {}
+    assert not result["models"][0]["configured"]

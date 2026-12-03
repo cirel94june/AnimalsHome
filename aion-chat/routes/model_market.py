@@ -261,6 +261,74 @@ def _line_quote(row: dict, basis: dict | None, raw_expr) -> dict | None:
     return {"nominal": nominal, "cny": cny, "cny_rate": rate}
 
 
+def _comparison_profile(summary: dict) -> dict:
+    """One shared text-request workload, not a promise of future charges."""
+    fallback = {"source": "example", "days": 0, "samples": 0, "estimated": 0,
+                "prompt": 10000, "completion": 500, "cache_read": 0,
+                "cache_write": 0, "cache_write_1h": 0, "cache_profile_available": False}
+    for row in summary.get("by_kind", []) if isinstance(summary, dict) else []:
+        if not isinstance(row, dict) or row.get("name") != "聊天":
+            continue
+        keys = ("requests", "prompt", "completion", "estimated", "cache_read", "cache_write", "cache_write_1h")
+        values = {k: _nonnegative(row.get(k)) for k in keys}
+        if any(v is None for v in values.values()):
+            return fallback
+        n = values["requests"]
+        if n < 1 or values["prompt"] <= 0 or values["completion"] <= 0 or values["estimated"] > n:
+            return fallback
+        result = {"source": "home_chat", "days": 7, "samples": int(n), "estimated": int(values["estimated"])}
+        for key in ("prompt", "completion", "cache_read", "cache_write", "cache_write_1h"):
+            result[key] = values[key] / n
+        result["cache_profile_available"] = (
+            values["estimated"] == 0
+            and values["cache_read"] + values["cache_write"] <= values["prompt"]
+            and values["cache_write_1h"] <= values["cache_write"]
+            and values["cache_read"] + values["cache_write"] > 0
+        )
+        return result
+    return fallback
+
+
+def _comparison_quote(row: dict, profile: dict) -> dict:
+    """Price exactly 100 text requests on a common workload; no missing-rate guesses."""
+    result = {}
+    for currency in ("cny", "nominal"):
+        rates = (row.get("price_quote") or {}).get(currency)
+        if not isinstance(rates, dict) or row.get("pricing_available") is False:
+            continue
+        modes = {}
+        for mode in ("plain", "cached"):
+            if mode == "cached" and not profile["cache_profile_available"]:
+                continue
+            if row.get("quota_type") == 1:
+                rate = _nonnegative(rates.get("request"))
+                cost = None if rate is None else rate * 100
+            elif row.get("quota_type") == 0:
+                read = profile["cache_read"] if mode == "cached" else 0
+                write = profile["cache_write"] if mode == "cached" else 0
+                long_write = profile["cache_write_1h"] if mode == "cached" else 0
+                # A published generic write rate is not proof of the 1h rate.
+                amounts = {"input": max(0, profile["prompt"] - read - write),
+                           "output": profile["completion"], "cache_read": read,
+                           "cache_write": write - long_write, "cache_write_1h": long_write}
+                cost = 0.0
+                for field, amount in amounts.items():
+                    if amount <= 0:
+                        continue
+                    rate = _nonnegative(rates.get(field))
+                    if rate is None:
+                        cost = None
+                        break
+                    cost += amount * rate * 100 / 1e6
+            else:
+                cost = None
+            if cost is not None and math.isfinite(cost):
+                modes[mode] = cost
+        if modes:
+            result[currency] = modes
+    return result
+
+
 def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: dict | None = None) -> list[dict]:
     raw_rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(raw_rows, list):
@@ -770,6 +838,10 @@ async def build_catalog(force: bool = False) -> dict:
             (str(item.get("route") or ""), str(item.get("model") or "")): item
             for item in activity_rows if isinstance(item, dict)
         }
+        try:
+            profile = _comparison_profile(usage_module.summary(7) if usage_module else {})
+        except Exception:
+            profile = _comparison_profile({})
         providers = []
         models = []
         for provider in PROVIDERS:
@@ -811,10 +883,13 @@ async def build_catalog(force: bool = False) -> dict:
                 "monitor_count": len(monitor_rows),
                 "monitor_fetched_at": monitor.get("fetched_at", 0),
             })
+            for row in rows:
+                row["comparison_quote"] = _comparison_quote(row, profile) if result["status"] == "ok" else {}
             models.extend(rows)
         return {
             "providers": providers,
             "models": models,
+            "comparison_profile": profile,
             "generated_at": int(time.time()),
             "cache_seconds": CACHE_SECONDS,
             "refresh_limited": limited,

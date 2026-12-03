@@ -117,3 +117,12 @@ html[data-theme="dark"] .market-quick-search button, html[data-theme="dark"] .ma
 .market-price-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
 .market-price-grid span { display:flex; flex-direction:column; gap:3px; background:var(--surface2); padding:7px; border-radius:8px; color:var(--text2); font-size:11px; }
 .market-price-grid strong { font-size:16px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+
+.market-comparison { padding:12px; margin:0 0 14px; border:1px solid var(--border); border-radius:12px; background:var(--surface2); }
+.market-comparison strong { font-size:14px; }
+.market-comparison p { font-size:11px; line-height:1.55; color:var(--text2); margin:5px 0; }
+.market-comparison .market-filter { max-width:260px; margin:8px 0; }
+.market-comparison-cost { margin-top:10px; padding:10px; border-radius:10px; background:var(--surface2); display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 10px; }
+.market-comparison-cost span { color:var(--text2); font-size:12px; }
+.market-comparison-cost strong { margin-left:auto; color:var(--accent); font-size:19px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.market-comparison-cost small { flex-basis:100%; color:var(--text3); font-size:10px; }

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'input-asc', maxPrice: '', shown: 80, busy: false };
+  const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'comparison-asc', comparisonMode: 'plain', profile: null, maxPrice: '', shown: 80, busy: false };
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
   const fmt = value => { const n = number(value); return n === null ? '未公布' : n.toLocaleString('zh-CN',{maximumFractionDigits:4}); };
@@ -12,6 +12,11 @@
   }
   function metricValue(row, metric, currency) {
     if (providerById(row.provider_id).status !== 'ok') return null;
+    if (metric === 'comparison') {
+      const estimates = row.comparison_quote && row.comparison_quote[currency];
+      const estimate = estimates ? number(estimates[state.comparisonMode]) : null;
+      return estimate !== null && estimate >= 0 ? estimate : null;
+    }
     const values = quoted(row, currency);
     const n = values ? number(values[metric]) : null;
     return n !== null && n >= 0 ? n : null;
@@ -104,9 +109,11 @@
         }
         if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
         else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
-        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + activityText + '</div></div>';
+        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div></div>';
       }).join('') : (first.configured ? '<div class="market-route-meta">本机存在同名配置，但无法解析到具体线路。</div>' : '<div class="market-route-meta">本机尚未配置这个站点与模型 ID。</div>');
       const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；线路配置不包含分组授权信息，因此当前分组仍未验证。正常结束率只表示调用流正常收尾，不评价回答质量；历史用量按内部模型键统计，不代表本分组实测。</div></div>';
+      const estimate = metricValue(first, 'comparison', state.currency);
+      const costPanel = '<div class="market-comparison-cost"><span>100次请求参考费用</span><strong>' + esc(estimate === null ? '暂不能估算' : money(estimate,state.currency)) + '</strong><small>' + (estimate === null ? '当前口径报价或所需费率不完整' : state.comparisonMode === 'cached' ? '按共同缓存结构估算' : '按共同文本用量，不计缓存') + '</small></div>';
       const groups = groupRows.map(row => {
         let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
         html += '<div class="market-price-line">' + priceText(row) + '</div>';
@@ -133,7 +140,7 @@
         else if (monitor.updated_at) bits.push('更新 ' + String(monitor.updated_at));
         monitorText = '监控：' + bits.join(' · ');
       } else if (provider.monitor_status === 'ok') monitorText = '监控页有数据，但未匹配到此模型';
-      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div>' + routePanel + '<div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
+      return '<article class="market-card"><div class="market-card-head"><div><div class="market-card-provider">' + esc(first.provider) + (first.vendor ? ' · ' + esc(first.vendor) : '') + '</div><div class="market-card-model">' + esc(first.model_name) + '</div></div></div><div class="market-card-meta">' + pills + '</div>' + costPanel + routePanel + '<div class="market-groups">' + groups + '</div><div class="market-card-links">' + link(first.price_url,'价格页') + (first.monitor_url ? link(first.monitor_url,'监控页') : '') + '<span class="market-card-status">' + esc(status) + ' · ' + esc(monitorText) + '</span></div></article>';
     }).join('');
     $('showMore').hidden = cards.length <= state.shown;
     $('showMore').textContent = '再显示 ' + Math.min(80,cards.length-state.shown) + ' 条线路';
@@ -180,6 +187,16 @@
     $('providerFilter').innerHTML = '<option value="all">全部站点</option>' + state.providers.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
     $('providerFilter').value = state.providers.some(p => p.id === previous) ? previous : 'all';
     state.provider = $('providerFilter').value;
+    state.profile = payload.comparison_profile || null;
+    const profile = state.profile;
+    const cacheOption = $('comparisonMode').querySelector('option[value="cached"]');
+    cacheOption.disabled = !(profile && profile.cache_profile_available);
+    if (cacheOption.disabled && state.comparisonMode === 'cached') {
+      state.comparisonMode = 'plain'; $('comparisonMode').value = 'plain'; resetPriceCap();
+    }
+    $('comparisonProfile').textContent = profile && profile.source === 'home_chat'
+      ? '近7天家庭聊天 ' + fmt(profile.samples) + ' 次记账样本（含估算 ' + fmt(profile.estimated) + ' 次）。平均每次输入约 ' + fmt(Math.round(profile.prompt)) + '、输出约 ' + fmt(Math.round(profile.completion)) + ' Token。各线路使用相同用量。'
+      : '家庭用量不足，暂用示例：每次输入 10,000、输出 500 Token，不计缓存。';
     renderSummary(payload || {});
     renderProviders();
     renderResults();
@@ -214,21 +231,29 @@
   $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.shown = 80; renderResults(); });
   $('billingFilter').addEventListener('change', e => {
     state.billing = e.target.value;
-    if (state.billing === 'request' && !state.priceSort.startsWith('request-')) {
+    if (state.billing === 'request' && !state.priceSort.startsWith('request-') && !state.priceSort.startsWith('comparison-')) {
       state.priceSort = 'request-asc'; $('priceSort').value = state.priceSort; resetPriceCap();
     } else if (state.billing === 'token' && state.priceSort.startsWith('request-')) {
       state.priceSort = 'input-asc'; $('priceSort').value = state.priceSort; resetPriceCap();
     }
-    state.shown = 80; renderResults();
+    updateCapLabel(); state.shown = 80; renderResults();
   });
   $('statusFilter').addEventListener('change', e => { state.status = e.target.value; state.shown = 80; renderResults(); });
   function resetPriceCap() { state.maxPrice = ''; $('maxPrice').value = ''; }
+  function updateCapLabel() {
+    $('priceCapLabel').textContent = state.priceSort.startsWith('comparison-') ? '100次口粮费最高不超过（选定币种）' : '所选单价最高不超过（选定币种）';
+  }
+  $('comparisonMode').addEventListener('change', e => {
+    state.comparisonMode = e.target.value;
+    if (state.priceSort.startsWith('comparison-')) resetPriceCap();
+    state.shown = 80; renderResults();
+  });
   $('currencyFilter').addEventListener('change', e => { state.currency = e.target.value; resetPriceCap(); state.shown = 80; renderResults(); });
   $('priceSort').addEventListener('change', e => {
     state.priceSort = e.target.value;
-    state.billing = state.priceSort.startsWith('request-') ? 'request' : 'token';
+    state.billing = state.priceSort.startsWith('comparison-') ? 'all' : state.priceSort.startsWith('request-') ? 'request' : 'token';
     $('billingFilter').value = state.billing;
-    resetPriceCap(); state.shown = 80; renderResults();
+    resetPriceCap(); updateCapLabel(); state.shown = 80; renderResults();
   });
   $('maxPrice').addEventListener('input', e => { state.maxPrice = e.target.value; state.shown = 80; renderResults(); });
   $('onlyConfigured').addEventListener('change', e => { state.onlyConfigured = e.target.checked; state.shown = 80; renderResults(); });
