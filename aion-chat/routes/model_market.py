@@ -29,12 +29,12 @@ PROVIDERS = (
     {"id": "ebutterfly", "name": "电子蝴蝶", "base": "https://api.ebutterfly.cc", "price_url": "https://api.ebutterfly.cc/pricing", "monitor_url": "https://status.ebutterfly.cc", "pricing_api": "https://api.ebutterfly.cc/api/pricing", "monitor_type": "embed", "monitor_base": "https://status.ebutterfly.cc"},
     {"id": "selart", "name": "赛艺", "base": "https://open.selart.cc", "price_url": "https://open.selart.cc/pricing", "monitor_url": "https://sub.selart.cc/", "pricing_api": "https://open.selart.cc/api/pricing", "monitor_type": "embed", "monitor_base": "https://sub.selart.cc"},
     {"id": "cc-coding", "name": "Model Proxy（原cc-coding）", "base": "https://modelrouter.fun", "price_url": "https://modelrouter.fun/pricing", "monitor_url": "https://modelrouter.fun/pricing", "pricing_api": "https://modelrouter.fun/api/pricing"},
-    {"id": "kbq", "name": "空悲切", "base": "https://xn--vduyey89e.com", "price_url": "https://xn--vduyey89e.com/pricing", "monitor_url": "https://kbq-model-status.sharkielab.com/model-status", "pricing_api": "https://xn--vduyey89e.com/api/pricing"},
+    {"id": "kbq", "name": "空悲切", "base": "https://xn--vduyey89e.com", "price_url": "https://xn--vduyey89e.com/pricing", "monitor_url": "https://kbq-model-status.sharkielab.com/model-status", "monitor_note": "公开监控目录匿名读取被拒绝，待确认可用访问方式", "pricing_api": "https://xn--vduyey89e.com/api/pricing"},
     {"id": "ekan8", "name": "Ekan8", "base": "https://api2.ekan8.com", "price_url": "https://api2.ekan8.com/pricing", "monitor_url": "https://model.ekan8.com/embed.html", "pricing_api": "https://api2.ekan8.com/api/pricing", "monitor_type": "embed", "monitor_base": "https://model.ekan8.com"},
     {"id": "zhaolian", "name": "宅恋", "base": "https://az.zlapi.pro", "price_url": "https://az.zlapi.pro/pricing", "monitor_url": "https://az.zlapi.pro/pricing", "pricing_api": "https://az.zlapi.pro/api/pricing"},
     {"id": "linkapi", "name": "Link", "base": "https://linkapi.ai", "price_url": "https://linkapi.ai/pricing", "monitor_url": "https://linkapi.ai/pricing", "pricing_api": "https://linkapi.ai/api/pricing"},
     {"id": "tuturu", "name": "tuturu", "base": "https://api.tuturu.dev", "price_url": "https://api.tuturu.dev/pricing", "monitor_url": "https://api.tuturu.dev/pricing", "pricing_api": "https://api.tuturu.dev/api/pricing"},
-    {"id": "codeflow", "name": "Codeflow", "base": "https://codeflow.sh", "price_url": "https://codeflow.sh/pricing", "monitor_url": "https://codeflow.sh/pricing", "pricing_api": "https://codeflow.sh/api/pricing", "pricing_type": "codeflow"},
+    {"id": "codeflow", "name": "Codeflow", "base": "https://codeflow.sh", "price_url": "https://codeflow.sh/pricing", "monitor_url": "https://codeflow.sh/pricing", "pricing_api": "https://codeflow.sh/api/pricing", "pricing_type": "codeflow", "monitor_note": "价格页显示官方供应商状态，非本站线路实测"},
     {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "https://status.4router.net", "pricing_api": "https://4router.net/api/pricing", "monitor_type": "4router"},
     {"id": "55", "name": "55", "base": "https://api.55.al", "price_url": "https://api.55.al/pricing", "monitor_url": "https://api.55.al/pricing", "pricing_api": "https://api.55.al/api/pricing"},
     {"id": "jumeng", "name": "聚梦", "base": "https://api.jumengai.net", "price_url": "https://api.jumengai.net/pricing", "monitor_url": "https://api.jumengai.net/model-status", "initial_status": "auth", "monitor_type": "jumeng"},
@@ -42,7 +42,7 @@ PROVIDERS = (
     {"id": "xingya", "name": "星芽", "base": "https://xingya.site", "price_url": "https://xingya.site/pricing", "monitor_url": "https://xingya.site/pricing", "pricing_api": "https://xingya.site/api/pricing"},
     {"id": "apistar", "name": "星辰", "base": "https://api1.apistar.com.cn", "price_url": "https://api1.apistar.com.cn/pricing", "monitor_url": "https://channels.apistar.com.cn", "initial_status": "auth", "monitor_type": "apistar"},
     {"id": "micu", "name": "米醋", "base": "https://www.micuapi.ai", "price_url": "https://www.micuapi.ai/pricing", "monitor_url": "https://www.micuapi.ai/monitoring", "initial_status": "auth"},
-    {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "auth", "monitor_type": "timi_probe"},
+    {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "login_page", "monitor_type": "timi_probe"},
     {"id": "switchbase", "name": "Switchbase", "base": "https://switchbase.vip", "price_url": "https://switchbase.vip/pricing", "monitor_url": "https://switchbase.vip/pricing", "initial_status": "auth"},
     {"id": "shuaiapi", "name": "帅API", "base": "https://api.shuaiapi.com", "price_url": "https://api.shuaiapi.com/pricing", "monitor_url": "https://api.shuaiapi.com/performance", "pricing_api": "https://api.shuaiapi.com/api/pricing"},
 )
@@ -648,6 +648,7 @@ async def _load_provider(provider: dict, force: bool) -> dict:
     if not provider.get("pricing_api"):
         status_map = {
             "auth": ("auth_or_private", "上次匿名接口返回 401；登录后再确认是否可读取"),
+            "login_page": ("auth_or_private", "模型广场页面要求登录；尚未接入价格接口"),
             "redirect": ("needs_review", "价格入口发生跳转，待确认最终地址"),
             "connection": ("connection_error", "上次检查时暂时无法连接"),
             "not_found": ("not_found", "上次检查的公开接口路径不存在"),
@@ -790,7 +791,7 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
     cached = _monitor_cache.get(provider_id)
     now = int(time.time())
     if not monitor_type:
-        return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
+        return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": provider.get("monitor_note", "")}
     if not force and cached and now - cached.get("fetched_at", 0) < MONITOR_CACHE_SECONDS:
         return cached
     try:
@@ -1145,7 +1146,7 @@ async def build_catalog(force: bool = False) -> dict:
             "generated_at": int(time.time()),
             "cache_seconds": CACHE_SECONDS,
             "refresh_limited": limited,
-            "note": "单价按公开 New API 规则和分组计算；人民币仅为公开充值参考价，不含账户优惠；未知和条件价格不排名。",
+            "note": "单价按已验证的站点公开计费格式计算；人民币仅为公开充值参考价，不含账户优惠；未知和条件价格不排名。",
         }
 
 @router.get("/api/model-market/catalog")
