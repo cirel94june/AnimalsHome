@@ -50,9 +50,23 @@ def test_market_page_search_and_configured_filter():
         assert "我的空悲切线路" in page.locator(".market-card").first.inner_text()
         assert "内部模型键：my-opus" in page.locator(".market-card").first.inner_text()
         assert "正常结束 5" in page.locator(".market-card").first.inner_text()
+        assert "（不含中断） 83.3%" in page.locator(".market-card").first.inner_text()
+        assert "中断 1" in page.locator(".market-card").first.inner_text()
         assert "不验证权限或余额" in page.locator(".market-card").first.inner_text()
         assert "小本本单价估算 ¥0.0066（按量）" in page.locator(".market-card").first.inner_text()
         assert "HTTP 状态错误 1" in page.locator(".market-card").first.inner_text()
+        # Null is unknown, not free; interrupted-only history is not a quality sample.
+        activity = fixture["models"][0]["configured_routes"][0]["activity"]
+        saved = dict(activity)
+        activity.update(cost_cny=None, completed=0, failed=0, interrupted=7)
+        page.evaluate("window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#refreshButton").click()
+        page.get_by_text("样本不足：正常结束 0", exact=False).wait_for()
+        assert "小本本单价估算" not in page.locator(".market-card").first.inner_text()
+        activity.update(saved)
+        page.evaluate("window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#refreshButton").click()
+        page.get_by_text("83.3%：正常结束 5", exact=False).wait_for()
         page.locator("#statusFilter").select_option("warning")
         assert page.locator(".market-card").count()==1
         page.locator("#statusFilter").select_option("all")
