@@ -72,8 +72,8 @@
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
     state.declarationActions = [];
-    $('resultCount').textContent = rows.length + ' 条线路报价';
-    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '每条卡片代表一个站点＋模型 ID＋分组；先确认配置与权限，再比较公开报价与本机用量记录。未知价格不参与排名。';
+    $('resultCount').textContent = rows.length + ' 条目录记录';
+    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '报价卡片按站点＋模型 ID＋分组列出；仅监控目录不代表计费分组。先确认配置与权限，未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
     $('marketResults').innerHTML = cards.slice(0,state.shown).map(groupRows => {
       const first = groupRows[0];
@@ -129,7 +129,7 @@
       const estimate = metricValue(first, 'comparison', state.currency);
       const costPanel = '<div class="market-comparison-cost"><span>100次请求参考费用</span><strong>' + esc(estimate === null ? '暂不能估算' : money(estimate,state.currency)) + '</strong><small>' + (estimate === null ? '当前口径报价或所需费率不完整' : state.comparisonMode === 'cached' ? '按共同缓存结构估算' : '按共同文本用量，不计缓存') + '</small></div>';
       const groups = groupRows.map(row => {
-        let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
+        let html = '<div class="market-group"><div class="market-group-top"><span class="market-group-name">' + esc(row.group) + (row.auto_group ? ' · 默认推荐组' : '') + '</span><span class="market-group-ratio">' + (row.pricing_available === false ? '仅监控 · 无公开报价' : row.group_ratio === null ? '分组倍率未公布' : '分组倍率 ' + fmt(row.group_ratio) + '×') + '</span></div>';
         html += '<div class="market-price-line">' + priceText(row) + '</div>';
         if (row.monitor && row.monitor.latency_ms !== null && row.monitor.latency_ms !== undefined) html += '<div class="market-group-desc">监控响应耗时 ' + esc(fmt(row.monitor.latency_ms)) + ' ms</div>';
         if (row.group_description) html += '<div class="market-group-desc">' + esc(row.group_description) + '</div>';
@@ -164,7 +164,7 @@
     const labels = {
       ok: '公开报价已读取 · ' + provider.model_count + ' 个模型',
       stale: '本次更新失败，显示旧报价 · ' + provider.model_count + ' 个模型',
-      auth_or_private: '上次匿名接口返回 401，待确认登录或接口路径',
+      auth_or_private: provider.message || '价格接口需要授权或当前路径不公开',
       needs_review: '价格入口发生跳转，待确认地址',
       connection_error: '暂时无法连接，待复查',
       not_found: '公开接口路径未找到',
@@ -178,7 +178,7 @@
   }
   function renderProviders() {
     $('providerDirectory').innerHTML = state.providers.map(provider => {
-      const monitorText = provider.monitor_status === 'ok' ? '监控已读取 · ' + provider.monitor_count + ' 条' : provider.monitor_status === 'stale' ? '监控显示旧数据' : provider.monitor_status === 'unavailable' ? '监控暂时读不到' : '监控数据待接入';
+      const monitorText = provider.monitor_status === 'ok' ? '监控已读取 · ' + provider.monitor_count + ' 条' : provider.monitor_status === 'stale' ? '监控显示旧数据' : provider.monitor_status === 'unavailable' ? (provider.monitor_message || '监控暂时读不到') : (provider.monitor_message || '监控数据待接入');
       return '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">价格：' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div><div class="provider-state">状态：' + esc(monitorText) + (provider.monitor_fetched_at ? ' · ' + date(provider.monitor_fetched_at) : '') + '</div></div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>';
     }).join('');
   }
