@@ -170,7 +170,7 @@ def test_outbox_retries_raw_vault_failure_with_the_same_event_id(monkeypatch, tm
     ]
     sent_ids = []
 
-    async def fake_send(_cfg, row):
+    async def fake_send(_cfg, row, *, receipt=None):
         sent_ids.append(row["event_id"])
         return bridge._capture_ack_outcome(acknowledgements.pop(0))
 
@@ -190,3 +190,70 @@ def test_outbox_retries_raw_vault_failure_with_the_same_event_id(monkeypatch, tm
     with bridge.closing(bridge._outbox()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
     assert sent_ids == ["stable-event-123", "stable-event-123"]
+
+
+def _proof(event_id="stable-receipt", raw_id=42, complete=True, **extra):
+    return json.dumps({"status": "buffered", "raw_event_id": raw_id,
+                       "capture_receipt": {"version": 1, "event_id": event_id,
+                                           "raw_event_id": raw_id, "complete": complete,
+                                           **extra}})
+
+
+@pytest.mark.parametrize("body,expected", [
+    (_proof(), "ok"),
+    (_proof(event_id="wrong"), "uncertain"),
+    (_proof(raw_id=True), "uncertain"),
+    (_proof(version=2), "uncertain"),
+    (_proof(complete="true"), "uncertain"),
+    ('{"status":"duplicate","raw_event_id":42}', "ok"),
+])
+def test_versioned_ack_only_confirms_matching_receipts(body, expected):
+    receipt = {}
+    outcome, _ = bridge._capture_ack_outcome(
+        body, receipt=receipt, expected_event_id="stable-receipt")
+    assert outcome == expected
+    assert bool(receipt) == (body == _proof())
+
+
+@pytest.mark.parametrize("body,count,remaining,complete", [
+    (_proof(), 1, 0, 1),
+    (_proof(complete=False), 1, 0, 0),
+    (_proof(event_id="wrong"), 0, 1, None),
+    ('{"status":"buffered"}', 0, 0, None),
+])
+def test_receipt_saved_before_queue_removed(monkeypatch, tmp_path, body, count, remaining, complete):
+    cfg = {"enabled": True, "url": "https://hub.invalid", "capture_enabled": True}
+    monkeypatch.setattr(bridge, "OUTBOX_PATH", tmp_path / "outbox.sqlite3")
+    monkeypatch.setattr(bridge, "load_config", lambda: cfg)
+    monkeypatch.setattr(bridge, "_in_cooldown", lambda kind="read": False)
+    with bridge.closing(bridge._outbox()) as conn, conn:
+        conn.execute(
+            "INSERT INTO outbox (actor,user_message,ai_response,chat_type,created_at,next_at,"
+            "event_id,source_ai,platform,hub,chat_id,sender_type,kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("connor", "synthetic input", "synthetic reply", "private", 1.0, 0.0,
+             "stable-receipt", "lucien", "aionshome", bridge.hub_id(cfg), "synthetic-chat", "", "capture"))
+    async def fake_call(cfg, tool, arguments, sent):
+        sent.append(True)
+        assert arguments["event_id"] == "stable-receipt"
+        return body
+    monkeypatch.setattr(bridge, "_call_tool", fake_call)
+    assert asyncio.run(bridge.drain_outbox()) == int(remaining == 0)
+    with bridge.closing(bridge._outbox()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == remaining
+        rows = conn.execute("SELECT raw_event_id,complete FROM capture_receipts").fetchall()
+        assert rows == ([(42, complete)] if count else [])
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(capture_receipts)")}
+        assert not columns.intersection({"user_message", "ai_response", "content", "payload"})
+
+
+def test_rest_receipt_not_truncated_at_200_chars(monkeypatch):
+    body = json.loads(_proof(event_id="evt-rest-1"))
+    body["capture_receipt"]["padding"] = "x" * 250
+    receipt = {}
+    response = _FakeHttpResponse(200, json.dumps(body))
+    monkeypatch.setattr(bridge, "_http_client", lambda timeout: _FakeHttpClient(response))
+    result = asyncio.run(bridge._post_capture_rest(
+        {"capture_timeout_seconds": 2}, "https://hub.invalid",
+        {"Authorization": "Bearer synthetic"}, {"event_id": "evt-rest-1"}, receipt=receipt))
+    assert result == ("ok", "")
+    assert receipt == {"event_id": "evt-rest-1", "raw_event_id": 42, "complete": True}

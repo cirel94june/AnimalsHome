@@ -450,7 +450,7 @@ def test_hub_switch_during_a_drain_never_sends_to_the_wrong_hub(isolated_config,
     bridge._enqueue("aion", "for hub A", "b", "private")
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((cfg["url"], row["user_message"]))
         if len(sent) == 1:  # 发第一条的过程中：配置换成 Hub B，并且又来了一轮（记的是 B）
             _write(isolated_config, enabled=True, url=hub_b, actors={"aion": "claude"})
@@ -471,7 +471,7 @@ def test_held_rows_go_back_when_their_hub_is_configured_again(isolated_config, m
     bridge._enqueue("aion", "A 的", "b", "private")
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((cfg["url"], row["user_message"]))
         return "ok", ""
 
@@ -514,7 +514,7 @@ def test_old_fingerprint_rows_are_held_until_confirmed(isolated_config, monkeypa
         (event_id,) = conn.execute("SELECT event_id FROM outbox").fetchone()
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((row["source_ai"], row["event_id"], row["user_message"]))
         return "ok", ""
 
