@@ -775,3 +775,15 @@ def test_timi_monitor_only_rows_do_not_invent_public_prices(monkeypatch):
     assert rows[0]["quota_type"] is None and not market._concrete_group(rows[0])
     assert market._comparison_quote(rows[0],market._comparison_profile({})) == {}
     assert market._match_monitor("timi","sample",result["rows"],"marketing category") is None
+
+def test_auth_page_and_official_status_do_not_count_as_relay_monitor(monkeypatch):
+    providers = {p["id"]: p for p in market.PROVIDERS}
+    monkeypatch.setattr(market, "_provider_cache", {})
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    timi = asyncio.run(market._load_provider(providers["timi"], True))
+    assert timi["status"] == "auth_or_private" and "401" not in timi["message"]
+    assert timi["rows"] == [] and "登录" in timi["message"]
+    codeflow = asyncio.run(market._load_monitor(providers["codeflow"], True))
+    assert codeflow["status"] == "not_integrated" and "非本站线路实测" in codeflow["message"]
+    kbq = asyncio.run(market._load_monitor(providers["kbq"], True))
+    assert kbq["status"] == "not_integrated" and "匿名读取被拒绝" in kbq["message"]
