@@ -301,6 +301,26 @@ def _endpoint(model_key: str) -> tuple[str, dict[str, str], str]:
 RELAY_RETRY_SECONDS = 2.0
 
 
+def _signature_error_detail(messages: list[dict]) -> str:
+    """Only count standard OpenAI-compatible Gemini signatures; never expose their values."""
+    last = next((m for m in reversed(messages) if m.get("role") == "assistant" and m.get("tool_calls")), {})
+    calls = last.get("tool_calls") or []
+
+    def has_signature(value):
+        if not isinstance(value, dict):
+            return False
+        extra = value.get("extra_content")
+        google = extra.get("google") if isinstance(extra, dict) else None
+        return isinstance(google, dict) and bool(google.get("thought_signature"))
+
+    signed = sum(has_signature(call) for call in calls)
+    message_signed = "有" if has_signature(last) else "无"
+    return (f"模型线路拒绝了工具请求 [400: missing_thought_signature]："
+            f"最近一轮工具调用 {len(calls)} 个，标准调用签名 {signed} 个，消息签名{message_signed}。"
+            "已停止，不会自动重做工具操作。请检查该模型线路的 Gemini 工具协议。")
+
+
+
 async def call_model(model_key: str, messages: list[dict], tools: list[dict] | None = None) -> dict[str, Any]:
     """非流式调用；返回 {"content": str|None, "tool_calls": list|None}。"""
     import usage_log
@@ -331,6 +351,8 @@ async def call_model(model_key: str, messages: list[dict], tools: list[dict] | N
                 continue  # 只重新请求模型，不重新执行已经做过的工具动作
             if empty:
                 raise RuntimeError("模型线路回了空内容，已经重试一次，暂时没能继续")
+            if resp.status_code == 400 and "missing_thought_signature" in resp.text.lower():
+                raise RuntimeError(_signature_error_detail(messages))
             label = "模型线路拒绝了工具请求" if resp.status_code == 400 else "模型调用失败"
             raise RuntimeError(f"{label} [{resp.status_code}]: {resp.text[:300]}")
         try:
