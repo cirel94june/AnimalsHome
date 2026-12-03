@@ -9,6 +9,7 @@ import sqlite3
 import re
 import time
 from urllib.parse import urlsplit
+from datetime import datetime
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -34,7 +35,7 @@ PROVIDERS = (
     {"id": "linkapi", "name": "Link", "base": "https://linkapi.ai", "price_url": "https://linkapi.ai/pricing", "monitor_url": "https://linkapi.ai/pricing", "pricing_api": "https://linkapi.ai/api/pricing"},
     {"id": "tuturu", "name": "tuturu", "base": "https://api.tuturu.dev", "price_url": "https://api.tuturu.dev/pricing", "monitor_url": "https://api.tuturu.dev/pricing", "pricing_api": "https://api.tuturu.dev/api/pricing"},
     {"id": "codeflow", "name": "Codeflow", "base": "https://codeflow.sh", "price_url": "https://codeflow.sh/pricing", "monitor_url": "https://codeflow.sh/pricing", "pricing_api": "https://codeflow.sh/api/pricing", "pricing_type": "codeflow"},
-    {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "https://status.4router.net", "pricing_api": "https://4router.net/api/pricing"},
+    {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "https://status.4router.net", "pricing_api": "https://4router.net/api/pricing", "monitor_type": "4router"},
     {"id": "55", "name": "55", "base": "https://api.55.al", "price_url": "https://api.55.al/pricing", "monitor_url": "https://api.55.al/pricing", "pricing_api": "https://api.55.al/api/pricing"},
     {"id": "jumeng", "name": "聚梦", "base": "https://api.jumengai.net", "price_url": "https://api.jumengai.net/pricing", "monitor_url": "https://api.jumengai.net/model-status", "initial_status": "auth", "monitor_type": "jumeng"},
     {"id": "jixiang", "name": "即享", "base": "https://cn.jixiangai.xyz", "price_url": "https://cn.jixiangai.xyz/pricing", "monitor_url": "http://online.jixiangai.xyz", "pricing_api": "https://cn.jixiangai.xyz/api/pricing"},
@@ -697,6 +698,50 @@ def _monitor_status(raw: str) -> tuple[str, str]:
     return mapping.get(value, ("unknown", "未知"))
 
 
+def _normalize_4router_monitor(payload: dict, now: int) -> list[dict]:
+    """Parse public Check CX probes, never treat checks as customer requests."""
+    timelines = payload.get("providerTimelines")
+    stats = payload.get("availabilityStats")
+    if not isinstance(timelines, list) or not isinstance(stats, dict) or len(timelines) > MAX_MODELS:
+        raise ValueError("4router 监控目录格式未知")
+    rows = []
+    statuses = {"operational": ("healthy", "正常"), "degraded": ("warning", "波动"),
+                "failed": ("error", "异常"), "error": ("error", "异常")}
+    for timeline in timelines:
+        if not isinstance(timeline, dict) or not isinstance(timeline.get("latest"), dict):
+            continue
+        latest = timeline["latest"]
+        model, name = _text(latest.get("model"), 200), _text(latest.get("name"), 120)
+        if not model or not name:
+            continue
+        try:
+            checked = datetime.fromisoformat(_text(latest.get("checkedAt"), 50).replace("Z", "+00:00"))
+            updated = int(checked.timestamp()) if checked.tzinfo else None
+        except (ValueError, OverflowError, OSError):
+            updated = None
+        status, label = statuses.get(latest.get("status"), ("unknown", "未知"))
+        if updated is None or not -30 <= now - updated <= 600:
+            status, label = "unknown", "探测时间过旧或未知"
+        windows = stats.get(timeline.get("id"), []) if isinstance(timeline.get("id"), str) else []
+        week = [x for x in windows if isinstance(x, dict) and x.get("period") == "7d"] if isinstance(windows, list) else []
+        count, rate = None, None
+        if len(week) == 1:
+            total, normal = week[0].get("totalChecks"), week[0].get("operationalCount")
+            if type(total) is int and type(normal) is int and 0 <= normal <= total <= 10**8:
+                count = total
+                rate = round(normal * 100 / total, 2) if total else None
+        rows.append({"model_name": model, "group": name,
+                     "status": status, "label": label,
+                     "success_rate": rate, "probe_checks": count, "total_requests": None,
+                     "sample_kind": "probe", "sample_sufficient": bool(count),
+                     "latency_ms": _nonnegative(latest.get("latencyMs")), "average_use_time_sec": None,
+                     "updated_at": updated, "time_window": "近7天探测",
+                     "source": "4router 公开探测（探测名称匹配）"})
+    if timelines and not rows:
+        raise ValueError("4router 监控目录没有有效探测条目")
+    return rows
+
+
 async def _load_monitor(provider: dict, force: bool = False) -> dict:
     provider_id = provider["id"]
     monitor_type = provider.get("monitor_type")
@@ -823,6 +868,10 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
                             "source": provider["name"] + "公开模型监控",
                         })
                     result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
+            elif monitor_type == "4router":
+                payload = await _read_public_json("https://status.4router.net/api/dashboard?trendPeriod=7d")
+                rows = _normalize_4router_monitor(payload, now)
+                result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
             elif monitor_type == "apistar":
                 payload = await _read_public_json("https://channels.apistar.com.cn/status.json")
                 rows = []
@@ -872,7 +921,11 @@ def _monitor_match_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text)
 
 
-def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict]) -> dict | None:
+def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict], group: str | None = None) -> dict | None:
+    if provider_id == "4router":
+        # Probe name is only a naming match, not independent proof of group access.
+        exact = [r for r in monitor_rows if r.get("model_name") == model_name and r.get("group") == group]
+        return exact[0] if len(exact) == 1 else None
     candidates = []
     exact = []
     wanted = _text(model_name, 220).casefold()
@@ -1001,7 +1054,7 @@ async def build_catalog(force: bool = False) -> dict:
                             fresh=result["status"] == "ok" and time.time() - (result.get("fetched_at") or 0) <= CACHE_SECONDS,
                         )
                     row["configured_routes"].append(route_copy)
-                row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows)
+                row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows, row["group"])
             if provider["id"] == "jumeng" and not rows and monitor_rows:
                 rows = _monitor_only_rows(provider, monitor_rows, configured_by_origin.get(origin, set()))
             for row in rows:
