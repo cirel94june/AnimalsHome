@@ -84,17 +84,30 @@
     $('groupFilter').value = state.groupFilter;
   }
   function declarationOptions(row, route) {
-    // All fresh exact model/group candidates, independent of price rank, search and filters.
-    const options = new Map();
-    const ambiguous = new Set();
+    // A route-wide choice can originate from any configured model on that route.
+    // Model-only fallback must still match this exact model and internal key.
+    const options = new Map(), ambiguous = new Set();
     for (const candidate of state.models) {
-      if (candidate.provider_id !== row.provider_id || candidate.model_name !== row.model_name) continue;
+      if (candidate.provider_id !== row.provider_id) continue;
       for (const r of candidate.configured_routes || []) {
         const a = r.group_association;
-        if (r.route_id !== route.route_id || r.model_key !== route.model_key || !(a?.route_ticket || a?.ticket) || (a.status === 'owner_declared' && a.scope === 'route')) continue;
-        if (options.has(candidate.group)) ambiguous.add(candidate.group);
+        if (r.route_id !== route.route_id || !(a?.route_ticket || a?.ticket)) continue;
         const scope = a.route_ticket ? 'route' : 'model';
-        options.set(candidate.group,{provider_id:row.provider_id,group:candidate.group,route_id:route.route_id,model_key:route.model_key,model_name:row.model_name,ticket:a.route_ticket || a.ticket,clear:false,scope,coverage:a.route_coverage,total:a.route_total,legacy:a.legacy_groups || []});
+        if (scope === 'model' && (candidate.model_name !== row.model_name || r.model_key !== route.model_key)) continue;
+        if (a.status === 'owner_declared' && a.scope === 'route') continue;
+        const action = {provider_id:row.provider_id,group:candidate.group,route_id:route.route_id,
+          model_key:r.model_key,model_name:candidate.model_name,ticket:a.route_ticket || a.ticket,
+          clear:false,scope,coverage:a.route_coverage,total:a.route_total,legacy:a.legacy_groups || [],
+          routeName:route.route_name || route.route_id};
+        const old = options.get(candidate.group);
+        if (!old || (old.scope === 'model' && scope === 'route')) {
+          options.set(candidate.group,action);
+        } else if (old.scope === 'model' && scope === 'model') {
+          ambiguous.add(candidate.group);
+        } else if (old.scope === 'route' && scope === 'route' &&
+                    (old.coverage !== action.coverage || old.total !== action.total)) {
+          ambiguous.add(candidate.group);
+        }
       }
     }
     for (const group of ambiguous) options.delete(group);
@@ -153,7 +166,7 @@
           associationHtml = '<div class="market-route-meta">' + esc(labels[association.status] || '分组待确认') + '</div>';
           if ((association.ticket || association.route_ticket) && association.status === 'owner_declared') {
             const scope = association.scope === 'route' ? 'route' : 'model';
-            const action = {provider_id:first.provider_id,group:first.group,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:scope === 'route' ? association.route_ticket : association.ticket,clear:true,scope};
+            const action = {provider_id:first.provider_id,group:first.group,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:scope === 'route' ? association.route_ticket : association.ticket,clear:true,scope,routeName:route.route_name || route.route_id};
             if (action.ticket) {
             const index = state.declarationActions.push(action) - 1;
             associationHtml += '<button type="button" class="market-declare" data-declaration-index="' + index + '">' + (scope === 'route' ? '撤销整条线路登记' : '撤销分组登记') + '</button>';
@@ -161,7 +174,7 @@
           }
           const choices = declarationOptions(first,route);
           if (choices.length) {
-            const options = choices.map(action=>'<option value="' + (state.declarationActions.push(action)-1) + '">' + esc(action.group + (action.scope === 'route' ? ' · 整条线路 ' + action.coverage + '/' + action.total + ' 个模型有该组报价' : ' · 仅此模型')) + '</option>').join('');
+            const options = choices.map(action=>'<option value="' + (state.declarationActions.push(action)-1) + '">' + esc(action.group + (action.scope === 'route' ? ' · 整条线路 ' + action.coverage + '/' + action.total + ' 个模型列在该组' : ' · 仅此模型')) + '</option>').join('');
             const legacy = association.legacy_groups || [];
             const note = legacy.length ? '<div class="market-route-meta">旧逐模型登记：' + esc(legacy.join('、')) + '。统一登记后以新记录为准；旧记录保留。</div>' : '';
             associationHtml += '<div class="market-group-choice">' + note + '<label>这条线路实际使用的分组<select aria-label="实际使用的分组" data-group-choice><option value="">请选择实际分组（不默认当前报价）</option>' + options + '</select></label><button type="button" class="market-declare" data-group-submit disabled>保存所选分组</button></div>';
@@ -346,13 +359,13 @@
     if (choice === '') return;
     const action = checking ? state.directoryActions[Number(button.dataset.directoryIndex)] : state.declarationActions[Number(choice === null ? button.dataset.declarationIndex : choice)];
     if (!action) return;
-    const scopeNote = action.scope === 'route' ? '整条线路登记，仅在站方确实列出该组报价的模型上显示对应关系。' + (action.clear ? '撤销后不会恢复旧逐模型登记。' : '当前 ' + action.coverage + '/' + action.total + ' 个模型有该组报价，旧逐模型记录将不再生效。') : '仅此模型。';
-    const question = checking ? '使用本机已保存的 Key 向当前相同站点查询模型目录？只发目录 GET 请求，不发送聊天内容、不切换线路，也不证明分组权限或余额。' : action.clear ? '撤销分组登记？' + scopeNote : '确认把线路「' + action.route_id + '」的模型「' + action.model_name + '」登记为你选择的「' + action.group + '」？\n' + scopeNote + '\n此选择与当前报价卡无关，只登记对应关系，不会调用模型、换线路或证明权限。';
+    const scopeNote = action.scope === 'route' ? '整条线路登记，仅在站方确实列出该组的模型上显示对应关系；未公布倍率仍无可比报价。' + (action.clear ? '撤销后不会恢复旧逐模型登记。' : '当前 ' + action.coverage + '/' + action.total + ' 个模型列在该组，旧逐模型记录将不再生效。') : '仅此模型。';
+    const question = checking ? '使用本机已保存的 Key 向当前相同站点查询模型目录？只发目录 GET 请求，不发送聊天内容、不切换线路，也不证明分组权限或余额。' : action.clear ? '撤销分组登记？' + scopeNote : '确认把线路「' + (action.routeName || action.route_id) + '」' + (action.scope === 'route' ? '整体' : '的模型「' + action.model_name + '」') + '登记为你选择的「' + action.group + '」？\n' + scopeNote + '\n此选择与当前报价卡无关，只登记对应关系，不会调用模型、换线路或证明权限。';
     if (!window.confirm(question)) return;
     declarationBusy = true; button.disabled = true;
     $('refreshButton').disabled = true;
     try {
-      const {coverage,total,legacy,...body} = action;
+      const {coverage,total,legacy,routeName,...body} = action;
       const response = await fetch(checking ? '/api/model-market/directory-check' : '/api/model-market/group-declaration', {
         method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)
       });

@@ -318,6 +318,10 @@ def test_market_route_group_selection_is_independent_of_cheapest_card():
                          "group_association":{"status":"unassigned","scope":"model",
                            "route_ticket":"route-"+group,"route_coverage":coverage,"route_total":3,
                            "legacy_groups":["Claude-特惠","Claude-标准"]}}]})
+    rows.append({**base,"id":"Sonnet|纯享","model_name":"claude-sonnet-4-6","group":"Claude-纯享","group_ratio":1.35,
+                 "configured_routes":[{"route_id":"r","route_name":"我的标准线路","model_key":"sonnet",
+                     "group_association":{"status":"unassigned","scope":"model","route_ticket":"route-纯享",
+                                          "route_coverage":1,"route_total":3}}]})
     fixture={"providers":[{"id":"shuaiapi","name":"帅API","status":"ok","monitor_status":"not_integrated"}],"models":rows}
     with pw.sync_playwright() as p:
         browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
@@ -348,8 +352,9 @@ def test_market_route_group_selection_is_independent_of_cheapest_card():
         page.locator("#groupFilter").select_option(label="帅API · Claude-特惠")
         choice=cheap.get_by_label("实际使用的分组")
         assert choice.input_value()==""
+        assert "Claude-纯享 · 整条线路 1/3 个模型列在该组" in choice.inner_text()
         assert cheap.get_by_role("button",name="保存所选分组").is_disabled()
-        choice.select_option(label="Claude-标准 · 整条线路 2/3 个模型有该组报价")
+        choice.select_option(label="Claude-标准 · 整条线路 2/3 个模型列在该组")
         confirmation=[]
         def accept(dialog):
             confirmation.append(dialog.message)
