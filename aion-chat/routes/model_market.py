@@ -26,8 +26,8 @@ router = APIRouter()
 PROVIDERS = (
     {"id": "dzzi", "name": "大肘子", "base": "https://api.dzzi.ai", "price_url": "https://api.dzzi.ai/pricing", "monitor_url": "https://status.dzzi.ai", "pricing_api": "https://api.dzzi.ai/api/pricing", "monitor_type": "dzzi"},
     {"id": "jiushi", "name": "玖时", "base": "https://api.jiushi.xin", "price_url": "https://api.jiushi.xin/pricing", "monitor_url": "https://monitor.jiushi.xin/embed.html", "pricing_api": "https://api.jiushi.xin/api/pricing", "monitor_type": "embed", "monitor_base": "https://monitor.jiushi.xin"},
-    {"id": "ebutterfly", "name": "电子蝴蝶", "base": "https://api.ebutterfly.cc", "price_url": "https://api.ebutterfly.cc/pricing", "monitor_url": "https://status.ebutterfly.cc", "pricing_api": "https://api.ebutterfly.cc/api/pricing"},
-    {"id": "selart", "name": "赛艺", "base": "https://open.selart.cc", "price_url": "https://open.selart.cc/pricing", "monitor_url": "https://sub.selart.cc/", "pricing_api": "https://open.selart.cc/api/pricing"},
+    {"id": "ebutterfly", "name": "电子蝴蝶", "base": "https://api.ebutterfly.cc", "price_url": "https://api.ebutterfly.cc/pricing", "monitor_url": "https://status.ebutterfly.cc", "pricing_api": "https://api.ebutterfly.cc/api/pricing", "monitor_type": "embed", "monitor_base": "https://status.ebutterfly.cc"},
+    {"id": "selart", "name": "赛艺", "base": "https://open.selart.cc", "price_url": "https://open.selart.cc/pricing", "monitor_url": "https://sub.selart.cc/", "pricing_api": "https://open.selart.cc/api/pricing", "monitor_type": "embed", "monitor_base": "https://sub.selart.cc"},
     {"id": "cc-coding", "name": "Model Proxy（原cc-coding）", "base": "https://modelrouter.fun", "price_url": "https://modelrouter.fun/pricing", "monitor_url": "https://modelrouter.fun/pricing", "pricing_api": "https://modelrouter.fun/api/pricing"},
     {"id": "kbq", "name": "空悲切", "base": "https://xn--vduyey89e.com", "price_url": "https://xn--vduyey89e.com/pricing", "monitor_url": "https://kbq-model-status.sharkielab.com/model-status", "pricing_api": "https://xn--vduyey89e.com/api/pricing"},
     {"id": "ekan8", "name": "Ekan8", "base": "https://api2.ekan8.com", "price_url": "https://api2.ekan8.com/pricing", "monitor_url": "https://model.ekan8.com/embed.html", "pricing_api": "https://api2.ekan8.com/api/pricing", "monitor_type": "embed", "monitor_base": "https://model.ekan8.com"},
@@ -38,11 +38,11 @@ PROVIDERS = (
     {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "https://status.4router.net", "pricing_api": "https://4router.net/api/pricing", "monitor_type": "4router"},
     {"id": "55", "name": "55", "base": "https://api.55.al", "price_url": "https://api.55.al/pricing", "monitor_url": "https://api.55.al/pricing", "pricing_api": "https://api.55.al/api/pricing"},
     {"id": "jumeng", "name": "聚梦", "base": "https://api.jumengai.net", "price_url": "https://api.jumengai.net/pricing", "monitor_url": "https://api.jumengai.net/model-status", "initial_status": "auth", "monitor_type": "jumeng"},
-    {"id": "jixiang", "name": "即享", "base": "https://cn.jixiangai.xyz", "price_url": "https://cn.jixiangai.xyz/pricing", "monitor_url": "http://online.jixiangai.xyz", "pricing_api": "https://cn.jixiangai.xyz/api/pricing"},
+    {"id": "jixiang", "name": "即享", "base": "https://cn.jixiangai.xyz", "price_url": "https://cn.jixiangai.xyz/pricing", "monitor_url": "https://online.jixiangai.xyz", "pricing_api": "https://cn.jixiangai.xyz/api/pricing", "monitor_type": "jixiang_logs"},
     {"id": "xingya", "name": "星芽", "base": "https://xingya.site", "price_url": "https://xingya.site/pricing", "monitor_url": "https://xingya.site/pricing", "pricing_api": "https://xingya.site/api/pricing"},
     {"id": "apistar", "name": "星辰", "base": "https://api1.apistar.com.cn", "price_url": "https://api1.apistar.com.cn/pricing", "monitor_url": "https://channels.apistar.com.cn", "initial_status": "auth", "monitor_type": "apistar"},
     {"id": "micu", "name": "米醋", "base": "https://www.micuapi.ai", "price_url": "https://www.micuapi.ai/pricing", "monitor_url": "https://www.micuapi.ai/monitoring", "initial_status": "auth"},
-    {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "not_found"},
+    {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "auth", "monitor_type": "timi_probe"},
     {"id": "switchbase", "name": "Switchbase", "base": "https://switchbase.vip", "price_url": "https://switchbase.vip/pricing", "monitor_url": "https://switchbase.vip/pricing", "initial_status": "auth"},
     {"id": "shuaiapi", "name": "帅API", "base": "https://api.shuaiapi.com", "price_url": "https://api.shuaiapi.com/pricing", "monitor_url": "https://api.shuaiapi.com/performance", "pricing_api": "https://api.shuaiapi.com/api/pricing"},
 )
@@ -698,7 +698,7 @@ def _monitor_status(raw: str) -> tuple[str, str]:
     return mapping.get(value, ("unknown", "未知"))
 
 
-def _normalize_4router_monitor(payload: dict, now: int) -> list[dict]:
+def _normalize_4router_monitor(payload: dict, now: int, source_name: str = "4router") -> list[dict]:
     """Parse public Check CX probes, never treat checks as customer requests."""
     timelines = payload.get("providerTimelines")
     stats = payload.get("availabilityStats")
@@ -736,9 +736,51 @@ def _normalize_4router_monitor(payload: dict, now: int) -> list[dict]:
                      "sample_kind": "probe", "sample_sufficient": bool(count),
                      "latency_ms": _nonnegative(latest.get("latencyMs")), "average_use_time_sec": None,
                      "updated_at": updated, "time_window": "近7天探测",
-                     "source": "4router 公开探测（探测名称匹配）"})
-    if timelines and not rows:
-        raise ValueError("4router 监控目录没有有效探测条目")
+                     "source": source_name + " 公开探测（探测名称匹配）"})
+    if not rows:
+        raise ValueError("公开监控目录没有有效探测条目")
+    return rows
+
+
+def _normalize_jixiang_logs(payload: dict, now: int) -> list[dict]:
+    """Published log statistics, not probes or per-key entitlement evidence."""
+    items = payload.get("models")
+    window = payload.get("window_minutes")
+    collected = _nonnegative(payload.get("collected_at"))
+    if (payload.get("metric_source") != "logs" or not isinstance(items, list)
+            or len(items) > MAX_MODELS or type(window) is not int or not 1 <= window <= 1440):
+        raise ValueError("即享监控日志格式或统计口径未知")
+    fresh = collected is not None and -30 <= now - collected <= 600
+    rows = []
+    statuses = {"available": ("healthy", "正常"), "unavailable": ("error", "异常")}
+    for item in items:
+        if not isinstance(item, dict) or item.get("count_source") != "logs":
+            continue
+        model = _text(item.get("model"), 200)
+        if not model:
+            continue
+        total, normal = item.get("calls"), item.get("successes")
+        valid = type(total) is int and type(normal) is int and 0 <= normal <= total <= 10**8
+        count = total if valid else None
+        rate = round(normal * 100 / total, 2) if valid and total else None
+        status, label = statuses.get(_text(item.get("current_status"), 40), ("unknown", "未知"))
+        if not fresh:
+            status, label = "unknown", "日志采集时间过旧或未知"
+        group = _text(item.get("group"), 120)
+        p50 = _nonnegative(item.get("response_p50"))
+        first = _nonnegative(item.get("first_token_p50"))
+        rows.append({"model_name": model, "group": group or "跨分组日志汇总",
+                     "exact_billing_group": group or None,
+                     "status": status, "label": label,
+                     "success_rate": rate, "total_requests": count,
+                     "sample_sufficient": bool(count),
+                     "latency_ms": p50 * 1000 if p50 is not None else None,
+                     "first_token_p50_ms": first * 1000 if first is not None else None,
+                     "average_use_time_sec": None, "updated_at": collected,
+                     "time_window": str(window) + "分钟日志",
+                     "source": "即享公开调用日志"})
+    if not rows:
+        raise ValueError("即享未返回有效调用日志")
     return rows
 
 
@@ -868,9 +910,15 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
                             "source": provider["name"] + "公开模型监控",
                         })
                     result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
-            elif monitor_type == "4router":
-                payload = await _read_public_json("https://status.4router.net/api/dashboard?trendPeriod=7d")
-                rows = _normalize_4router_monitor(payload, now)
+            elif monitor_type in ("4router", "timi_probe"):
+                url = ("https://status.4router.net/api/dashboard?trendPeriod=7d" if monitor_type == "4router"
+                       else "https://status.timicc.com/api/dashboard?trendPeriod=7d")
+                payload = await _read_public_json(url)
+                rows = _normalize_4router_monitor(payload, now, provider["name"])
+                result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
+            elif monitor_type == "jixiang_logs":
+                payload = await _read_public_json("https://online.jixiangai.xyz/api/status")
+                rows = _normalize_jixiang_logs(payload, now)
                 result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
             elif monitor_type == "apistar":
                 payload = await _read_public_json("https://channels.apistar.com.cn/status.json")
@@ -899,6 +947,9 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
                           "source_updated_at": _number(payload.get("updated_at"))}
             else:
                 result = {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": ""}
+        # Empty upstream payloads are not evidence of a working live source.
+        if result.get("status") == "ok" and not result.get("rows"):
+            raise ValueError("公开监控暂未返回有效条目")
         _monitor_cache[provider_id] = result
         return result
     except Exception as error:
@@ -922,10 +973,17 @@ def _monitor_match_key(value: str) -> str:
 
 
 def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict], group: str | None = None) -> dict | None:
-    if provider_id == "4router":
+    if provider_id in ("4router", "timi"):
         # Probe name is only a naming match, not independent proof of group access.
         exact = [r for r in monitor_rows if r.get("model_name") == model_name and r.get("group") == group]
         return exact[0] if len(exact) == 1 else None
+    if provider_id == "jixiang":
+        # Prefer exact group rows; use one model-wide aggregate only when unambiguous.
+        matching = [r for r in monitor_rows if r.get("model_name") == model_name]
+        exact = [r for r in matching if r.get("exact_billing_group") == group and group]
+        aggregate = [r for r in matching if not r.get("exact_billing_group")]
+        selected = exact or aggregate
+        return selected[0] if len(selected) == 1 else None
     candidates = []
     exact = []
     wanted = _text(model_name, 220).casefold()
@@ -949,7 +1007,7 @@ def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict], 
 
 def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_models: set[str]) -> list[dict]:
     rows = []
-    if provider["id"] != "jumeng":
+    if provider["id"] not in ("jumeng", "selart", "timi"):
         return rows
     seen = set()
     for item in monitor_rows:
@@ -965,7 +1023,8 @@ def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_mode
             "id": provider["id"] + "|monitor|" + model_name + "|" + group,
             "provider_id": provider["id"], "provider": provider["name"],
             "model_name": model_name, "group": group, "group_ratio": None,
-            "group_description": "", "group_listed": None, "auto_group": False,
+            "group_description": "监控目录名称，非已验证的计费分组" if provider["id"] in ("selart", "timi") else "",
+            "group_listed": None, "auto_group": False,
             "quota_type": item.get("quota_type") if type(item.get("quota_type")) is int else None,
             "model_ratio": None, "model_price": None, "completion_ratio": None,
             "cache_ratio": None, "create_cache_ratio": None, "billing_mode": "",
@@ -1055,7 +1114,7 @@ async def build_catalog(force: bool = False) -> dict:
                         )
                     row["configured_routes"].append(route_copy)
                 row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows, row["group"])
-            if provider["id"] == "jumeng" and not rows and monitor_rows:
+            if not rows and monitor_rows:
                 rows = _monitor_only_rows(provider, monitor_rows, configured_by_origin.get(origin, set()))
             for row in rows:
                 if row.get("monitor"):
