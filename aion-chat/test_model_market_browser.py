@@ -38,6 +38,8 @@ def test_market_page_search_and_configured_filter():
         page.add_script_tag(content=js)
         page.locator(".market-card").first.wait_for()
         assert page.locator(".market-card").count()==2
+        assert page.locator("#providerCount").inner_text() == "2/2"
+        assert page.locator("#monitorCount").inner_text() == "1/2"
         assert "空悲切" in page.locator(".market-card").first.inner_text()
         assert page.locator("#priceSort").input_value()=="comparison-asc"
         assert "¥1.25" in page.locator(".market-comparison-cost").first.inner_text()
