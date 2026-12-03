@@ -70,6 +70,7 @@
   function renderResults() {
     const rows = filteredRows();
     const cards = rows.map(row => [row]);
+    state.declarationActions = [];
     $('resultCount').textContent = rows.length + ' 条线路报价';
     $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '每条卡片代表一个站点＋模型 ID＋分组；先确认配置与权限，再比较公开报价与本机用量记录。未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
@@ -109,9 +110,20 @@
         }
         if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
         else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
-        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div></div>';
+        const association = route.group_association;
+        let associationHtml = '';
+        if (association) {
+          const labels = {unassigned:'分组待确认',owner_declared:'已登记为此分组（未核实权限）',identity_changed:'地址、凭据或模型已改变，旧关联待确认',declared_elsewhere:'已登记其他分组：' + (association.group || '')};
+          associationHtml = '<div class="market-route-meta">' + esc(labels[association.status] || '分组待确认') + '</div>';
+          if (association.ticket) {
+            const action = {provider_id:first.provider_id,group:first.group,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:association.ticket,clear:association.status === 'owner_declared'};
+            const index = state.declarationActions.push(action) - 1;
+            associationHtml += '<button type="button" class="market-declare" data-declaration-index="' + index + '">' + (action.clear ? '撤销分组登记' : '登记此分组') + '</button>';
+          }
+        }
+        return '<div class="market-route-entry"><div class="market-route-title">' + esc(route.route_name || route.route_id) + ' <span>' + esc(route.route_scope || '本机线路') + '</span></div><div class="market-route-meta">内部模型键：' + esc(route.model_key) + ' · ' + (route.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容') + '</div><div class="market-route-meta">' + esc(activityText) + '</div>' + associationHtml + '</div>';
       }).join('') : (first.configured ? '<div class="market-route-meta">本机存在同名配置，但无法解析到具体线路。</div>' : '<div class="market-route-meta">本机尚未配置这个站点与模型 ID。</div>');
-      const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；线路配置不包含分组授权信息，因此当前分组仍未验证。正常结束率只表示调用流正常收尾，不评价回答质量；历史用量按内部模型键统计，不代表本分组实测。</div></div>';
+      const routePanel = '<div class="market-route-details">' + routeDetails + '<div class="market-route-caveat">匹配范围仅为站点地址 + 上游模型 ID；分组登记仅表示主人确认对应关系，不验证权限或余额；角色专属线路不开放此操作。历史用量按原线路 ID 和内部模型键统计，可能包含旧地址或旧凭据，不代表当前分组实测或回答质量。</div></div>';
       const estimate = metricValue(first, 'comparison', state.currency);
       const costPanel = '<div class="market-comparison-cost"><span>100次请求参考费用</span><strong>' + esc(estimate === null ? '暂不能估算' : money(estimate,state.currency)) + '</strong><small>' + (estimate === null ? '当前口径报价或所需费率不完整' : state.comparisonMode === 'cached' ? '按共同缓存结构估算' : '按共同文本用量，不计缓存') + '</small></div>';
       const groups = groupRows.map(row => {
@@ -261,6 +273,29 @@
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
+  let declarationBusy = false;
+  $('marketResults').addEventListener('click', async e => {
+    const button = e.target.closest('button[data-declaration-index]');
+    if (!button || state.busy || declarationBusy) return;
+    const action = state.declarationActions[Number(button.dataset.declarationIndex)];
+    if (!action) return;
+    const question = action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
+    if (!window.confirm(question)) return;
+    declarationBusy = true; button.disabled = true;
+    try {
+      const response = await fetch('/api/model-market/group-declaration', {
+        method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(action)
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(()=>({}));
+        throw new Error(typeof payload.detail === 'string' ? payload.detail : '登记失败（HTTP '+response.status+'）');
+      }
+      await load(false);
+    } catch (error) {
+      $('marketError').textContent = error.message || '登记失败，请刷新重试';
+      $('marketError').hidden = false;
+    } finally { declarationBusy = false; button.disabled = false; }
+  });
   $('showMore').addEventListener('click', () => { state.shown += 80; renderResults(); });
   $('refreshButton').addEventListener('click', () => load(true));
   load(false);

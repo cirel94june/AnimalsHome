@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import hmac
+import sqlite3
 import re
 import time
 from urllib.parse import urlsplit
@@ -11,8 +13,10 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 import relay_models
+import market_identity
 from config import SETTINGS, SEAT_ROUTES_KEY, normalize_custom_model_routes
 
 router = APIRouter()
@@ -155,6 +159,83 @@ def _configured_route_index() -> dict[tuple[tuple[str, str, int], str], list[dic
     for entries in index.values():
         entries.sort(key=lambda item: (item["route_name"], item["model_key"]))
     return index
+
+
+def _binding_candidates() -> dict[tuple[str, str], tuple[dict, dict]]:
+    """Only unambiguous ordinary routes; never make role-private routes assignable."""
+    from collections import Counter
+    all_routes = [(setting, route) for setting in (SEAT_ROUTES_KEY, "custom_model_routes")
+                  for route in normalize_custom_model_routes(SETTINGS.get(setting))]
+    route_counts = Counter(route["id"] for _, route in all_routes)
+    key_counts = Counter(model["key"] for _, route in all_routes for model in route["models"])
+    result = {}
+    for setting, route in all_routes:
+        for model in route["models"]:
+            if (setting == "custom_model_routes" and not route["id"].startswith("seat_")
+                    and route.get("api_key") and not model["key"].startswith("seat_")
+                    and route_counts[route["id"]] == 1 and key_counts[model["key"]] == 1):
+                result[(route["id"], model["key"])] = (route, model)
+    return result
+
+
+def _concrete_group(row: dict) -> bool:
+    return bool(row.get("group")) and row["group"] not in ("auto", "未注明分组") and row.get("pricing_available") is True
+
+
+def _association(row: dict, provider: dict, route: dict, model: dict, saved: dict | None,
+                 *, fresh: bool) -> dict | None:
+    if _origin_key(route["base_url"]) != _origin_key(provider["base"]) or model["model"] != row["model_name"]:
+        return None
+    if not _concrete_group(row):
+        return None
+    result = market_identity.describe(saved, route, model, provider["id"], row["group"])
+    if fresh:
+        result["ticket"] = market_identity.ticket(route, model, provider["id"], row["group"], market_identity.revision(saved))
+    return result
+
+
+class GroupDeclaration(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=80)
+    group: str = Field(min_length=1, max_length=120)
+    route_id: str = Field(min_length=1, max_length=200)
+    model_key: str = Field(min_length=1, max_length=300)
+    model_name: str = Field(min_length=1, max_length=200)
+    ticket: str = Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)
+    clear: bool = False
+
+
+@router.post("/api/model-market/group-declaration")
+async def declare_group(request: Request, body: GroupDeclaration):
+    _same_origin(request)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "需要 JSON 请求")
+    async with _catalog_lock:
+        provider = next((p for p in PROVIDERS if p["id"] == body.provider_id), None)
+        cached = _provider_cache.get(body.provider_id) or {}
+        # No upstream call or credential use here. Require current public evidence.
+        if (not provider or cached.get("status") != "ok"
+                or time.time() - (cached.get("fetched_at") or 0) > CACHE_SECONDS):
+            raise HTTPException(409, "公开目录已过期，请先刷新")
+        rows = [r for r in cached.get("rows", []) if r.get("model_name") == body.model_name
+                and r.get("group") == body.group and _concrete_group(r)]
+        candidate = _binding_candidates().get((body.route_id, body.model_key))
+        if len(rows) != 1 or candidate is None:
+            raise HTTPException(409, "线路或分组已改变，请刷新")
+        route, model = candidate
+        try:
+            saved = market_identity.read_all().get((body.route_id, body.model_key))
+            association = _association(rows[0], provider, route, model, saved, fresh=True)
+            if association is None or not hmac.compare_digest(association["ticket"], body.ticket):
+                raise HTTPException(409, "线路身份或关联已改变，请刷新")
+            if body.clear and association["status"] != "owner_declared":
+                raise HTTPException(409, "该分组没有当前关联")
+            market_identity.set_binding(route, model, provider["id"], body.group,
+                                        market_identity.revision(saved), clear=body.clear)
+        except market_identity.Conflict:
+            raise HTTPException(409, "关联已改变，请刷新") from None
+        except (sqlite3.Error, OSError):
+            raise HTTPException(503, "分组档案暂不可读写，未确认保存") from None
+        return {"ok": True, "status": "unassigned" if body.clear else "owner_declared"}
 
 
 def _safe_route_activity(activity: dict | None, prices: dict | None = None, usage_module=None) -> dict | None:
@@ -842,6 +923,12 @@ async def build_catalog(force: bool = False) -> dict:
             profile = _comparison_profile(usage_module.summary(7) if usage_module else {})
         except Exception:
             profile = _comparison_profile({})
+        try:
+            declarations = market_identity.read_all()
+            binding_candidates = _binding_candidates()
+        except (sqlite3.Error, OSError):
+            declarations = {}
+            binding_candidates = {}
         providers = []
         models = []
         for provider in PROVIDERS:
@@ -860,6 +947,13 @@ async def build_catalog(force: bool = False) -> dict:
                     route_copy["activity"] = _safe_route_activity(
                         activity, configured_prices.get(route_info["route_id"]), usage_module
                     )
+                    pair = (route_info["route_id"], route_info["model_key"])
+                    candidate = binding_candidates.get(pair)
+                    if candidate:
+                        route_copy["group_association"] = _association(
+                            row, provider, *candidate, declarations.get(pair),
+                            fresh=result["status"] == "ok" and time.time() - (result.get("fetched_at") or 0) <= CACHE_SECONDS,
+                        )
                     row["configured_routes"].append(route_copy)
                 row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows)
             if provider["id"] == "jumeng" and not rows and monitor_rows:

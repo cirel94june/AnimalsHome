@@ -50,7 +50,7 @@ def test_market_page_search_and_configured_filter():
         assert "我的空悲切线路" in page.locator(".market-card").first.inner_text()
         assert "内部模型键：my-opus" in page.locator(".market-card").first.inner_text()
         assert "正常结束 5" in page.locator(".market-card").first.inner_text()
-        assert "当前分组仍未验证" in page.locator(".market-card").first.inner_text()
+        assert "不验证权限或余额" in page.locator(".market-card").first.inner_text()
         assert "小本本单价估算 ¥0.0066（按量）" in page.locator(".market-card").first.inner_text()
         assert "HTTP 状态错误 1" in page.locator(".market-card").first.inner_text()
         page.locator("#statusFilter").select_option("warning")

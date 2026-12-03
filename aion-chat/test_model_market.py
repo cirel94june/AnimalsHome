@@ -398,3 +398,79 @@ def test_comparison_catalog_prices_current_not_stale_and_keeps_unknown_group(mon
     assert result["models"][0]["comparison_quote"] == {"cny": {"plain": 1}}
     assert result["models"][1]["comparison_quote"] == {}
     assert not result["models"][0]["configured"]
+
+
+def test_group_declaration_endpoint_requires_current_exact_route_and_catalog(monkeypatch, tmp_path):
+    import time
+    import market_identity as identity
+    monkeypatch.setattr(identity, "DB", tmp_path / "identity.db")
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    model = {"key": "my-opus", "model": "claude-opus-4-6"}
+    route = {"id": "route-a", "name": "my relay", "base_url": provider["base"] + "/v1",
+             "api_key": "test-key-not-for-browser", "models": [model]}
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [route]})
+    row = {"model_name": model["model"], "group": "standard", "pricing_available": True}
+    other = {**row, "group": "cheap"}
+    cache = {provider["id"]: {"status": "ok", "fetched_at": int(time.time()), "rows": [row, other]}}
+    monkeypatch.setattr(market, "_provider_cache", cache)
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    app = FastAPI()
+    app.include_router(market.router)
+    headers = {"X-AH-Request": "1", "Sec-Fetch-Site": "same-origin"}
+    client = TestClient(app)
+    def association(r=row):
+        candidate = market._binding_candidates()[("route-a", "my-opus")]
+        return market._association(r, provider, *candidate,
+                                   identity.read_all().get(("route-a", "my-opus")), fresh=True)
+    def body(r=row, **kw):
+        return {"provider_id": provider["id"], "group": r["group"], "route_id": "route-a",
+                "model_key": model["key"], "model_name": model["model"], "ticket": association(r)["ticket"], **kw}
+    url = "/api/model-market/group-declaration"
+    assert not identity.DB.exists()
+    initial = body()
+    assert not identity.DB.exists()
+    assert client.post(url, json=initial).status_code == 403
+    assert client.post(url, json={**initial, "group": "cheap"}, headers=headers).status_code == 409
+    assert client.post(url, json=initial, headers=headers).json() == {"ok": True, "status": "owner_declared"}
+    assert association()["status"] == "owner_declared"
+    assert association(other)["status"] == "declared_elsewhere"
+    assert "test-key-not-for-browser" not in repr(identity.read_all())
+    assert "signature" not in association() and "salt" not in association()
+    assert client.post(url, json=initial, headers=headers).status_code == 409
+    previous = body()
+    route["api_key"] = "replacement-key"
+    assert association()["status"] == "identity_changed"
+    assert client.post(url, json=previous, headers=headers).status_code == 409
+    assert client.post(url, json=body(other), headers=headers).status_code == 200
+    assert association(other)["status"] == "owner_declared"
+    route["base_url"] = provider["base"] + "/other"
+    assert association(other)["status"] == "identity_changed"
+    assert client.post(url, json=body(other), headers=headers).status_code == 200
+    assert client.post(url, json=body(other, clear=True), headers=headers).status_code == 200
+    assert association(other)["status"] == "unassigned"
+    # Restore the original credential/config: an old pre-declaration ticket
+    # must still be rejected after revocation.
+    route["api_key"] = "test-key-not-for-browser"
+    route["base_url"] = provider["base"] + "/v1"
+    assert client.post(url, json=initial, headers=headers).status_code == 409
+    route["base_url"] = "https://new-site.example/v1"
+    assert association(other) is None
+    route["base_url"] = provider["base"] + "/v1"
+    cache[provider["id"]]["fetched_at"] = 1
+    assert client.post(url, json=body(), headers=headers).status_code == 409
+
+
+def test_group_binding_rejects_case_aliases_and_private_routes(monkeypatch):
+    provider = market.PROVIDERS[0]
+    route = {"id": "a", "base_url": provider["base"] + "/v1", "api_key": "fixture",
+             "models": [{"key":"m", "model":"Opus"}]}
+    row = {"model_name":"opus", "group":"standard", "pricing_available": True}
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes":[route]})
+    candidate = market._binding_candidates()[("a", "m")]
+    assert market._association(row, provider, *candidate, None, fresh=True) is None
+    row["model_name"] = "Opus"
+    assert market._association({**row, "group":"auto"}, provider, *candidate, None, fresh=True) is None
+    assert market._association(row, provider, *candidate, None, fresh=False) == {"status":"unassigned"}
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes":[route], "seat_model_routes":[
+        {**route, "id":"seat_test"}]})
+    assert market._binding_candidates() == {}
