@@ -32,12 +32,42 @@ def _digest(secret: bytes, route: dict, model: dict) -> str:
     return hmac.new(secret, _identity(route, model), hashlib.sha256).hexdigest()
 
 
-def ticket(route: dict, model: dict, provider_id: str, group: str, revision: str) -> str:
-    # Browser gets only a process-local MAC, bound to the exact candidate and
-    # last saved declaration revision. It cannot be used to call a provider.
-    payload = json.dumps([_digest(_SESSION, route, model), provider_id, group, revision],
+TICKET_TTL_SECONDS = 600
+
+
+def _ticket_mac(route: dict, model: dict, provider_id: str, group: str,
+                revision: str, issued_at: int) -> str:
+    payload = json.dumps([_digest(_SESSION, route, model), provider_id, group,
+                          revision, issued_at],
                          ensure_ascii=False, separators=(",", ":")).encode()
     return hmac.new(_SESSION, payload, hashlib.sha256).hexdigest()
+
+
+def ticket(route: dict, model: dict, provider_id: str, group: str, revision: str) -> str:
+    # The browser receives a signed, expiring receipt. No key or identity
+    # digest is returned; the signature cannot authorize an upstream call.
+    issued_at = int(time.time())
+    return f"{issued_at:x}.{_ticket_mac(route, model, provider_id, group, revision, issued_at)}"
+
+
+def verify_ticket(route: dict, model: dict, provider_id: str, group: str,
+                  revision: str, supplied: str) -> bool:
+    # Even if the service stays up for months, a copied receipt expires.
+    try:
+        stamp, signature = supplied.split(".", 1)
+        if not (1 <= len(stamp) <= 16 and len(signature) == 64):
+            return False
+        if any(c not in "0123456789abcdef" for c in stamp + signature):
+            return False
+        issued_at = int(stamp, 16)
+        age = int(time.time()) - issued_at
+        if age < -30 or age > TICKET_TTL_SECONDS:
+            return False
+        return hmac.compare_digest(
+            signature, _ticket_mac(route, model, provider_id, group, revision, issued_at)
+        )
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def read_all() -> dict[tuple[str, str], dict]:
