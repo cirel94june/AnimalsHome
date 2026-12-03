@@ -92,8 +92,9 @@
         const hasUsage = activity && Number(activity.requests || 0) > 0;
         let activityText = '近30天暂无调用记录';
         if (activity && healthCount > 0) {
-          const normalRate = (Number(activity.completed || 0) * 100 / healthCount).toFixed(1);
-          activityText = '近30天调用正常结束率 ' + normalRate + '%：正常结束 ' + fmt(activity.completed || 0) + ' · 异常 ' + fmt(activity.failed || 0) + ' · 中断 ' + fmt(activity.interrupted || 0);
+          const settled = Number(activity.completed || 0) + Number(activity.failed || 0);
+          const normalRate = settled > 0 ? (Number(activity.completed || 0) * 100 / settled).toFixed(1) + '%' : '样本不足';
+          activityText = '近30天已结束调用正常率（不含中断） ' + normalRate + '：正常结束 ' + fmt(activity.completed || 0) + ' · 异常 ' + fmt(activity.failed || 0) + ' · 中断 ' + fmt(activity.interrupted || 0);
           const errorLabels = {ProviderErrorMarker:'上游错误提示',TimeoutError:'超时',ReadTimeout:'读取超时',ConnectTimeout:'连接超时',HTTPStatusError:'HTTP 状态错误',RuntimeError:'运行错误',ValueError:'返回数据错误'};
           const errors = Object.entries(activity.error_types || {}).sort((a,b) => Number(b[1])-Number(a[1])).slice(0,3);
           if (errors.length) activityText += ' · 异常类型：' + errors.map(([name,count]) => (errorLabels[name] || name) + ' ' + fmt(count)).join('、');
@@ -106,7 +107,7 @@
           if (Number(activity.cache_write || 0)) activityText += ' · 缓存写 ' + fmt(activity.cache_write);
           if (Number(activity.estimated || 0)) activityText += ' · 估算 ' + fmt(activity.estimated) + ' 次';
           if (!healthCount) activityText += ' · 旧记录没有结果状态';
-          if (Number.isFinite(Number(activity.cost_cny))) activityText += ' · 小本本单价估算 ¥' + fmt(activity.cost_cny) + '（' + (activity.cost_basis === 'call' ? '按次' : '按量') + '）';
+          if (number(activity.cost_cny) !== null && number(activity.cost_cny) >= 0) activityText += ' · 小本本单价估算 ¥' + fmt(activity.cost_cny) + '（' + (activity.cost_basis === 'call' ? '按次' : '按量') + '）';
         }
         if (activity && activity.last_seen) activityText += ' · 最近追踪 ' + date(activity.last_seen);
         else if (activity && activity.last_day) activityText += ' · 最近记账 ' + esc(activity.last_day);
