@@ -186,60 +186,70 @@ def test_market_group_declaration_actions():
         page.add_script_tag(content=js)
         cheap = page.get_by_text("cheap", exact=True).locator("xpath=ancestor::article")
         standard = page.get_by_text("standard", exact=True).locator("xpath=ancestor::article")
-        cheap.get_by_role("button", name="登记此分组").wait_for()
+        choose = cheap.get_by_label("实际使用的分组")
+        save = cheap.get_by_role("button", name="保存所选分组")
+        choose.wait_for()
+        assert choose.input_value() == "" and save.is_disabled()
+        # Even on the cheap card, explicitly select standard; no default from sorting.
+        choose.select_option(label="standard · 仅此模型")
         page.once("dialog", lambda dialog: dialog.dismiss())
-        cheap.get_by_role("button", name="登记此分组").click()
+        save.click()
         assert page.evaluate("window.declarations.length") == 0
-
         page.once("dialog", lambda dialog: dialog.accept())
-        cheap.get_by_role("button", name="登记此分组").click()
+        save.click()
         page.wait_for_function("window.declarations.length === 1")
         posted = page.evaluate("window.declarations[0]")
-        assert posted == {"body": {"provider_id": "fixture", "group": "cheap",
+        assert posted == {"body": {"provider_id": "fixture", "group": "standard",
                                    "route_id": "r", "model_key": "m",
                                    "model_name": "claude-opus-4-6",
-                                   "ticket": "receipt-cheap", "clear": False},
+                                   "ticket": "receipt-standard", "clear": False, "scope":"model"},
                           "marker": "1", "credentials": "same-origin"}
-        assert page.locator("#refreshButton").is_disabled(), "refresh must not race a declaration"
+        assert page.locator("#refreshButton").is_disabled()
         assert page.evaluate("window.catalogReads") == 1
         page.evaluate("""() => {
             window.catalog.models[0].configured_routes[0].group_association =
-                {status:'declared_elsewhere', group:'cheap', ticket:'new-standard'};
+                {status:'owner_declared', group:'standard', ticket:'new-standard'};
             window.catalog.models[1].configured_routes[0].group_association =
-                {status:'owner_declared', group:'cheap', ticket:'new-cheap'};
+                {status:'declared_elsewhere', group:'standard', ticket:'new-cheap'};
             window.finishDeclaration(200, {ok:true,status:'owner_declared'});
         }""")
-        cheap.get_by_role("button", name="撤销分组登记").wait_for()
-        assert "已登记其他分组：cheap" in standard.inner_text()
-        assert "未核实权限" in cheap.inner_text()
-        assert page.locator("#refreshButton").is_enabled()
-
+        standard.get_by_role("button", name="撤销分组登记").wait_for()
+        assert "已登记其他分组：standard" in cheap.inner_text()
+        assert "本线路历史不归入此报价组" in cheap.inner_text()
+        assert "未核实权限" in standard.inner_text()
+        page.locator("#onlyRegistered").check()
+        assert page.locator(".market-card").count()==1
+        assert standard.is_visible()
+        page.locator("#onlyRegistered").uncheck()
+        page.locator("#groupFilter").select_option(label="Example relay · cheap")
+        assert page.locator(".market-card").count()==1
+        assert cheap.is_visible()
+        page.locator("#groupFilter").select_option("all")
         page.once("dialog", lambda dialog: dialog.accept())
-        cheap.get_by_role("button", name="撤销分组登记").click()
+        standard.get_by_role("button", name="撤销分组登记").click()
         page.wait_for_function("window.declarations.length === 2")
         assert page.evaluate("window.declarations[1].body.clear") is True
-        assert page.evaluate("window.declarations[1].body.ticket") == "new-cheap"
+        assert page.evaluate("window.declarations[1].body.ticket") == "new-standard"
         page.evaluate("window.finishDeclaration(409, {detail:'线路身份或关联已改变，请刷新'})")
         page.get_by_text("线路身份或关联已改变，请刷新", exact=True).wait_for()
-        assert cheap.get_by_role("button", name="撤销分组登记").is_visible()
+        assert standard.get_by_role("button", name="撤销分组登记").is_visible()
         assert page.locator("#refreshButton").is_enabled()
-        page.evaluate("""() => {
-            window.catalog.models[1].configured_routes[0].group_association.ticket = 'fresh-cheap';
-        }""")
+        page.evaluate("window.catalog.models[0].configured_routes[0].group_association.ticket = 'fresh-standard'")
         page.locator("#refreshButton").click()
         page.wait_for_function("window.catalogReads === 3 && !document.getElementById('refreshButton').disabled")
         page.once("dialog", lambda dialog: dialog.accept())
-        cheap.get_by_role("button", name="撤销分组登记").click()
+        standard.get_by_role("button", name="撤销分组登记").click()
         page.wait_for_function("window.declarations.length === 3")
-        assert page.evaluate("window.declarations[2].body.ticket") == "fresh-cheap"
+        assert page.evaluate("window.declarations[2].body.ticket") == "fresh-standard"
         page.evaluate("""() => {
             for (const row of window.catalog.models) {
                 row.configured_routes[0].group_association = {status:'unassigned',ticket:'cleared-' + row.group};
             }
             window.finishDeclaration(200, {ok:true,status:'unassigned'});
         }""")
-        cheap.get_by_role("button", name="登记此分组").wait_for()
-        assert "分组待确认" in cheap.inner_text()
+        cheap.get_by_role("button", name="保存所选分组").wait_for()
+        assert "实际分组待确认" in cheap.inner_text()
+        assert cheap.get_by_role("button", name="保存所选分组").is_disabled()
         assert not errors, errors
         browser.close()
 
@@ -289,5 +299,78 @@ def test_market_directory_check_requires_confirmation():
         page.get_by_text("本 Key 请求的目录包含此模型 ID",exact=False).wait_for()
         assert "不证明分组、余额或实际调用权限" in page.locator(".market-card").first.inner_text()
         assert page.locator("#refreshButton").is_enabled()
+        assert not errors,errors
+        browser.close()
+
+def test_market_route_group_selection_is_independent_of_cheapest_card():
+    html=(ROOT/"static/model-market.html").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    base={"provider_id":"shuaiapi","provider":"帅API","model_name":"claude-opus-4-6",
+          "quota_type":0,"protocols":["openai"],"pricing_available":True,"configured":True,
+          "price_url":"https://example.com/pricing"}
+    rows=[]
+    for group,price,coverage in (("Claude-特惠",1.8,1),("Claude-标准",4,2)):
+        rows.append({**base,"id":group,"group":group,"group_ratio":price/4,
+                     "price_quote":{"cny":{"input":price,"output":price*5}},
+                     "comparison_quote":{"cny":{"plain":price}},
+                     "configured_routes":[{"route_id":"r","route_name":"我的标准线路","model_key":"opus",
+                         "activity":{"requests":7,"cost_cny":.5},
+                         "group_association":{"status":"unassigned","scope":"model",
+                           "route_ticket":"route-"+group,"route_coverage":coverage,"route_total":3,
+                           "legacy_groups":["Claude-特惠","Claude-标准"]}}]})
+    rows.append({**base,"id":"Sonnet|纯享","model_name":"claude-sonnet-4-6","group":"Claude-纯享","group_ratio":1.35,
+                 "configured_routes":[{"route_id":"r","route_name":"我的标准线路","model_key":"sonnet",
+                     "group_association":{"status":"unassigned","scope":"model","route_ticket":"route-纯享",
+                                          "route_coverage":1,"route_total":3}}]})
+    fixture={"providers":[{"id":"shuaiapi","name":"帅API","status":"ok","monitor_status":"not_integrated"}],"models":rows}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.evaluate("""fixture => {
+            window.catalog=fixture; window.posts=[];
+            window.fetch=async (url, opts={}) => {
+                if(url==='/api/model-market/group-declaration'){
+                    const body=JSON.parse(opts.body);
+                    window.posts.push(body);
+                    for (const row of window.catalog.models) {
+                        row.configured_routes[0].group_association={status:row.group===body.group?'owner_declared':'declared_elsewhere',
+                            scope:'route',group:body.group,route_ticket:'updated-'+row.group,route_coverage:2,route_total:3};
+                    }
+                    return {ok:true,status:200,json:async()=>({ok:true})};
+                }
+                return {ok:true,status:200,json:async()=>structuredClone(window.catalog)};
+            };
+        }""",fixture)
+        page.add_script_tag(content=js)
+        cheap=page.locator(".market-card").first
+        cheap.wait_for()
+        assert "Claude-特惠" in cheap.inner_text()
+        assert "仅同名线路" in cheap.inner_text()
+        page.locator("#groupFilter").select_option(label="帅API · Claude-特惠")
+        choice=cheap.get_by_label("实际使用的分组")
+        assert choice.input_value()==""
+        assert "Claude-纯享 · 整条线路 1/3 个模型列在该组" in choice.inner_text()
+        assert cheap.get_by_role("button",name="保存所选分组").is_disabled()
+        choice.select_option(label="Claude-标准 · 整条线路 2/3 个模型列在该组")
+        confirmation=[]
+        def accept(dialog):
+            confirmation.append(dialog.message)
+            dialog.accept()
+        page.once("dialog",accept)
+        cheap.get_by_role("button",name="保存所选分组").click()
+        page.wait_for_function("window.posts.length===1 && !document.getElementById('refreshButton').disabled")
+        assert page.evaluate("window.posts[0]")=={"provider_id":"shuaiapi","route_id":"r","model_key":"opus",
+             "model_name":"claude-opus-4-6","group":"Claude-标准","ticket":"route-Claude-标准","clear":False,"scope":"route"}
+        assert "2/3" in confirmation[0] and "Claude-标准" in confirmation[0]
+        assert "本线路历史不归入此报价组" in cheap.inner_text()
+        assert "小本本单价估算" not in cheap.inner_text()
+        page.locator("#groupFilter").select_option("all")
+        page.locator("#onlyRegistered").check()
+        assert page.locator(".market-card").count()==1
+        assert "整条线路已登记为此分组" in page.locator(".market-card").first.inner_text()
+        assert "Claude-标准" in page.locator(".market-card").first.inner_text()
         assert not errors,errors
         browser.close()

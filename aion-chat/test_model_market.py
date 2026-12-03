@@ -622,7 +622,8 @@ def test_new_supplier_addresses_and_codeflow_quote(monkeypatch):
     assert first["price_quote"] == {"nominal":{"input":10,"output":50,"cache_read":0,"cache_write":12.5},
                                     "cny":{"input":2,"output":10,"cache_read":0,"cache_write":2.5},"cny_rate":.2}
     assert not market._concrete_group(first)
-    assert market._comparison_quote(first, market._comparison_profile({}))["cny"]["plain"] == 2.5
+    assert first["price_scope"] == "public_base"
+    assert market._comparison_quote(first, market._comparison_profile({})) == {}
     assert all(r["price_quote"] is None for r in rows[1:])
     assert "old-key-not-to-transfer" not in repr(rows)
     unknown = market._normalize_codeflow(provider, {"models":[item]}, 123)[0]
@@ -931,3 +932,90 @@ def test_market_directory_fetch_with_offline_http_transport(monkeypatch):
         asyncio.run(relay.fetch_market_list("https://fixture.example/v1","synthetic-fixture"))
     assert calls==[("GET","/v1/models","fixture.example")]*2
     assert relay._active==0
+
+def test_route_group_declaration_preserves_legacy_and_limits_matching_rows(monkeypatch, tmp_path):
+    import time
+    import market_identity as identity
+    import usage_log
+    monkeypatch.setattr(identity,"DB",tmp_path/"identity.db")
+    provider=next(p for p in market.PROVIDERS if p["id"]=="shuaiapi")
+    route={"id":"r","name":"standard fixture","base_url":provider["base"]+"/v1","api_key":"fixture",
+           "models":[{"key":"a","model":"Opus"},{"key":"b","model":"Sonnet"},{"key":"c","model":"Other"}]}
+    another={"id":"other-route","base_url":provider["base"]+"/v1","api_key":"fixture",
+             "models":[{"key":"d","model":"Opus"}]}
+    monkeypatch.setattr(market,"SETTINGS",{"custom_model_routes":[route,another]})
+    monkeypatch.setattr(market,"PROVIDERS",(provider,))
+    monkeypatch.setattr(market,"_catalog_lock",asyncio.Lock())
+    rows=[{"id":name+"|"+group,"provider_id":provider["id"],"provider":provider["name"],
+           "model_name":name,"group":group,"pricing_available":True}
+          for name,group in (("Opus","standard"),("Opus","cheap"),("Sonnet","standard"),("Other","cheap"))]
+    result={"provider_id":provider["id"],"status":"ok","message":"","fetched_at":int(time.time()),"rows":rows,"model_count":3}
+    monkeypatch.setattr(market,"_provider_cache",{provider["id"]:result})
+    async def load(*args):
+        return result
+    async def monitor(*args):
+        return {"status":"not_integrated","rows":[]}
+    monkeypatch.setattr(market,"_load_provider",load)
+    monkeypatch.setattr(market,"_load_monitor",monitor)
+    monkeypatch.setattr(usage_log,"route_model_activity",lambda days:[{"route":"r","model":"a","requests":7}])
+    monkeypatch.setattr(usage_log,"load_prices",lambda:{"routes":{}})
+    monkeypatch.setattr(usage_log,"summary",lambda days:{})
+    saved,model=market._binding_candidates()[("r","a")]
+    identity.set_binding(saved,model,provider["id"],"cheap","")
+    saved,model=market._binding_candidates()[("r","b")]
+    identity.set_binding(saved,model,provider["id"],"standard","")
+    legacy=identity.read_all()
+    assert not identity.read_routes()
+    def catalog():
+        return {r["id"]:r for r in asyncio.run(market.build_catalog(False))["models"]}
+    def assoc(catalog_,row,route_id="r"):
+        return next(r for r in catalog_[row]["configured_routes"] if r["route_id"]==route_id)["group_association"]
+    data=catalog()
+    a=assoc(data,"Opus|standard")
+    assert a["status"]=="declared_elsewhere" and a["legacy_groups"]==["cheap","standard"]
+    assert a["route_coverage"]==2 and a["route_total"]==3
+    assert not data["Opus|standard"]["group_configured"]
+    app=FastAPI()
+    app.include_router(market.router)
+    client=TestClient(app)
+    url="/api/model-market/group-declaration"
+    headers={"X-AH-Request":"1"}
+    body={"provider_id":provider["id"],"route_id":"r","model_key":"a","model_name":"Opus",
+          "group":"standard","ticket":a["route_ticket"],"scope":"route"}
+    assert client.post(url,json={**body,"group":"cheap"},headers=headers).status_code==409
+    assert client.post(url,json={**body,"scope":"model"},headers=headers).status_code==409
+    assert client.post(url,json=body,headers=headers).json()=={"ok":True,"status":"owner_declared","scope":"route"}
+    assert identity.read_all()==legacy
+    assert client.post(url,json=body,headers=headers).status_code==409
+    data=catalog()
+    assert data["Opus|standard"]["group_configured"] and data["Sonnet|standard"]["group_configured"]
+    assert not data["Opus|cheap"]["group_configured"] and not data["Other|cheap"]["group_configured"]
+    assert assoc(data,"Other|cheap")["group"]=="standard"
+    assert assoc(data,"Opus|standard","other-route")["status"]=="unassigned"
+    assert next(r for r in data["Opus|cheap"]["configured_routes"] if r["route_id"]=="r")["activity"] is None
+    assert next(r for r in data["Opus|standard"]["configured_routes"] if r["route_id"]=="r")["activity"]["requests"]==7
+    a=assoc(data,"Opus|standard")
+    assert "ticket" not in a and a["scope"]=="route"
+    clear={**body,"ticket":a["route_ticket"],"clear":True}
+    assert client.post(url,json=clear,headers=headers).status_code==200
+    assert assoc(catalog(),"Opus|cheap")["status"]=="unassigned"
+    assert identity.read_all()==legacy
+    assert client.post(url,json=body,headers=headers).status_code==409
+
+
+def test_route_group_receipt_and_durable_identity_are_distinct(monkeypatch,tmp_path):
+    import market_identity as identity
+    monkeypatch.setattr(identity,"DB",tmp_path/"identity.db")
+    route={"id":"r","base_url":"https://example.com/v1","api_key":"fixture",
+           "models":[{"key":"a","model":"Opus"}]}
+    t=identity.route_ticket(route,"p","standard",None,{})
+    assert identity.verify_route_ticket(route,"p","standard",None,{},t)
+    more={**route,"models":route["models"]+[{"key":"b","model":"Sonnet"}]}
+    assert not identity.verify_route_ticket(more,"p","standard",None,{},t)
+    assert not identity.verify_route_ticket(route,"p","cheap",None,{},t)
+    identity.set_route_binding(route,"p","standard","")
+    assert identity.read_all()=={}
+    saved=identity.read_routes()["r"]
+    assert identity.route_description(saved,more,"p","standard")["status"]=="owner_declared"
+    assert identity.route_description(saved,{**route,"api_key":"changed"},"p","standard")["status"]=="identity_changed"
+    assert identity.route_description(saved,{**route,"base_url":"https://new.example/v1"},"p","standard")["status"]=="identity_changed"

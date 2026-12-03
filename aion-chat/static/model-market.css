@@ -129,3 +129,7 @@ html[data-theme="dark"] .market-quick-search button, html[data-theme="dark"] .ma
 
 .market-declare { margin-top:5px; padding:5px 9px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--accent); font-size:11px; cursor:pointer; }
 .market-declare:disabled { opacity:.5; cursor:default; }
+
+.market-group-choice { margin-top:8px; padding:8px; border:1px solid var(--border); border-radius:9px; }
+.market-group-choice label { display:flex; flex-direction:column; gap:5px; font-size:11px; color:var(--text2); }
+.market-group-choice select { width:100%; min-width:0; padding:7px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:7px; font:inherit; }
