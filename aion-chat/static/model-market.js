@@ -142,9 +142,10 @@
       if (monitor) {
         const bits = [monitor.label || '已监控'];
         if (monitor.group) bits.push('监控组 ' + monitor.group);
-        bits.push('公开模型监控，非本 Key 或分组实测');
-        if (monitor.status !== 'unknown' && number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + '% 成功率');
+        bits.push(monitor.sample_kind === 'probe' ? '公开探测，名称匹配不证明分组或本 Key 实测' : '公开模型监控，非本 Key 或分组实测');
+        if (monitor.status !== 'unknown' && number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + (monitor.sample_kind === 'probe' ? '% 探测可用率' : '% 成功率'));
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
+        if (monitor.sample_kind === 'probe' && number(monitor.probe_checks) !== null) bits.push(fmt(monitor.probe_checks) + ' 次探测');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
         if (number(monitor.first_token_p50_ms) !== null) bits.push('首 token P50 ' + fmt(monitor.first_token_p50_ms) + ' ms');
         if (number(monitor.empty_rate) !== null) bits.push('空响应 ' + fmt(monitor.empty_rate) + '%');
