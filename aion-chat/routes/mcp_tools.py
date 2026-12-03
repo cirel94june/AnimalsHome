@@ -166,7 +166,7 @@ def start_outing(actor: str, name: str, purpose: str, source: str, reply_room: s
     async def run():
         try:
             result = await go_out(actor, name, purpose, source=source, reply_room=reply_room)
-            if source == "chat" and not result.get("ok"):
+            if source in ("chat", "page") and not result.get("ok"):
                 await _tell_she_did_not_make_it(actor, name, result.get("error") or "", reply_room)
         finally:
             _running.discard(key)
