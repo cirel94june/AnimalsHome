@@ -38,6 +38,8 @@ def test_market_page_search_and_configured_filter():
         page.add_script_tag(content=js)
         page.locator(".market-card").first.wait_for()
         assert page.locator(".market-card").count()==2
+        assert page.locator("#providerCount").inner_text() == "2/2"
+        assert page.locator("#monitorCount").inner_text() == "1/2"
         assert "空悲切" in page.locator(".market-card").first.inner_text()
         assert page.locator("#priceSort").input_value()=="comparison-asc"
         assert "¥1.25" in page.locator(".market-comparison-cost").first.inner_text()
@@ -47,6 +49,19 @@ def test_market_page_search_and_configured_filter():
         assert "暂不能估算" in page.locator(".market-comparison-cost").nth(1).inner_text()
         page.locator("#comparisonMode").select_option("plain")
         assert "89% 成功率" in page.locator(".market-card").first.inner_text()
+        monitor = fixture["models"][0]["monitor"]
+        saved_monitor = dict(monitor)
+        monitor.update(sample_kind="probe", probe_checks=100, total_requests=None)
+        page.evaluate("window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#refreshButton").click()
+        page.get_by_text("89% 探测可用率", exact=False).wait_for()
+        assert "100 次探测" in page.locator(".market-card").first.inner_text()
+        assert "次请求" not in page.locator(".market-card-status").first.inner_text()
+        monitor.clear()
+        monitor.update(saved_monitor)
+        page.evaluate("window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
+        page.locator("#refreshButton").click()
+        page.get_by_text("89% 成功率", exact=False).wait_for()
         assert "我的空悲切线路" in page.locator(".market-card").first.inner_text()
         assert "内部模型键：my-opus" in page.locator(".market-card").first.inner_text()
         assert "正常结束 5" in page.locator(".market-card").first.inner_text()

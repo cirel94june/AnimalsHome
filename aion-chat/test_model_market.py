@@ -6,10 +6,10 @@ from routes import model_market as market
 
 
 def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
-    assert len(market.PROVIDERS) == 20
+    assert len(market.PROVIDERS) == 21
     public = [p for p in market.PROVIDERS if p.get("pricing_api")]
-    assert len(public) == 14
-    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 5
+    assert len(public) == 16
+    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 10
     for provider in market.PROVIDERS:
         assert provider["base"].startswith("https://")
         assert provider["price_url"].startswith(("https://", "http://"))
@@ -595,3 +595,195 @@ def test_group_declaration_real_access_middleware(monkeypatch, tmp_path):
         await service.stop()
 
     asyncio.run(run())
+
+def test_new_supplier_addresses_and_codeflow_quote(monkeypatch):
+    providers = {p["id"]: p for p in market.PROVIDERS}
+    assert providers["cc-coding"]["base"] == "https://modelrouter.fun"
+    assert providers["codeflow"]["base"] == "https://codeflow.sh"
+    assert providers["4router"]["monitor_url"] == "https://status.4router.net"
+    assert all(p["monitor_url"] for p in providers.values())
+    assert providers["switchbase"].get("pricing_api") is None
+    # Old URL config is not silently treated as a new-origin route.
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [{
+        "id": "old", "name": "old", "base_url": "https://codeflow.asia/v1",
+        "api_key": "old-key-not-to-transfer", "models": [{"key":"m", "model":"sample"}],
+    }]})
+    provider = providers["codeflow"]
+    item = {"model":"sample", "displayName":"Example", "inputPricePerMillionTokens":10,
+            "outputPricePerMillionTokens":50, "cachedInputPricePerMillionTokens":0,
+            "cacheWritePricePerMillionTokens":12.5, "rules":[]}
+    rows = market._normalize_codeflow(provider, {"cnyPerUsd":.2, "models":[
+        item, {**item,"model":"conditional","rules":[{"kind":"price","inputTokensOver":100000}]},
+        {**item,"model":"missing-rules","rules":None},
+        {**item,"model":"negative","inputPricePerMillionTokens":-1},
+    ]}, 123)
+    first = rows[0]
+    assert first["group"] == "未注明分组" and not first["configured"]
+    assert first["price_quote"] == {"nominal":{"input":10,"output":50,"cache_read":0,"cache_write":12.5},
+                                    "cny":{"input":2,"output":10,"cache_read":0,"cache_write":2.5},"cny_rate":.2}
+    assert not market._concrete_group(first)
+    assert market._comparison_quote(first, market._comparison_profile({}))["cny"]["plain"] == 2.5
+    assert all(r["price_quote"] is None for r in rows[1:])
+    assert "old-key-not-to-transfer" not in repr(rows)
+    unknown = market._normalize_codeflow(provider, {"models":[item]}, 123)[0]
+    assert unknown["price_quote"]["cny"] is None
+
+
+def test_codeflow_loader_uses_verified_custom_endpoint_only(monkeypatch):
+    provider = next(p for p in market.PROVIDERS if p["id"] == "codeflow")
+    monkeypatch.setattr(market, "_provider_cache", {})
+    monkeypatch.setattr(market, "SETTINGS", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    calls = []
+    async def read(url):
+        calls.append(url)
+        return {"cnyPerUsd": .2, "models":[{"model":"sample","inputPricePerMillionTokens":1,
+                                           "outputPricePerMillionTokens":2,"rules":[]}]}
+    monkeypatch.setattr(market, "_read_public_json", read)
+    result = asyncio.run(market._load_provider(provider, True))
+    assert result["status"] == "ok" and result["model_count"] == 1
+    assert calls == ["https://codeflow.sh/api/pricing"]
+    assert result["rows"][0]["price_quote"]["cny"]["output"] == .4
+
+def test_4router_public_probe_exact_group_and_model(monkeypatch):
+    from datetime import datetime, timezone
+    now = 1800000000
+    monkeypatch.setattr(market.time, "time", lambda: now)
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    stamp = datetime.fromtimestamp(now - 30, timezone.utc).isoformat()
+    def probe(id_, name, model, status, checked=stamp):
+        return {"id":id_, "latest":{"name":name,"model":model,"groupName":"Claude",
+                                     "status":status,"checkedAt":checked,"latencyMs":1200,
+                                     "message":"must-not-leak","endpoint":"https://private.example"}}
+    payload = {"providerTimelines":[probe("a","cheapClaude","claude-opus-5","error"),
+                                    probe("b","ClaudeApiV","claude-opus-5","operational"),
+                                    probe("c","ClaudeMax","opus","operational","2020-01-01T00:00:00Z")],
+               "availabilityStats":{"a":[{"period":"7d","totalChecks":100,"operationalCount":10}],
+                                    "b":[{"period":"30d","totalChecks":300,"operationalCount":299},
+                                         {"period":"7d","totalChecks":100,"operationalCount":80}],
+                                    "c":[{"period":"7d","totalChecks":100,"operationalCount":100}]}}
+    calls = []
+    async def read(url):
+        calls.append(url)
+        return payload
+    monkeypatch.setattr(market, "_read_public_json", read)
+    provider = next(p for p in market.PROVIDERS if p["id"] == "4router")
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert calls == ["https://status.4router.net/api/dashboard?trendPeriod=7d"]
+    assert result["status"] == "ok" and len(result["rows"]) == 3
+    rows = result["rows"]
+    matched = market._match_monitor("4router","claude-opus-5",rows,"ClaudeApiV")
+    assert matched["success_rate"] == 80 and matched["probe_checks"] == 100
+    assert matched["status"] == "healthy" and matched["total_requests"] is None
+    assert matched["sample_kind"] == "probe"
+    assert market._match_monitor("4router","claude-opus-5",rows,"cheapClaude")["status"] == "error"
+    assert market._match_monitor("4router","claude-opus-5",rows,"ClaudeMax") is None
+    assert market._match_monitor("4router","claude-opus-5",rows) is None
+    assert market._match_monitor("4router","claude-opus-5",rows+[matched],"ClaudeApiV") is None
+    assert market._match_monitor("4router","opus",rows,"ClaudeMax")["status"] == "unknown"
+    assert "must-not-leak" not in repr(rows) and "private.example" not in repr(rows)
+
+def test_new_embed_sources_and_empty_monitor_is_not_success(monkeypatch):
+    providers = {p["id"]: p for p in market.PROVIDERS}
+    assert providers["selart"]["monitor_base"] == "https://sub.selart.cc"
+    assert providers["ebutterfly"]["monitor_base"] == "https://status.ebutterfly.cc"
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    calls = []
+    async def read(url):
+        calls.append(url)
+        return {"data":["sample"],"time_window":"24h"}
+    async def batch(url, selected):
+        calls.append(url)
+        assert selected == ["sample"]
+        return {"data":[{"model_name":"sample","current_status":"healthy",
+                         "total_requests":12,"success_rate":75}]}
+    monkeypatch.setattr(market, "_read_public_json", read)
+    monkeypatch.setattr(market, "_request_public_json", batch)
+    for provider_id in ("selart", "ebutterfly"):
+        result = asyncio.run(market._load_monitor(providers[provider_id], True))
+        assert result["status"] == "ok" and len(result["rows"]) == 1
+        base = providers[provider_id]["monitor_base"]
+        assert calls[-2:] == [base+"/api/model-status/embed/config/selected",
+                             base+"/api/model-status/embed/status/batch?window=24h"]
+    async def empty(url):
+        return {"data":[]}
+    monkeypatch.setattr(market, "_read_public_json", empty)
+    assert asyncio.run(market._load_monitor(providers["selart"], True))["status"] == "stale"
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    assert asyncio.run(market._load_monitor(providers["selart"], True))["status"] == "unavailable"
+
+
+def test_jixiang_public_logs_keep_model_aggregate_separate_from_group(monkeypatch):
+    now = 1800000000
+    monkeypatch.setattr(market.time, "time", lambda: now)
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    item = {"model":"[A]claude","current_status":"available","count_source":"logs",
+            "calls":4,"successes":3,"availability":100,"group":"","groups":["a","b"],
+            "response_p50":2.5,"first_token_p50":.125,"channel_names":["private-upstream"]}
+    payload = {"metric_source":"logs","window_minutes":5,"collected_at":now-10,
+               "models":[item,{**item,"group":"a","calls":2,"successes":0,"current_status":"unavailable"},
+                         {**item,"model":"probe","count_source":"probe"},
+                         {**item,"model":"zero","calls":0,"successes":0}]}
+    calls = []
+    async def read(url):
+        calls.append(url)
+        return payload
+    monkeypatch.setattr(market, "_read_public_json", read)
+    provider = next(p for p in market.PROVIDERS if p["id"] == "jixiang")
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert calls == ["https://online.jixiangai.xyz/api/status"]
+    assert result["status"] == "ok" and len(result["rows"]) == 3
+    rows = result["rows"]
+    matched = market._match_monitor("jixiang","[A]claude",rows,"b")
+    assert matched["success_rate"] == 75 and matched["total_requests"] == 4
+    assert matched["group"] == "跨分组日志汇总" and matched["latency_ms"] == 2500
+    assert matched["first_token_p50_ms"] == 125
+    assert market._match_monitor("jixiang","[A]claude",rows,"a")["status"] == "error"
+    assert market._match_monitor("jixiang","[A]claude",rows+[matched],"b") is None
+    assert market._match_monitor("jixiang","[a]claude",rows,"a") is None
+    assert market._match_monitor("jixiang","probe",rows,"a") is None
+    assert market._match_monitor("jixiang","zero",rows,"a")["sample_sufficient"] is False
+    assert "private-upstream" not in repr(rows)
+    stale = market._normalize_jixiang_logs({**payload,"collected_at":now-601}, now)
+    assert all(r["status"] == "unknown" for r in stale)
+
+
+def test_timi_monitor_only_rows_do_not_invent_public_prices(monkeypatch):
+    from datetime import datetime, timezone
+    now = 1800000000
+    monkeypatch.setattr(market.time, "time", lambda: now)
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    async def read(url):
+        assert url == "https://status.timicc.com/api/dashboard?trendPeriod=7d"
+        return {"providerTimelines":[{"id":"a","latest":{
+            "model":"sample","name":"probe A","groupName":"marketing category",
+            "status":"operational","checkedAt":datetime.fromtimestamp(now-20,timezone.utc).isoformat()}}],
+            "availabilityStats":{"a":[{"period":"7d","totalChecks":100,"operationalCount":90}]}}
+    monkeypatch.setattr(market, "_read_public_json", read)
+    provider = next(p for p in market.PROVIDERS if p["id"] == "timi")
+    result = asyncio.run(market._load_monitor(provider, True))
+    assert result["status"] == "ok"
+    monitor = result["rows"][0]
+    assert monitor["sample_kind"] == "probe" and monitor["source"].startswith("TIMI")
+    rows = market._monitor_only_rows(provider,result["rows"],set())
+    assert len(rows) == 1 and rows[0]["pricing_available"] is False
+    assert rows[0]["group"] == "probe A" and rows[0]["monitor"] == monitor
+    assert rows[0]["quota_type"] is None and not market._concrete_group(rows[0])
+    assert market._comparison_quote(rows[0],market._comparison_profile({})) == {}
+    assert market._match_monitor("timi","sample",result["rows"],"marketing category") is None
+
+def test_auth_page_and_official_status_do_not_count_as_relay_monitor(monkeypatch):
+    providers = {p["id"]: p for p in market.PROVIDERS}
+    monkeypatch.setattr(market, "_provider_cache", {})
+    monkeypatch.setattr(market, "_monitor_cache", {})
+    timi = asyncio.run(market._load_provider(providers["timi"], True))
+    assert timi["status"] == "auth_or_private" and "401" not in timi["message"]
+    assert timi["rows"] == [] and "登录" in timi["message"]
+    codeflow = asyncio.run(market._load_monitor(providers["codeflow"], True))
+    assert codeflow["status"] == "not_integrated" and "非本站线路实测" in codeflow["message"]
+    kbq = asyncio.run(market._load_monitor(providers["kbq"], True))
+    assert kbq["status"] == "not_integrated" and "匿名读取被拒绝" in kbq["message"]
