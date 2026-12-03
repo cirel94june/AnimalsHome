@@ -2,6 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const state = { providers: [], models: [], query: 'opus-4-6', onlyConfigured: false, provider: 'all', billing: 'all', status: 'all', currency: 'cny', priceSort: 'comparison-asc', comparisonMode: 'plain', profile: null, maxPrice: '', shown: 80, busy: false };
+  let declarationBusy = false;
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const number = value => value === null || value === undefined || value === '' ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
   const fmt = value => { const n = number(value); return n === null ? '未公布' : n.toLocaleString('zh-CN',{maximumFractionDigits:4}); };
@@ -236,7 +237,7 @@
       if (!state.models.length) $('marketResults').innerHTML = '<div class="market-empty"><strong>暂时没有拿到报价</strong><span>检查连接后点右上角刷新。</span></div>';
     } finally {
       state.busy = false;
-      $('refreshButton').disabled = false;
+      $('refreshButton').disabled = declarationBusy;
       $('refreshButton').textContent = '刷新报价';
     }
   }
@@ -274,7 +275,6 @@
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
-  let declarationBusy = false;
   $('marketResults').addEventListener('click', async e => {
     const button = e.target.closest('button[data-declaration-index]');
     if (!button || state.busy || declarationBusy) return;
@@ -283,6 +283,7 @@
     const question = action.clear ? '撤销此线路的分组登记？' : '确认此线路实际对应站方分组「' + action.group + '」？\n这只登记对应关系，不会调用模型、换线路或证明权限。';
     if (!window.confirm(question)) return;
     declarationBusy = true; button.disabled = true;
+    $('refreshButton').disabled = true;
     try {
       const response = await fetch('/api/model-market/group-declaration', {
         method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(action)
@@ -295,9 +296,12 @@
     } catch (error) {
       $('marketError').textContent = error.message || '登记失败，请刷新重试';
       $('marketError').hidden = false;
-    } finally { declarationBusy = false; button.disabled = false; }
+    } finally {
+      declarationBusy = false; button.disabled = false;
+      $('refreshButton').disabled = state.busy;
+    }
   });
   $('showMore').addEventListener('click', () => { state.shown += 80; renderResults(); });
-  $('refreshButton').addEventListener('click', () => load(true));
+  $('refreshButton').addEventListener('click', () => { if (!declarationBusy) load(true); });
   load(false);
 })();
