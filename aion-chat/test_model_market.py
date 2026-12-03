@@ -474,3 +474,46 @@ def test_group_binding_rejects_case_aliases_and_private_routes(monkeypatch):
     monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes":[route], "seat_model_routes":[
         {**route, "id":"seat_test"}]})
     assert market._binding_candidates() == {}
+
+
+def test_group_declaration_ticket_expires_even_if_service_stays_up(monkeypatch, tmp_path):
+    import market_identity as identity
+    import time
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(identity, "DB", tmp_path / "market-identity.db")
+    provider = next(p for p in market.PROVIDERS if p["id"] == "shuaiapi")
+    model = {"key": "private-model", "model": "claude-opus-4-6"}
+    route = {"id": "test-route", "name": "sample", "base_url": provider["base"] + "/v1",
+             "api_key": "test-only", "models": [model]}
+    row = {"model_name": model["model"], "group": "standard", "pricing_available": True}
+    issued_at = 1_800_000_000
+    monkeypatch.setattr(identity.time, "time", lambda: issued_at)
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [route]})
+    monkeypatch.setattr(market, "_provider_cache", {
+        provider["id"]: {"status": "ok", "fetched_at": issued_at, "rows": [row]}
+    })
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    association = market._association(row, provider, route, model, None, fresh=True)
+    receipt = association["ticket"]
+    body = {"provider_id": provider["id"], "group": "standard",
+            "route_id": route["id"], "model_key": model["key"],
+            "model_name": model["model"], "ticket": receipt}
+    app = FastAPI()
+    app.include_router(market.router)
+    client = TestClient(app)
+    headers = {"X-AH-Request": "1", "Sec-Fetch-Site": "same-origin"}
+    url = "/api/model-market/group-declaration"
+    assert identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)
+    assert not identity.verify_ticket(route, model, provider["id"], "other", "", receipt)
+    assert not identity.verify_ticket({**route, "api_key": "changed"}, model, provider["id"], "standard", "", receipt)
+    assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt + "a")
+    monkeypatch.setattr(identity.time, "time", lambda: issued_at + 601)
+    assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)
+    # Catalog itself remains fresh, but the owner receipt alone has expired.
+    assert client.post(url, json=body, headers=headers).status_code == 409
+    assert not identity.DB.exists()
+    # Future forged timestamps are refused even with a valid MAC.
+    future_receipt = receipt.split(".", 1)[0]
+    monkeypatch.setattr(identity.time, "time", lambda: issued_at - 31)
+    assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)

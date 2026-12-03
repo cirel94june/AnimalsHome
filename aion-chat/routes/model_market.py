@@ -200,7 +200,7 @@ class GroupDeclaration(BaseModel):
     route_id: str = Field(min_length=1, max_length=200)
     model_key: str = Field(min_length=1, max_length=300)
     model_name: str = Field(min_length=1, max_length=200)
-    ticket: str = Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)
+    ticket: str = Field(pattern=r"^[0-9a-f]{1,16}\.[0-9a-f]{64}$", min_length=66, max_length=81)
     clear: bool = False
 
 
@@ -225,7 +225,9 @@ async def declare_group(request: Request, body: GroupDeclaration):
         try:
             saved = market_identity.read_all().get((body.route_id, body.model_key))
             association = _association(rows[0], provider, route, model, saved, fresh=True)
-            if association is None or not hmac.compare_digest(association["ticket"], body.ticket):
+            if association is None or not market_identity.verify_ticket(
+                    route, model, provider["id"], body.group,
+                    market_identity.revision(saved), body.ticket):
                 raise HTTPException(409, "线路身份或关联已改变，请刷新")
             if body.clear and association["status"] != "owner_declared":
                 raise HTTPException(409, "该分组没有当前关联")
