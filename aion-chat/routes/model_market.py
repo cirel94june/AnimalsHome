@@ -27,21 +27,22 @@ PROVIDERS = (
     {"id": "jiushi", "name": "玖时", "base": "https://api.jiushi.xin", "price_url": "https://api.jiushi.xin/pricing", "monitor_url": "https://monitor.jiushi.xin/embed.html", "pricing_api": "https://api.jiushi.xin/api/pricing", "monitor_type": "embed", "monitor_base": "https://monitor.jiushi.xin"},
     {"id": "ebutterfly", "name": "电子蝴蝶", "base": "https://api.ebutterfly.cc", "price_url": "https://api.ebutterfly.cc/pricing", "monitor_url": "https://status.ebutterfly.cc", "pricing_api": "https://api.ebutterfly.cc/api/pricing"},
     {"id": "selart", "name": "赛艺", "base": "https://open.selart.cc", "price_url": "https://open.selart.cc/pricing", "monitor_url": "https://sub.selart.cc/", "pricing_api": "https://open.selart.cc/api/pricing"},
-    {"id": "cc-coding", "name": "cc-coding", "base": "https://cc-coding.cn", "price_url": "https://cc-coding.cn/pricing", "monitor_url": "", "initial_status": "connection"},
+    {"id": "cc-coding", "name": "Model Proxy（原cc-coding）", "base": "https://modelrouter.fun", "price_url": "https://modelrouter.fun/pricing", "monitor_url": "https://modelrouter.fun/pricing", "pricing_api": "https://modelrouter.fun/api/pricing"},
     {"id": "kbq", "name": "空悲切", "base": "https://xn--vduyey89e.com", "price_url": "https://xn--vduyey89e.com/pricing", "monitor_url": "https://kbq-model-status.sharkielab.com/model-status", "pricing_api": "https://xn--vduyey89e.com/api/pricing"},
     {"id": "ekan8", "name": "Ekan8", "base": "https://api2.ekan8.com", "price_url": "https://api2.ekan8.com/pricing", "monitor_url": "https://model.ekan8.com/embed.html", "pricing_api": "https://api2.ekan8.com/api/pricing", "monitor_type": "embed", "monitor_base": "https://model.ekan8.com"},
-    {"id": "zhaolian", "name": "宅恋", "base": "https://az.zlapi.pro", "price_url": "https://az.zlapi.pro/console", "monitor_url": "", "pricing_api": "https://az.zlapi.pro/api/pricing"},
-    {"id": "linkapi", "name": "Link", "base": "https://linkapi.ai", "price_url": "https://linkapi.ai/pricing", "monitor_url": "", "pricing_api": "https://linkapi.ai/api/pricing"},
-    {"id": "tuturu", "name": "tuturu", "base": "https://api.tuturu.dev", "price_url": "https://api.tuturu.dev/pricing", "monitor_url": "", "pricing_api": "https://api.tuturu.dev/api/pricing"},
-    {"id": "codeflow", "name": "codeflow", "base": "https://codeflow.asia", "price_url": "https://codeflow.asia/pricing", "monitor_url": "", "initial_status": "redirect"},
-    {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "", "pricing_api": "https://4router.net/api/pricing"},
-    {"id": "55", "name": "55", "base": "https://api.55.al", "price_url": "https://api.55.al/pricing", "monitor_url": "", "pricing_api": "https://api.55.al/api/pricing"},
+    {"id": "zhaolian", "name": "宅恋", "base": "https://az.zlapi.pro", "price_url": "https://az.zlapi.pro/pricing", "monitor_url": "https://az.zlapi.pro/pricing", "pricing_api": "https://az.zlapi.pro/api/pricing"},
+    {"id": "linkapi", "name": "Link", "base": "https://linkapi.ai", "price_url": "https://linkapi.ai/pricing", "monitor_url": "https://linkapi.ai/pricing", "pricing_api": "https://linkapi.ai/api/pricing"},
+    {"id": "tuturu", "name": "tuturu", "base": "https://api.tuturu.dev", "price_url": "https://api.tuturu.dev/pricing", "monitor_url": "https://api.tuturu.dev/pricing", "pricing_api": "https://api.tuturu.dev/api/pricing"},
+    {"id": "codeflow", "name": "Codeflow", "base": "https://codeflow.sh", "price_url": "https://codeflow.sh/pricing", "monitor_url": "https://codeflow.sh/pricing", "pricing_api": "https://codeflow.sh/api/pricing", "pricing_type": "codeflow"},
+    {"id": "4router", "name": "4router", "base": "https://4router.net", "price_url": "https://4router.net/pricing", "monitor_url": "https://status.4router.net", "pricing_api": "https://4router.net/api/pricing"},
+    {"id": "55", "name": "55", "base": "https://api.55.al", "price_url": "https://api.55.al/pricing", "monitor_url": "https://api.55.al/pricing", "pricing_api": "https://api.55.al/api/pricing"},
     {"id": "jumeng", "name": "聚梦", "base": "https://api.jumengai.net", "price_url": "https://api.jumengai.net/pricing", "monitor_url": "https://api.jumengai.net/model-status", "initial_status": "auth", "monitor_type": "jumeng"},
     {"id": "jixiang", "name": "即享", "base": "https://cn.jixiangai.xyz", "price_url": "https://cn.jixiangai.xyz/pricing", "monitor_url": "http://online.jixiangai.xyz", "pricing_api": "https://cn.jixiangai.xyz/api/pricing"},
-    {"id": "xingya", "name": "星芽", "base": "https://xingya.site", "price_url": "https://xingya.site/pricing", "monitor_url": "", "pricing_api": "https://xingya.site/api/pricing"},
+    {"id": "xingya", "name": "星芽", "base": "https://xingya.site", "price_url": "https://xingya.site/pricing", "monitor_url": "https://xingya.site/pricing", "pricing_api": "https://xingya.site/api/pricing"},
     {"id": "apistar", "name": "星辰", "base": "https://api1.apistar.com.cn", "price_url": "https://api1.apistar.com.cn/pricing", "monitor_url": "https://channels.apistar.com.cn", "initial_status": "auth", "monitor_type": "apistar"},
     {"id": "micu", "name": "米醋", "base": "https://www.micuapi.ai", "price_url": "https://www.micuapi.ai/pricing", "monitor_url": "https://www.micuapi.ai/monitoring", "initial_status": "auth"},
     {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "not_found"},
+    {"id": "switchbase", "name": "Switchbase", "base": "https://switchbase.vip", "price_url": "https://switchbase.vip/pricing", "monitor_url": "https://switchbase.vip/pricing", "initial_status": "auth"},
     {"id": "shuaiapi", "name": "帅API", "base": "https://api.shuaiapi.com", "price_url": "https://api.shuaiapi.com/pricing", "monitor_url": "https://api.shuaiapi.com/performance", "pricing_api": "https://api.shuaiapi.com/api/pricing"},
 )
 
@@ -485,6 +486,46 @@ def _normalize_payload(provider: dict, payload: dict, fetched_at: int, basis: di
     return rows
 
 
+def _normalize_codeflow(provider: dict, payload: dict, fetched_at: int) -> list[dict]:
+    """Codeflow publishes per-million-token prices and its own CNY/USD credit rate.
+
+    Its conditional rules are not equivalent to New API group multipliers.
+    Only explicitly unconditional, nonnegative rates enter price comparisons.
+    No invented group, protocol, account access, or cache price.
+    """
+    raw = payload.get("models")
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_MODELS:
+        raise ValueError("Codeflow 未返回有效模型目录")
+    rate = _nonnegative(payload.get("cnyPerUsd"))
+    if not rate:
+        rate = None
+    names = set()
+    rows = []
+    fields = {"input": "inputPricePerMillionTokens", "output": "outputPricePerMillionTokens",
+              "cache_read": "cachedInputPricePerMillionTokens", "cache_write": "cacheWritePricePerMillionTokens"}
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("Codeflow 模型目录格式未知")
+        name = _text(item.get("model"), 200)
+        if not name or name in names:
+            raise ValueError("Codeflow 模型 ID 缺失或重复")
+        names.add(name)
+        # Reuse the normal safe row envelope, without assuming a New API group.
+        row = _normalize_payload(provider, {"data": [{
+            "model_name": name, "quota_type": 0, "description": item.get("displayName"),
+        }]}, fetched_at)[0]
+        if item.get("rules") != []:
+            row["billing_expr"] = "Codeflow 条件计费规则，请查看站方详情"
+        else:
+            nominal = {key: _nonnegative(item.get(field)) for key, field in fields.items()}
+            if nominal["input"] is not None and nominal["output"] is not None:
+                cny = {k: _nonnegative(v * rate) if v is not None else None
+                       for k, v in nominal.items()} if rate else None
+                row["price_quote"] = {"nominal": nominal, "cny": cny, "cny_rate": rate}
+        rows.append(row)
+    return rows
+
+
 async def _read_public_json(url_value: str) -> dict:
     url = httpx.URL(url_value)
     if url.scheme != "https" or not url.host or url.userinfo or url.fragment:
@@ -621,14 +662,17 @@ async def _load_provider(provider: dict, force: bool) -> dict:
         try:
             payload = await _read_public_json(provider["pricing_api"])
             fetched_at = int(time.time())
-            basis = None
-            try:
-                status_payload = await asyncio.wait_for(_read_public_json(provider["base"] + "/api/status"), timeout=5)
-                basis = _price_basis(status_payload)
-            except Exception:
-                # A pricing source remains usable even if its display/top-up metadata fails.
-                pass
-            rows = _normalize_payload(provider, payload, fetched_at, basis)
+            if provider.get("pricing_type") == "codeflow":
+                rows = _normalize_codeflow(provider, payload, fetched_at)
+            else:
+                basis = None
+                try:
+                    status_payload = await asyncio.wait_for(_read_public_json(provider["base"] + "/api/status"), timeout=5)
+                    basis = _price_basis(status_payload)
+                except Exception:
+                    # A pricing source remains usable even if its display/top-up metadata fails.
+                    pass
+                rows = _normalize_payload(provider, payload, fetched_at, basis)
             result = {"provider_id": provider_id, "status": "ok", "message": "",
                       "rows": rows, "fetched_at": fetched_at,
                       "model_count": len({row["model_name"] for row in rows}),
