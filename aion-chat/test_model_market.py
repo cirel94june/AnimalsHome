@@ -6,9 +6,9 @@ from routes import model_market as market
 
 
 def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
-    assert len(market.PROVIDERS) == 20
+    assert len(market.PROVIDERS) == 21
     public = [p for p in market.PROVIDERS if p.get("pricing_api")]
-    assert len(public) == 14
+    assert len(public) == 16
     assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 5
     for provider in market.PROVIDERS:
         assert provider["base"].startswith("https://")
@@ -595,3 +595,52 @@ def test_group_declaration_real_access_middleware(monkeypatch, tmp_path):
         await service.stop()
 
     asyncio.run(run())
+
+def test_new_supplier_addresses_and_codeflow_quote(monkeypatch):
+    providers = {p["id"]: p for p in market.PROVIDERS}
+    assert providers["cc-coding"]["base"] == "https://modelrouter.fun"
+    assert providers["codeflow"]["base"] == "https://codeflow.sh"
+    assert providers["4router"]["monitor_url"] == "https://status.4router.net"
+    assert all(p["monitor_url"] for p in providers.values())
+    assert providers["switchbase"].get("pricing_api") is None
+    # Old URL config is not silently treated as a new-origin route.
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [{
+        "id": "old", "name": "old", "base_url": "https://codeflow.asia/v1",
+        "api_key": "old-key-not-to-transfer", "models": [{"key":"m", "model":"sample"}],
+    }]})
+    provider = providers["codeflow"]
+    item = {"model":"sample", "displayName":"Example", "inputPricePerMillionTokens":10,
+            "outputPricePerMillionTokens":50, "cachedInputPricePerMillionTokens":0,
+            "cacheWritePricePerMillionTokens":12.5, "rules":[]}
+    rows = market._normalize_codeflow(provider, {"cnyPerUsd":.2, "models":[
+        item, {**item,"model":"conditional","rules":[{"kind":"price","inputTokensOver":100000}]},
+        {**item,"model":"missing-rules","rules":None},
+        {**item,"model":"negative","inputPricePerMillionTokens":-1},
+    ]}, 123)
+    first = rows[0]
+    assert first["group"] == "未注明分组" and not first["configured"]
+    assert first["price_quote"] == {"nominal":{"input":10,"output":50,"cache_read":0,"cache_write":12.5},
+                                    "cny":{"input":2,"output":10,"cache_read":0,"cache_write":2.5},"cny_rate":.2}
+    assert not market._concrete_group(first)
+    assert market._comparison_quote(first, market._comparison_profile({}))["cny"]["plain"] == 2.5
+    assert all(r["price_quote"] is None for r in rows[1:])
+    assert "old-key-not-to-transfer" not in repr(rows)
+    unknown = market._normalize_codeflow(provider, {"models":[item]}, 123)[0]
+    assert unknown["price_quote"]["cny"] is None
+
+
+def test_codeflow_loader_uses_verified_custom_endpoint_only(monkeypatch):
+    provider = next(p for p in market.PROVIDERS if p["id"] == "codeflow")
+    monkeypatch.setattr(market, "_provider_cache", {})
+    monkeypatch.setattr(market, "SETTINGS", {})
+    monkeypatch.setattr(market, "_fetch_semaphore", asyncio.Semaphore(4))
+    calls = []
+    async def read(url):
+        calls.append(url)
+        return {"cnyPerUsd": .2, "models":[{"model":"sample","inputPricePerMillionTokens":1,
+                                           "outputPricePerMillionTokens":2,"rules":[]}]}
+    monkeypatch.setattr(market, "_read_public_json", read)
+    result = asyncio.run(market._load_provider(provider, True))
+    assert result["status"] == "ok" and result["model_count"] == 1
+    assert calls == ["https://codeflow.sh/api/pricing"]
+    assert result["rows"][0]["price_quote"]["cny"]["output"] == .4
