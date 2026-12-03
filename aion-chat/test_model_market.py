@@ -517,3 +517,81 @@ def test_group_declaration_ticket_expires_even_if_service_stays_up(monkeypatch, 
     future_receipt = receipt.split(".", 1)[0]
     monkeypatch.setattr(identity.time, "time", lambda: issued_at - 31)
     assert not identity.verify_ticket(route, model, provider["id"], "standard", "", receipt)
+
+
+def test_group_declaration_real_access_middleware(monkeypatch, tmp_path):
+    """Use the production access wrappers with synthetic signed credentials.
+    No production app state, network, real credentials or paid requests.
+    """
+    import time
+    import httpx
+    import cf_access
+    import market_identity as identity
+    from request_limits import BodySizeLimitMiddleware
+    from security_access import SecurityAccessMiddleware, SecurityAccessService
+    from test_cf_access import TEAM, AUD, HOST, OUTING_AUD, _jwks, token, service_token
+
+    monkeypatch.setenv("AIONSHOME_CF_ACCESS_TEAM", TEAM)
+    monkeypatch.setenv("AIONSHOME_CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("AIONSHOME_PUBLIC_HOST", HOST)
+    monkeypatch.setenv("AIONSHOME_CF_ACCESS_OUTING_AUD", OUTING_AUD)
+    monkeypatch.setattr(cf_access, "_CERTS", cf_access._Certs())
+
+    async def fake_certs(issuer):
+        return _jwks()
+
+    monkeypatch.setattr(cf_access, "_fetch_certs", fake_certs)
+    monkeypatch.setattr(identity, "DB", tmp_path / "identity.db")
+    provider = market.PROVIDERS[0]
+    model = {"key": "m", "model": "sample"}
+    route = {"id": "r", "name": "sample", "base_url": provider["base"] + "/v1",
+             "api_key": "fixture-only", "models": [model]}
+    rows = [{"model_name": model["model"], "group": group, "pricing_available": True}
+            for group in ("standard", "cheap")]
+    monkeypatch.setattr(market, "SETTINGS", {"custom_model_routes": [route]})
+    monkeypatch.setattr(market, "_provider_cache", {
+        provider["id"]: {"status": "ok", "fetched_at": int(time.time()), "rows": rows}
+    })
+    monkeypatch.setattr(market, "_catalog_lock", asyncio.Lock())
+    service = SecurityAccessService(tmp_path / "audit")
+    app = FastAPI()
+    app.include_router(market.router)
+    app.add_middleware(SecurityAccessMiddleware, service=service)
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(cf_access.CloudflareAccessMiddleware)
+    common = {"X-AH-Request": "1", "Sec-Fetch-Site": "same-origin", "Origin": f"https://{HOST}"}
+    owner = {**common, "Cf-Access-Jwt-Assertion": token()}
+    url = "/api/model-market/group-declaration"
+
+    def body(row):
+        return {"provider_id": provider["id"], "group": row["group"],
+                "route_id": route["id"], "model_key": model["key"], "model_name": model["model"],
+                "ticket": market._association(row, provider, route, model, None, fresh=True)["ticket"]}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url=f"https://{HOST}") as client:
+            first, second = map(body, rows)
+            # Even knowing a valid declaration receipt cannot bypass Access.
+            for headers in (common,
+                            {**common, "Cf-Access-Jwt-Assertion": service_token()},
+                            {**common, "Cf-Access-Jwt-Assertion": service_token(aud=[AUD])},
+                            {**common, "Cf-Access-Jwt-Assertion": token(exp=time.time()-3600)},
+                            {**owner, "Origin": "https://different.example"},
+                            {**owner, "Sec-Fetch-Site": "cross-site"},
+                            {k:v for k,v in owner.items() if k != "X-AH-Request"}):
+                result = await client.post(url, json=first, headers=headers)
+                assert result.status_code == 403
+                assert not identity.DB.exists()
+            # Two competing declarations for the same route/revision:
+            # one succeeds and the other must conflict, not overwrite.
+            results = await asyncio.gather(client.post(url, json=first, headers=owner),
+                                           client.post(url, json=second, headers=owner))
+            assert sorted(r.status_code for r in results) == [200, 409]
+            saved = identity.read_all()[("r", "m")]
+            winner = first if results[0].status_code == 200 else second
+            assert saved["group_name"] == winner["group"]
+            assert (await client.post(url, json=winner, headers=owner)).status_code == 409
+        await service.stop()
+
+    asyncio.run(run())
