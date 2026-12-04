@@ -304,6 +304,7 @@ class DirectoryCheck(BaseModel):
     model_name: str = Field(min_length=1,max_length=200)
     ticket: str = Field(pattern=r"^[0-9a-f]{1,16}\.[0-9a-f]{64}$",min_length=66,max_length=81)
     confirmed: bool = False
+    scope: str = Field(default="catalog",pattern=r"^(catalog|inventory)$")
 
 
 @router.post("/api/model-market/directory-check")
@@ -319,13 +320,18 @@ async def check_directory(request: Request, body: DirectoryCheck):
         provider = next((p for p in PROVIDERS if p["id"] == body.provider_id),None)
         catalog = _provider_cache.get(body.provider_id) or {}
         candidate = _binding_candidates().get((body.route_id,body.model_key))
-        if (not provider or candidate is None or catalog.get("status") != "ok"
+        if not provider or candidate is None:
+            raise HTTPException(409,"线路已改变，请刷新")
+        if body.scope == "catalog" and (catalog.get("status") != "ok"
                 or not 0 <= time.time()-(catalog.get("fetched_at") or 0) <= CACHE_SECONDS
                 or not any(r.get("model_name")==body.model_name for r in catalog.get("rows",[]))):
             raise HTTPException(409,"线路或公开目录已改变，请刷新")
         route, model = candidate
-        if (not _directory_candidate(provider,route,model,body.model_name)
-                or not market_identity.verify_directory_ticket(route,model,body.provider_id,body.ticket)):
+        def verify(r,m):
+            if body.scope == "inventory":
+                return market_identity.verify_ticket(r,m,"inventory-directory:"+provider["id"],"","",body.ticket)
+            return market_identity.verify_directory_ticket(r,m,body.provider_id,body.ticket)
+        if not _directory_candidate(provider,route,model,body.model_name) or not verify(route,model):
             raise HTTPException(409,"线路身份已改变，请刷新")
         identity = market_identity.directory_identity(route)
         previous = _directory_cache.get(route["id"])
@@ -342,7 +348,7 @@ async def check_directory(request: Request, body: DirectoryCheck):
         async with _catalog_lock:
             current = _binding_candidates().get((body.route_id,body.model_key))
             if (current is None or not _directory_candidate(provider,*current,body.model_name)
-                    or not market_identity.verify_directory_ticket(*current,body.provider_id,body.ticket)
+                    or not verify(*current)
                     or not hmac.compare_digest(market_identity.directory_identity(current[0]),identity)):
                 raise HTTPException(409,"核验期间线路身份已改变，结果已丢弃")
             now = int(time.time())
@@ -1159,9 +1165,10 @@ def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_mode
     return rows
 
 
-def _own_feed_inventory(providers, rows, declarations, route_declarations, binding_candidates, activity, configured_prices, usage_module):
+def _own_feed_inventory(providers, rows, declarations, route_declarations, binding_candidates, activity, configured_prices, usage_module,
+                        recent_activity=None, source_status=None):
     """Read-only inventory of saved ordinary routes, independent of catalogue presence.
-    Never expose endpoint URLs, credentials, tickets, or upstream raw lists.
+    Never expose endpoint URLs, credentials, or raw upstream lists. Only scoped, expiring action receipts.
     """
     from collections import Counter
     routes = normalize_custom_model_routes(SETTINGS.get("custom_model_routes"))
@@ -1174,6 +1181,8 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
     for row in rows:
         if row.get("pricing_available") is True and row.get("provider_id") and row.get("model_name"):
             price_rows.setdefault((row["provider_id"],row["model_name"]), []).append(row)
+    recent_activity = recent_activity or {}
+    source_status = source_status or {}
     result = []
     for route in routes:
         if route["id"].startswith("seat_"):
@@ -1183,6 +1192,7 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
         unique = all_ids[route["id"]]==1
         whole = route_declarations.get(route["id"]) if unique else None
         models = []
+        check = None
         for model in route["models"]:
             key = (route["id"],model["key"])
             candidate = binding_candidates.get(key)
@@ -1205,14 +1215,39 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
             if group and matched_group!=1:
                 status = "group_not_in_catalog"
             usage = _safe_route_activity(activity.get(key),configured_prices.get(route["id"]),usage_module) if eligible else None
+            recent = _safe_route_activity(recent_activity.get(key)) if eligible else None
+            evidence = None
+            if eligible and provider:
+                evidence = _directory_evidence(provider,route,model,model["model"],fresh=False)
+                if evidence is not None and check is None:
+                    check = {"provider_id":provider["id"],"route_id":route["id"],"model_key":model["key"],
+                             "model_name":model["model"],"scope":"inventory","confirmed":True,
+                             "ticket":market_identity.ticket(route,model,"inventory-directory:"+provider["id"],"","")}
+            public = "unknown"
+            if provider and source_status.get(provider["id"]) == "ok":
+                public = "listed" if matches else "not_listed"
             models.append({"model_name":_text(model["model"],200),
                            "model_key":_text(model["key"],200),
                            "protocol":"anthropic" if model.get("protocol")=="anthropic" else "openai",
-                           "catalog_count":len(matches),"group":group,"group_status":status,"activity":usage})
+                           "catalog_count":len(matches),"public_directory":public,"directory_evidence":evidence,
+                           "group":group,"group_status":status,"activity":usage,"recent_activity":recent})
+        cache = _directory_cache.get(route["id"]) if check else None
+        discovery = None
+        if cache and hmac.compare_digest(cache["identity"],market_identity.directory_identity(route)) and 0 <= time.time()-cache["checked_at"] <= DIRECTORY_TTL:
+            ids = cache["ids"]
+            if ids is not None:
+                saved_ids = {m["model"] for m in route["models"]}
+                new_ids = ids-saved_ids
+                # Only expose new IDs independently present in a fresh public price
+                # catalogue; arbitrary upstream strings remain server-side.
+                known = sorted(name for pid,name in price_rows if pid==provider["id"] and name in new_ids) if source_status.get(provider["id"])=="ok" else []
+                discovery = {"directory_count":len(ids),"new_count":len(new_ids),
+                             "public_new_ids":known[:60],"public_new_count":len(known),
+                             "checked_at":cache["checked_at"]}
         result.append({"route_id":_text(route["id"],200),"route_name":_text(route.get("name"),120) or _text(route["id"],200),
                        "provider_id":provider["id"] if provider else None,
                        "provider":provider["name"] if provider else "未匹配收录站点",
-                       "ambiguous":not unique,"models":models})
+                       "ambiguous":not unique,"models":models,"directory_check":check,"discovery":discovery})
     return result
 
 
@@ -1255,6 +1290,12 @@ async def build_catalog(force: bool = False) -> dict:
             (str(item.get("route") or ""), str(item.get("model") or "")): item
             for item in activity_rows if isinstance(item, dict)
         }
+        try:
+            recent_rows = usage_module.route_model_activity(2) if usage_module else []
+        except Exception:
+            recent_rows = []
+        recent_by_route_model = {(str(item.get("route") or ""),str(item.get("model") or "")):item
+                                 for item in recent_rows if isinstance(item,dict)}
         try:
             profile = _comparison_profile(usage_module.summary(7) if usage_module else {})
         except Exception:
@@ -1364,7 +1405,8 @@ async def build_catalog(force: bool = False) -> dict:
             "models": models,
             "comparison_profile": profile,
             "own_routes": _own_feed_inventory(PROVIDERS, models, declarations, route_declarations, binding_candidates,
-                                              activity_by_route_model, configured_prices, usage_module),
+                                              activity_by_route_model, configured_prices, usage_module,
+                                              recent_by_route_model, {p["id"]:p["status"] for p in providers}),
             "generated_at": int(time.time()),
             "cache_seconds": CACHE_SECONDS,
             "refresh_limited": limited,

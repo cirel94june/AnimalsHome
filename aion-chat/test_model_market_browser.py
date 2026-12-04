@@ -423,3 +423,61 @@ def test_gemini_discovery_shows_all_suppliers_beyond_first_page_and_own_inventor
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert not errors,errors
         browser.close()
+
+def test_inventory_batch_checks_only_search_matches_once_after_confirmation():
+    html=(ROOT/"static/model-market.html").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    routes=[]
+    for i,name in enumerate(("gemini-first","gemini-second","claude-other")):
+        routes.append({"route_id":str(i),"route_name":name,"provider":"fixture",
+            "directory_check":{"provider_id":"p","route_id":str(i),"model_key":name,"model_name":name,
+                               "scope":"inventory","confirmed":True,"ticket":"receipt-"+str(i)},
+            "models":[{"model_name":name,"group_status":"unassigned","public_directory":"not_listed",
+                       "directory_evidence":{"status":"unchecked"},"recent_activity":{"completed":3,"failed":1,"interrupted":2}}]})
+    fixture={"providers":[],"models":[],"own_routes":routes}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.evaluate("""fixture=>{
+            window.catalog=fixture;window.posts=[];
+            window.fetch=async (url,opts={})=>{
+                if(url==='/api/model-market/directory-check'){
+                    const body=JSON.parse(opts.body);
+                    window.posts.push(body.route_id);
+                    if(body.route_id==='1') return {ok:false,status:409};
+                    return new Promise(resolve=>{window.finish=()=>{
+                      const r=window.catalog.own_routes[0];
+                      r.models[0].directory_evidence={status:'listed',checked_at:1796350000};
+                      r.discovery={directory_count:3,new_count:2,public_new_ids:['gemini-new'],public_new_count:1,checked_at:1796350000};
+                      resolve({ok:true,status:200,json:async()=>({status:'listed'})});
+                    };});
+                }
+                return {ok:true,status:200,json:async()=>structuredClone(window.catalog)};
+            };
+        }""",fixture)
+        page.add_script_tag(content=js)
+        page.locator("#ownFeedSearch").fill("gemini")
+        b=page.locator("#ownCheckBatch")
+        page.wait_for_function("!document.getElementById('ownCheckBatch').disabled")
+        assert "2 条" in b.inner_text()
+        assert page.evaluate("window.posts.length")==0
+        page.once("dialog",lambda d:d.dismiss())
+        b.click()
+        assert page.evaluate("window.posts.length")==0
+        page.once("dialog",lambda d:d.accept())
+        b.click()
+        page.wait_for_function("window.posts.length===1")
+        assert b.is_disabled() and page.locator("#refreshButton").is_disabled()
+        page.evaluate("window.finish()")
+        page.wait_for_function("window.posts.length===2 && !document.getElementById('ownCheckBatch').disabled")
+        assert page.evaluate("window.posts")==["0","1"]
+        assert "成功 1 条线路" in page.locator("#ownCheckStatus").inner_text()
+        page.locator(".market-own-route").first.locator("summary").click()
+        assert "本 Key 目录列出" in page.locator("#ownFeedRoutes").inner_text()
+        assert "gemini-new" in page.locator("#ownFeedRoutes").inner_text()
+        assert "今天及昨天：正常 3 / 4" in page.locator("#ownFeedRoutes").inner_text()
+        assert not errors,errors
+        browser.close()

@@ -1081,3 +1081,67 @@ def test_own_inventory_includes_unlisted_models_and_preserves_group_identity(mon
     assert "synthetic-fixture" not in repr([r,u]) and "base_url" not in repr([r,u]) and "signature" not in repr([r,u])
     route["api_key"]="replacement-fixture"
     assert inventory()[0]["models"][0]["group_status"]=="identity_changed"
+
+def test_inventory_directory_check_without_public_quote_is_explicit_and_scoped(monkeypatch):
+    import time
+    import market_identity as identity
+    provider=market.PROVIDERS[0]
+    route={"id":"inventory","name":"fixture","base_url":provider["base"]+"/v1","api_key":"synthetic-fixture",
+           "models":[{"key":"a","model":"gemini-saved"},{"key":"b","model":"gemini-removed"}]}
+    another={"id":"another","name":"fixture2","base_url":provider["base"]+"/v1","api_key":"synthetic-another",
+             "models":[{"key":"c","model":"gemini-other"}]}
+    monkeypatch.setattr(market,"SETTINGS",{"custom_model_routes":[route,another]})
+    monkeypatch.setattr(market,"_provider_cache",{})
+    monkeypatch.setattr(market,"_catalog_lock",asyncio.Lock())
+    monkeypatch.setattr(market,"_directory_cache",{})
+    monkeypatch.setattr(market,"_directory_busy",False)
+    now=[int(time.time())]
+    monkeypatch.setattr(market.time,"time",lambda:now[0])
+    calls=[]
+    async def offline_directory(*args):
+        calls.append(1)
+        return frozenset({"gemini-saved","gemini-new","private-fixture-id"})
+    monkeypatch.setattr(market.relay_models,"fetch_market_list",offline_directory)
+    rows=[{"provider_id":provider["id"],"model_name":name,"group":"standard","pricing_available":True}
+          for name in ("gemini-saved","gemini-new")]
+    def inventory(status="ok"):
+        return market._own_feed_inventory((provider,),rows,{}, {},market._binding_candidates(),{}, {},None,
+            {("inventory","a"):{"completed":3,"failed":1,"interrupted":2,"last_seen":now[0]}},{provider["id"]:status})
+    r,other=inventory()
+    assert not calls and not market._directory_cache
+    assert r["models"][0]["public_directory"]=="listed"
+    assert r["models"][1]["public_directory"]=="not_listed"
+    assert inventory("stale")[0]["models"][1]["public_directory"]=="unknown"
+    assert r["models"][0]["recent_activity"]["failed"]==1
+    assert r["models"][1]["recent_activity"] is None
+    assert r["models"][0]["directory_evidence"]["status"]=="unchecked"
+    body=r["directory_check"]
+    app=FastAPI()
+    app.include_router(market.router)
+    client=TestClient(app)
+    url="/api/model-market/directory-check"
+    headers={"X-AH-Request":"1"}
+    assert client.post(url,json=body).status_code==403
+    assert client.post(url,json={**body,"confirmed":False},headers=headers).status_code==400
+    assert client.post(url,json={**body,"scope":"catalog"},headers=headers).status_code==409
+    assert client.post(url,json={**body,"route_id":"another","model_key":"c","model_name":"gemini-other"},headers=headers).status_code==409
+    assert not calls
+    assert client.post(url,json=body,headers=headers).json()["status"]=="listed"
+    assert client.post(url,json=body,headers=headers).json()["status"]=="listed"
+    assert len(calls)==1
+    r,other=inventory()
+    assert r["models"][0]["directory_evidence"]["status"]=="listed"
+    assert r["models"][1]["directory_evidence"]["status"]=="not_listed"
+    assert other["models"][0]["directory_evidence"]["status"]=="unchecked"
+    assert r["discovery"]["directory_count"]==3 and r["discovery"]["new_count"]==2
+    assert r["discovery"]["public_new_ids"]==["gemini-new"]
+    assert "private-fixture-id" not in repr(r) and "synthetic-fixture" not in repr(r)
+    assert inventory("stale")[0]["discovery"]["public_new_ids"]==[]
+    now[0]+=601
+    assert inventory()[0]["discovery"] is None
+    assert inventory()[0]["models"][0]["directory_evidence"]["status"]=="unchecked"
+    assert client.post(url,json=body,headers=headers).status_code==409
+    fresh=inventory()[0]["directory_check"]
+    route["api_key"]="replacement-fixture"
+    assert client.post(url,json=fresh,headers=headers).status_code==409
+    assert len(calls)==1
