@@ -1,8 +1,14 @@
 import asyncio
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes import model_market as market
+
+
+@pytest.fixture(autouse=True)
+def isolate_public_catalog_history(monkeypatch,tmp_path):
+    monkeypatch.setattr(market.market_catalog_history,"DB",tmp_path/"public-history.sqlite3")
 
 
 def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
@@ -1145,3 +1151,92 @@ def test_inventory_directory_check_without_public_quote_is_explicit_and_scoped(m
     route["api_key"]="replacement-fixture"
     assert client.post(url,json=fresh,headers=headers).status_code==409
     assert len(calls)==1
+
+def test_supplier_inventory_exact_endpoint_group_and_price(monkeypatch,tmp_path):
+    import time
+    import market_identity as identity
+    import usage_log
+    monkeypatch.setattr(identity,"DB",tmp_path/"identity.db")
+    p=next(p for p in market.PROVIDERS if p["id"]=="4router")
+    routes=[{"id":id_,"name":id_,"base_url":p["base"]+path,"api_key":"synthetic-"+id_,
+             "models":[{"key":id_+"-m","model":"gemini-4-neon"}]}
+            for id_,path in (("standard","/v1"),("cheap","/v1/"),("other","/other"),("unknown","/v1"))]
+    monkeypatch.setattr(market,"SETTINGS",{"custom_model_routes":routes})
+    monkeypatch.setattr(market,"PROVIDERS",(p,))
+    monkeypatch.setattr(market,"_catalog_lock",asyncio.Lock())
+    monkeypatch.setattr(market,"_directory_cache",{})
+    rows=[{"id":group,"provider_id":p["id"],"provider":p["name"],"model_name":"gemini-4-neon",
+           "group":group,"group_description":"description-"+group,"quota_type":0,
+           "pricing_available":True,"price_quote":{"cny":{"input":price,"output":price*5}}}
+          for group,price in (("standard",4),("cheap",1.8))]
+    result={"provider_id":p["id"],"status":"ok","message":"","fetched_at":int(time.time()),"rows":rows,"model_count":1}
+    monkeypatch.setattr(market,"_provider_cache",{p["id"]:result})
+    async def load(*args):return result
+    async def monitor(*args):return {"status":"ok","rows":[]}
+    monkeypatch.setattr(market,"_load_provider",load)
+    monkeypatch.setattr(market,"_load_monitor",monitor)
+    monkeypatch.setattr(usage_log,"route_model_activity",lambda days:[])
+    monkeypatch.setattr(usage_log,"load_prices",lambda:{"routes":{}})
+    monkeypatch.setattr(usage_log,"summary",lambda days:{})
+    for id_,group in (("standard","standard"),("cheap","cheap"),("other","standard")):
+        route,_=market._binding_candidates()[(id_,id_+"-m")]
+        identity.set_route_binding(route,p["id"],group,"")
+    def inventory():
+        return {r["route_id"]:r for r in asyncio.run(market.build_catalog(False))["own_routes"]}
+    inv=inventory()
+    assert inv["standard"]["endpoint_bucket"]==inv["cheap"]["endpoint_bucket"]==inv["unknown"]["endpoint_bucket"]
+    assert inv["standard"]["endpoint_bucket"]!=inv["other"]["endpoint_bucket"]
+    assert inv["standard"]["models"][0]["group_quote"]["price_quote"]["cny"]["input"]==4
+    assert inv["cheap"]["models"][0]["group_quote"]["price_quote"]["cny"]["input"]==1.8
+    assert inv["unknown"]["models"][0]["group_quote"] is None
+    assert inv["unknown"]["models"][0]["group_price_status"]=="unassigned"
+    assert inv["standard"]["group_management"]["current_group"]=="standard"
+    assert [a["group"] for a in inv["standard"]["group_management"]["choices"]]==["cheap"]
+    assert [a["group"] for a in inv["unknown"]["group_management"]["choices"]]==["cheap","standard"]
+    assert "synthetic-standard" not in repr(inv) and "base_url" not in repr(inv)
+    # Owner can manage a removed group even when the price source is unreadable.
+    result["status"]="stale"
+    inv=inventory()
+    assert inv["standard"]["models"][0]["group_price_status"]=="source_unknown"
+    assert inv["standard"]["models"][0]["group_quote"] is None
+    assert not inv["standard"]["group_management"]["choices"]
+    clear=inv["standard"]["group_management"]["clear"]
+    app=FastAPI();app.include_router(market.router);client=TestClient(app)
+    url="/api/model-market/group-declaration"
+    headers={"X-AH-Request":"1"}
+    assert client.post(url,json=clear).status_code==403
+    assert client.post(url,json={**clear,"clear":False},headers=headers).status_code==409
+    assert client.post(url,json={**clear,"group":"cheap"},headers=headers).status_code==409
+    assert client.post(url,json={**clear,"route_id":"cheap","model_key":"cheap-m"},headers=headers).status_code==409
+    assert client.post(url,json=clear,headers=headers).status_code==200
+    assert client.post(url,json=clear,headers=headers).status_code==409
+    after=inventory()
+    assert after["standard"]["group_management"]["current_group"] is None
+    assert after["cheap"]["group_management"]["current_group"]=="cheap"
+    assert after["other"]["group_management"]["current_group"]=="standard"
+
+
+def test_public_catalog_history_successful_snapshots_not_failures(tmp_path):
+    history=market.market_catalog_history
+    now=1800000000
+    p={"id":"p","pricing_api":"https://example.com/api/pricing"}
+    def snapshot(stamp,pairs,status="ok"):
+        return {"provider_id":"p","status":status,"fetched_at":stamp,
+                "rows":[{"model_name":name,"group":group,"pricing_available":True} for name,group in pairs]}
+    def read(stamp,pairs,status="ok",provider=p):
+        return history.update_and_read([provider],[snapshot(stamp,pairs,status)],stamp,600)
+    assert read(now,[("gemini-old","standard"),("gemini-same","cheap")])["events"]==[]
+    assert read(now+60,[],"timeout")["events"]==[]
+    assert read(now+120,[])["events"]==[]
+    assert read(now+180,[("gemini-same","cheap"),("gemini-same","cheap")])["events"]==[]
+    events=read(now+240,[("gemini-new","standard"),("gemini-same","cheap")])["events"]
+    assert {(e["model_name"],e["group_name"],e["kind"]) for e in events}=={
+        ("gemini-old","standard","absent"),("gemini-new","standard","listed")}
+    assert all(e["previous_at"]==now and e["observed_at"]==now+240 for e in events)
+    assert len(read(now+240,[("gemini-new","standard"),("gemini-same","cheap")])["events"])==2
+    new_provider={**p,"pricing_api":"https://new.example/api/pricing"}
+    assert len(read(now+300,[("gemini-different","standard")],provider=new_provider)["events"])==2
+    after=read(now+360,[("gemini-different","cheap")],provider=new_provider)["events"]
+    assert len(after)==4
+    assert {(e["group_name"],e["kind"]) for e in after if e["observed_at"]==now+360}=={("standard","absent"),("cheap","listed")}
+    assert history.update_and_read([new_provider],[],now+history.RETENTION_SECONDS+400,600)["events"]==[]

@@ -481,3 +481,121 @@ def test_inventory_batch_checks_only_search_matches_once_after_confirmation():
         assert "今天及昨天：正常 3 / 4" in page.locator("#ownFeedRoutes").inner_text()
         assert not errors,errors
         browser.close()
+
+def test_supplier_inventory_group_prices_and_catalog_history_on_mobile():
+    html=(ROOT/"static/model-market.html").read_text()
+    css=(ROOT/"static/model-market.css").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    routes=[]
+    for i,group,price,endpoint in ((0,"标准",4,"same"),(1,"特惠",1.8,"same"),(2,"标准",6,"different")):
+        routes.append({"route_id":str(i),"route_name":"线路"+str(i),"provider_id":"p","provider":"示例站",
+                       "endpoint_bucket":endpoint,"group_management":{"current_group":group,"status":"owner_declared","choices":[
+                           {"provider_id":"p","route_id":str(i),"model_key":"m"+str(i),"model_name":"gemini-4-neon",
+                            "group":"另一组","scope":"route","clear":False,"ticket":"receipt-"+str(i),
+                            "coverage":1,"total":1,"description":"站方说明"}]},
+                       "models":[{"model_name":"gemini-4-neon","group":group,"group_status":"owner_declared",
+                                  "group_price_status":"quoted","group_quote":{"quota_type":0,"price_quote":{"cny":{"input":price,"output":price*5}}},
+                                  "public_directory":"listed","recent_activity":{"completed":3,"failed":1}}]})
+    fixture={"providers":[{"id":"p","name":"示例站","status":"ok","monitor_status":"ok"}],"models":[],
+             "own_routes":routes,"public_history":{"status":"ok","events":[
+                 {"provider_id":"p","model_name":"gemini-old","group_name":"标准","kind":"absent","observed_at":1796350000,"previous_at":1796340000},
+                 {"provider_id":"p","model_name":"claude-old","group_name":"特惠","kind":"listed","observed_at":1796350000,"previous_at":1796340000}]}}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.add_style_tag(content=css)
+        page.evaluate("""fixture=>{
+            window.catalog=fixture;window.posts=[];
+            window.fetch=async (url,opts={})=>{
+                if(url==='/api/model-market/group-declaration'){
+                    const body=JSON.parse(opts.body);
+                    window.posts.push(body);
+                    const route=window.catalog.own_routes.find(r=>r.route_id===body.route_id);
+                    route.group_management.current_group=body.group;
+                    route.models[0].group=body.group;
+                    route.models[0].group_quote=null;
+                    route.models[0].group_price_status='not_listed';
+                    return {ok:true,status:200,json:async()=>({ok:true})};
+                }
+                return {ok:true,status:200,json:async()=>structuredClone(window.catalog)};
+            };
+        }""",fixture)
+        page.add_script_tag(content=js)
+        page.locator(".market-own-supplier").wait_for()
+        assert page.locator(".market-own-supplier").count()==1
+        assert page.locator(".market-own-endpoint").count()==2
+        assert page.locator(".market-own-endpoint").first.locator(".market-own-route").count()==2
+        assert page.locator(".market-own-endpoint").first.get_by_role("link",name="＋ 同址新增分组").get_attribute("href")=="/settings?group_for=0"
+        assert page.locator(".market-own-endpoint").last.get_by_role("link",name="＋ 同址新增分组").get_attribute("href")=="/settings?group_for=2"
+        first=page.locator(".market-own-route").nth(0)
+        second=page.locator(".market-own-route").nth(1)
+        first.locator("summary").click()
+        second.locator("summary").click()
+        assert "输入 ¥4 · 输出 ¥20" in first.locator(".market-own-price").inner_text()
+        assert "输入 ¥1.8 · 输出 ¥9" in second.locator(".market-own-price").inner_text()
+        assert "今天及昨天：正常 3 / 4" in first.inner_text()
+        assert first.get_by_role("button",name="保存分组登记").is_disabled()
+        first.get_by_label("库存实际分组").select_option(label="另一组 · 1/1 个模型列在该组 · 站方说明")
+        page.once("dialog",lambda d:d.dismiss())
+        first.get_by_role("button",name="保存分组登记").click()
+        assert page.evaluate("window.posts.length")==0
+        page.once("dialog",lambda d:d.accept())
+        first.get_by_role("button",name="保存分组登记").click()
+        page.wait_for_function("window.posts.length===1 && !document.getElementById('refreshButton').disabled")
+        assert page.evaluate("window.posts[0]")=={"provider_id":"p","route_id":"0","model_key":"m0","model_name":"gemini-4-neon","group":"另一组","scope":"route","clear":False,"ticket":"receipt-0"}
+        first.locator("summary").click()
+        assert "登记组暂无此模型报价" in first.inner_text()
+        assert "特惠" in second.locator("summary").inner_text()
+        page.locator("#modelSearch").fill("gemini")
+        page.locator("#catalogHistoryPanel summary").click()
+        assert "gemini-old" in page.locator("#catalogHistoryEvents").inner_text()
+        assert "本次目录未列出" in page.locator("#catalogHistoryEvents").inner_text()
+        assert "claude-old" not in page.locator("#catalogHistoryEvents").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert not errors,errors
+        browser.close()
+
+def test_market_group_link_creates_only_blank_same_address_draft():
+    source=(ROOT/"static/settings.html").read_text()
+    js=source[source.index("function newCustomModel()"):source.index("// 默认模型：")]
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content('<details><summary>线路</summary><div id="customRoutesList"></div></details>')
+        page.add_script_tag(content="""
+        var customModelRoutes=[], protocolSavedModels=new Map(), protocolProbeBusy=false;
+        var counter=0;
+        const $=x=>document.getElementById(x), makeRouteId=()=> 'new-'+(++counter);
+        const escHtml=x=>String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+        const escAttr=escHtml;
+        window.alert=x=>{throw Error(x)};
+        """+js+"""
+        customModelRoutes=normalizeRoutesForUi([
+           {id:'standard',name:'标准',base_url:'https://relay.example/v1',api_key:'fixture-a',models:[{key:'a-gemini',model:'gemini'}]},
+           {id:'cheap',name:'特惠',base_url:'https://relay.example/other',api_key:'fixture-b',models:[{key:'b-gemini',model:'gemini'}]}
+        ]);
+        const before=JSON.stringify(collectCustomRoutes());
+        renderCustomRoutes();
+        """)
+        assert page.evaluate("addCustomGroupForId('missing')===null")
+        assert page.evaluate("customModelRoutes.length")==2
+        draft=page.evaluate("addCustomGroupForId('cheap')")
+        assert draft["base_url"]=="https://relay.example/other"
+        assert draft["api_key"]=="" and draft["name"]=="" and draft["models"][0]["model"]==""
+        assert page.locator("details").evaluate("(el)=>el.open")
+        card=page.locator('[data-route-id="new-1"]')
+        assert card.is_visible()
+        # The original records are untouched; don't collect an incomplete draft.
+        assert page.evaluate("""() => {
+            const draft=customModelRoutes.pop();
+            const same=JSON.stringify(collectCustomRoutes())===before;
+            customModelRoutes.push(draft);
+            return same;
+        }""")
+        assert not errors,errors
+        browser.close()
