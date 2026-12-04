@@ -133,3 +133,20 @@ html[data-theme="dark"] .market-quick-search button, html[data-theme="dark"] .ma
 .market-group-choice { margin-top:8px; padding:8px; border:1px solid var(--border); border-radius:9px; }
 .market-group-choice label { display:flex; flex-direction:column; gap:5px; font-size:11px; color:var(--text2); }
 .market-group-choice select { width:100%; min-width:0; padding:7px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:7px; font:inherit; }
+
+.market-discovery { margin: 0 0 14px; padding: 12px; border: 1px solid var(--border); border-radius:12px; background:var(--surface2); }
+.market-discovery > strong { font-size:13px; }
+.market-discovery > p { font-size:11px; line-height:1.55; margin:6px 0; color:var(--text2); }
+.market-discovery-providers { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:6px; }
+.market-discovery-providers button { display:flex; flex-direction:column; align-items:flex-start; text-align:left; gap:3px; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); font:inherit; cursor:pointer; min-width:0; overflow-wrap:anywhere; }
+.market-discovery-providers button span { font-size:10px; color:var(--text2); }
+.market-discovery-providers button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+
+.market-own-routes { display:grid; gap:7px; margin-top:10px; }
+.market-own-route { min-width:0; border:1px solid var(--border); border-radius:9px; padding:9px; background:var(--surface2); overflow-wrap:anywhere; }
+.market-own-route summary { cursor:pointer; font-size:12px; }
+.market-own-route summary span { display:block; font-size:11px; color:var(--text2); margin:4px 0 0 12px; }
+.market-own-model { display:flex; flex-direction:column; gap:3px; margin:7px 0 0; padding:7px; background:var(--surface); border-radius:7px; font-size:11px; }
+.market-own-model span,.market-own-note { font-size:11px; color:var(--text2); line-height:1.55; }
+.market-own-note { margin-top:8px; }
+#ownFeedSearch { min-width:0; width:100%; max-width:320px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); padding:8px; font:inherit; }
