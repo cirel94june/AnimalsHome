@@ -400,6 +400,12 @@ async def _context_block(actor: str, message: str, chat_id: str = "", chat_type:
     return result
 
 
+def _capture_platform(cfg: dict[str, Any], chat_type: str) -> str:
+    """Read and capture use the same platform namespace for home rooms."""
+    base = str(cfg.get("platform") or "aionshome")
+    return base if chat_type == "private" else f"{base}-group"
+
+
 async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat_id: str = "",
                              chat_type: str = "private", *, background: bool = False) -> str:
     source_ai = source_ai_for(actor, cfg)
@@ -409,6 +415,7 @@ async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat
         "mode": "incremental",
         "max_chars": int(cfg.get("context_max_chars") or 2500),
         "chat_type": _chat_type(chat_type),
+        "platform": _capture_platform(cfg, _chat_type(chat_type)),
     }
     if chat_id:
         arguments["chat_id"] = str(chat_id)[:200]
@@ -464,7 +471,8 @@ async def handoff_block(actor: str, chat_type: str = "private", *, background: b
     if not source_ai:
         return ""
     arguments = {"source_ai": source_ai, "mode": "handoff", "max_chars": int(cfg.get("handoff_max_chars") or 1500),
-                 "chat_type": _chat_type(chat_type), "include_objective": False}
+                 "chat_type": _chat_type(chat_type), "include_objective": False,
+                 "platform": _capture_platform(cfg, _chat_type(chat_type))}
     if background:
         arguments["background"] = True
     try:
@@ -639,8 +647,8 @@ def _enqueue(actor: str, user_message: str, ai_response: str, chat_type: str, *,
     global _dropped
     cfg = load_config()
     source_ai = source_ai_for(actor, cfg)
-    base_platform = str(cfg.get("platform") or "aionshome")
-    platform = base_platform if chat_type == "private" else f"{base_platform}-{chat_type}"
+    platform = (_capture_platform(cfg, chat_type) if chat_type in ("private", "group")
+                else f"{str(cfg.get('platform') or 'aionshome')}-{chat_type}")
     with closing(_outbox()) as conn, conn:
         _record_activity(conn, actor, user_message, ai_response, chat_type)
         if not source_ai:

@@ -257,3 +257,25 @@ def test_rest_receipt_not_truncated_at_200_chars(monkeypatch):
         {"Authorization": "Bearer synthetic"}, {"event_id": "evt-rest-1"}, receipt=receipt))
     assert result == ("ok", "")
     assert receipt == {"event_id": "evt-rest-1", "raw_event_id": 42, "complete": True}
+
+
+@pytest.mark.parametrize("chat_type,base,expected", [
+    ("private", "aionshome", "aionshome"),
+    ("private_group", "aionshome", "aionshome-group"),
+    ("private", "custom-home", "custom-home"),
+    ("private_group", "custom-home", "custom-home-group"),
+])
+def test_incremental_context_explicit_platform_matches_capture(monkeypatch, chat_type, base, expected):
+    cfg = {"actors": {"aion":"claude"}, "platform":base}
+    calls = []
+    async def fake_call(cfg, tool, args):
+        calls.append((tool, args))
+        return '{"text":"synthetic"}'
+    monkeypatch.setattr(bridge, "_call_tool", fake_call)
+    result = asyncio.run(bridge._incremental_block(cfg, "aion", "synthetic", "42", chat_type))
+    assert "synthetic" in result
+    assert calls[0][0] == "context"
+    assert calls[0][1]["platform"] == expected
+    assert calls[0][1]["chat_type"] == chat_type
+    assert calls[0][1]["chat_id"] == "42"
+    assert bridge._capture_platform(cfg, "private" if chat_type == "private" else "group") == expected
