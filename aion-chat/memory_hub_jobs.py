@@ -254,7 +254,19 @@ async def write_handoff(actor: str, session_ts: float, *, now: float | None = No
     return "saved"
 
 
+def automatic_handoff_enabled() -> bool:
+    """Legacy timer is retained for rollback until raw-first is accepted.
+
+    raw_first disables only scheduled generation. Existing cards, ordinary
+    capture, Hub cross-platform continuity and explicit save APIs are unchanged.
+    Unknown modes keep the existing behaviour until rollout is verified.
+    """
+    return os.getenv("MEMORY_HUB_HANDOFF_MODE", "legacy").strip().lower() != "raw_first"
+
+
 async def run_handoffs(now: float | None = None) -> dict[str, str]:
+    if not automatic_handoff_enabled():
+        return {}  # no database scan, model call, write, or timeline event
     now = now or time.time()
     cfg = bridge.load_config()
     if not bridge._is_active(cfg) or bridge._in_cooldown("write"):
