@@ -15,7 +15,7 @@ def test_provider_registry_is_fixed_https_and_only_verified_public_apis():
     assert len(market.PROVIDERS) == 21
     public = [p for p in market.PROVIDERS if p.get("pricing_api")]
     assert len(public) == 16
-    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 10
+    assert sum(bool(p.get("monitor_type")) for p in market.PROVIDERS) == 11
     for provider in market.PROVIDERS:
         assert provider["base"].startswith("https://")
         assert provider["price_url"].startswith(("https://", "http://"))
@@ -1240,3 +1240,76 @@ def test_public_catalog_history_successful_snapshots_not_failures(tmp_path):
     assert len(after)==4
     assert {(e["group_name"],e["kind"]) for e in after if e["observed_at"]==now+360}=={("standard","absent"),("cheap","listed")}
     assert history.update_and_read([new_provider],[],now+history.RETENTION_SECONDS+400,600)["events"]==[]
+
+def test_micu_public_model_performance_preserves_group_and_unknown_sample(monkeypatch):
+    provider=next(p for p in market.PROVIDERS if p["id"]=="micu")
+    monkeypatch.setattr(market,"_monitor_cache",{})
+    monkeypatch.setattr(market,"_fetch_semaphore",asyncio.Semaphore(4))
+    calls=[]
+    now=int(market.time.time())
+    async def read(url):
+        calls.append(url)
+        if url.endswith("/groups"):
+            return {"data":[{"group_name":"standard","availability_rate":100,"updated_at":now,"is_online":True},
+                            {"group_name":"cheap","availability_rate":5,"updated_at":now-10000,"is_online":False}]}
+        assert url.endswith("/model-performance")
+        return {"data":{"enabled":True,"window_hours":1,"groups":{
+            "standard":[{"model_name":"gemini-fixture","success_rate":99,"avg_latency_ms":5000,"avg_ttft_ms":600,"has_ttft":True}],
+            "cheap":[{"model_name":"gemini-fixture","success_rate":5,"avg_latency_ms":2000,"has_ttft":False},
+                     {"model_name":"invalid","success_rate":120}]}}}
+    monkeypatch.setattr(market,"_read_public_json",read)
+    d=asyncio.run(market._load_monitor(provider,True))
+    assert d["status"]=="ok" and len(d["rows"])==2 and len(calls)==2
+    assert all(url.startswith(provider["base"]+"/api/monitoring/public/") for url in calls)
+    a=market._match_monitor("micu","gemini-fixture",d["rows"],"standard")
+    assert a["status"]=="unknown" and a["sample_sufficient"] is False
+    assert a["reported_success_rate"]==99 and a["success_rate"] is None
+    assert a["total_requests"] is None and a["updated_at"] is None
+    assert a["first_token_avg_ms"]==600
+    assert market._match_monitor("micu","gemini-fixture",d["rows"],"cheap")["reported_success_rate"]==5
+    assert market._match_monitor("micu","gemini-fixture",d["rows"],"other") is None
+    assert market._match_monitor("micu","gemini-fixture",d["rows"]+[a],"standard") is None
+    assert [g["fresh"] for g in d["group_observations"]]==[True,False]
+
+
+def test_monitor_failure_stays_stale_until_next_success(monkeypatch):
+    provider=next(p for p in market.PROVIDERS if p["id"]=="micu")
+    monkeypatch.setattr(market,"_monitor_cache",{})
+    monkeypatch.setattr(market,"_fetch_semaphore",asyncio.Semaphore(4))
+    now=[int(market.time.time())]
+    monkeypatch.setattr(market.time,"time",lambda:now[0])
+    calls=[]
+    fail=[False]
+    async def read(url):
+        calls.append(url)
+        if fail[0]:raise TimeoutError()
+        if url.endswith("/groups"):return {"data":[]}
+        return {"data":{"enabled":True,"window_hours":1,"groups":{"standard":[{"model_name":"fixture","success_rate":99}]}}}
+    monkeypatch.setattr(market,"_read_public_json",read)
+    first=asyncio.run(market._load_monitor(provider,True))
+    assert first["status"]=="ok"
+    fail[0]=True;now[0]+=1
+    stale=asyncio.run(market._load_monitor(provider,True))
+    assert stale["status"]=="stale" and stale["fetched_at"]==first["fetched_at"]
+    assert stale["attempted_at"]==now[0]
+    assert asyncio.run(market._load_monitor(provider,False))["status"]=="stale"
+    assert len(calls)==4
+    now[0]+=market.MONITOR_CACHE_SECONDS+1;fail[0]=False
+    assert asyncio.run(market._load_monitor(provider,False))["status"]=="ok"
+    assert len(calls)==6
+
+def test_old_source_observations_do_not_reappear_as_healthy():
+    now=1796359500
+    base={"status":"healthy","success_rate":98,"total_requests":12}
+    for provider,age in (("jumeng",600),("apistar",1800)):
+        old={**base,"updated_at":now-age-1}
+        fresh={**base,"updated_at":now-1}
+        assert market._current_monitor_observation(provider,old,"ok",now)["status"]=="unknown"
+        assert market._current_monitor_observation(provider,fresh,"ok",now)["status"]=="healthy"
+        assert market._current_monitor_observation(provider,fresh,"stale",now)["success_rate"] is None
+    from datetime import datetime,timezone
+    fmt=lambda ts:datetime.fromtimestamp(ts,timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    assert market._current_monitor_observation("dzzi",{**base,"updated_at":fmt(now-601)},"ok",now)["status"]=="unknown"
+    assert market._current_monitor_observation("dzzi",{**base,"updated_at":fmt(now-60)},"ok",now)["status"]=="healthy"
+    assert market._current_monitor_observation("micu",{"reported_success_rate":100,"sample_sufficient":False},"ok",now)["status"]=="unknown"
+    assert market._current_monitor_observation("micu",{"reported_success_rate":100},"stale",now)["reported_success_rate"] is None
