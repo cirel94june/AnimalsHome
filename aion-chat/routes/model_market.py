@@ -42,7 +42,7 @@ PROVIDERS = (
     {"id": "jixiang", "name": "即享", "base": "https://cn.jixiangai.xyz", "price_url": "https://cn.jixiangai.xyz/pricing", "monitor_url": "https://online.jixiangai.xyz", "pricing_api": "https://cn.jixiangai.xyz/api/pricing", "monitor_type": "jixiang_logs"},
     {"id": "xingya", "name": "星芽", "base": "https://xingya.site", "price_url": "https://xingya.site/pricing", "monitor_url": "https://xingya.site/pricing", "pricing_api": "https://xingya.site/api/pricing"},
     {"id": "apistar", "name": "星辰", "base": "https://api1.apistar.com.cn", "price_url": "https://api1.apistar.com.cn/pricing", "monitor_url": "https://channels.apistar.com.cn", "initial_status": "auth", "monitor_type": "apistar"},
-    {"id": "micu", "name": "米醋", "base": "https://www.micuapi.ai", "price_url": "https://www.micuapi.ai/pricing", "monitor_url": "https://www.micuapi.ai/monitoring", "initial_status": "auth"},
+    {"id": "micu", "name": "米醋", "base": "https://www.micuapi.ai", "price_url": "https://www.micuapi.ai/pricing", "monitor_url": "https://www.micuapi.ai/monitoring", "initial_status": "auth", "monitor_type": "micu_performance"},
     {"id": "timi", "name": "TIMI", "base": "https://timicc.com", "price_url": "https://timicc.com/timi/models", "monitor_url": "https://status.timicc.com/", "initial_status": "login_page", "monitor_type": "timi_probe"},
     {"id": "switchbase", "name": "Switchbase", "base": "https://switchbase.vip", "price_url": "https://switchbase.vip/pricing", "monitor_url": "https://switchbase.vip/pricing", "initial_status": "auth"},
     {"id": "shuaiapi", "name": "帅API", "base": "https://api.shuaiapi.com", "price_url": "https://api.shuaiapi.com/pricing", "monitor_url": "https://api.shuaiapi.com/performance", "pricing_api": "https://api.shuaiapi.com/api/pricing"},
@@ -935,6 +935,65 @@ def _normalize_jixiang_logs(payload: dict, now: int) -> list[dict]:
     return rows
 
 
+def _public_percent(value):
+    value = _number(value)
+    return value if value is not None and 0 <= value <= 100 else None
+
+
+def _normalize_micu_performance(payload: dict, now: int) -> list[dict]:
+    """Published group/model aggregates; no request denominator or source timestamp."""
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("enabled") is not True:
+        raise ValueError("米醋公开模型性能尚未启用")
+    groups, window = data.get("groups"), data.get("window_hours")
+    if (not isinstance(groups, dict) or len(groups) > 200 or type(window) is not int
+            or not 1 <= window <= 168):
+        raise ValueError("米醋模型性能格式未知")
+    rows = []
+    for group, items in groups.items():
+        if not isinstance(group, str) or not group or len(group)>120 or not isinstance(items,list):
+            continue
+        if len(items)>MAX_MODELS or len(rows)+len(items)>MAX_MODELS:
+            raise ValueError("米醋公开模型目录超过上限")
+        for item in items:
+            if not isinstance(item,dict):
+                continue
+            name = item.get("model_name")
+            rate = _public_percent(item.get("success_rate"))
+            if not isinstance(name,str) or not name or len(name)>200 or rate is None:
+                continue
+            rows.append({"model_name":name,"group":group,"exact_billing_group":group,
+                         "status":"unknown","label":"站方统计，样本数未知",
+                         "reported_success_rate":rate,"success_rate":None,"total_requests":None,
+                         "sample_kind":"reported","sample_sufficient":False,
+                         "latency_ms":_nonnegative(item.get("avg_latency_ms")),
+                         "first_token_avg_ms":_nonnegative(item.get("avg_ttft_ms")) if item.get("has_ttft") is True else None,
+                         "updated_at":None,"observed_at":now,
+                         "time_window":str(window)+"小时站方汇总",
+                         "source":"米醋公开模型性能（未公布样本数及统计更新时间）"})
+    if not rows:
+        raise ValueError("米醋公开模型性能暂未返回有效记录")
+    return rows
+
+
+def _normalize_micu_groups(payload: dict, now: int) -> list[dict]:
+    items = payload.get("data")
+    if not isinstance(items,list) or len(items)>200:
+        return []
+    rows = []
+    for item in items:
+        if not isinstance(item,dict):
+            continue
+        name,stamp = item.get("group_name"),_number(item.get("updated_at"))
+        if not isinstance(name,str) or not name or len(name)>120:
+            continue
+        fresh = stamp is not None and -30 <= now-stamp <= 900
+        rows.append({"group":name,"reported_rate":_public_percent(item.get("availability_rate")),
+                     "updated_at":stamp,"fresh":fresh,
+                     "reported_online":item.get("is_online") if type(item.get("is_online")) is bool else None})
+    return rows
+
+
 async def _load_monitor(provider: dict, force: bool = False) -> dict:
     provider_id = provider["id"]
     monitor_type = provider.get("monitor_type")
@@ -942,7 +1001,7 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
     now = int(time.time())
     if not monitor_type:
         return {"status": "not_integrated", "rows": [], "fetched_at": 0, "message": provider.get("monitor_note", "")}
-    if not force and cached and now - cached.get("fetched_at", 0) < MONITOR_CACHE_SECONDS:
+    if not force and cached and 0 <= now - cached.get("attempted_at", cached.get("fetched_at",0)) < MONITOR_CACHE_SECONDS:
         return cached
     try:
         async with _fetch_semaphore:
@@ -975,7 +1034,9 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
                             "label": {"healthy": "正常", "error": "异常", "unknown": "未知"}[status],
                             "success_rate": rate,
                             "total_requests": None,
-                            "latency_ms": _number(latest.get("ping")),
+                            "sample_kind": "probe", "probe_checks": len(recent),
+                            "sample_sufficient": bool(recent),
+                            "latency_ms": _nonnegative(latest.get("ping")),
                             "average_use_time_sec": None,
                             "updated_at": _text(latest.get("time"), 40),
                             "time_window": "最近24次探测",
@@ -1071,6 +1132,16 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
                 payload = await _read_public_json("https://online.jixiangai.xyz/api/status")
                 rows = _normalize_jixiang_logs(payload, now)
                 result = {"status": "ok", "rows": rows, "fetched_at": now, "message": ""}
+            elif monitor_type == "micu_performance":
+                base = provider["base"] + "/api/monitoring/public/"
+                performance, groups = await asyncio.gather(_read_public_json(base+"model-performance"),
+                                                           _read_public_json(base+"groups"),return_exceptions=True)
+                if isinstance(performance,Exception):
+                    raise performance
+                rows = _normalize_micu_performance(performance,now)
+                group_rows = _normalize_micu_groups(groups,now) if isinstance(groups,dict) else []
+                result = {"status":"ok","rows":rows,"fetched_at":now,
+                          "group_observations":group_rows,"message":"站方性能汇总未公布模型请求次数"}
             elif monitor_type == "apistar":
                 payload = await _read_public_json("https://channels.apistar.com.cn/status.json")
                 rows = []
@@ -1101,6 +1172,7 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
         # Empty upstream payloads are not evidence of a working live source.
         if result.get("status") == "ok" and not result.get("rows"):
             raise ValueError("公开监控暂未返回有效条目")
+        result["attempted_at"] = now
         _monitor_cache[provider_id] = result
         return result
     except Exception as error:
@@ -1112,8 +1184,36 @@ async def _load_monitor(provider: dict, force: bool = False) -> dict:
         elif isinstance(error, (ValueError, LookupError, RuntimeError)):
             message = str(error)
         if cached and cached.get("rows"):
-            return {**cached, "status": "stale", "message": message}
-        return {"status": "unavailable", "rows": [], "fetched_at": 0, "message": message}
+            result = {**cached, "status": "stale", "message": message, "attempted_at":now}
+        else:
+            result = {"status": "unavailable", "rows": [], "fetched_at": 0, "message": message, "attempted_at":now}
+        _monitor_cache[provider_id] = result
+        return result
+
+
+def _current_monitor_observation(provider_id, row, source_status, now):
+    observed = dict(row)
+    if observed.get("total_requests") == 0 or observed.get("sample_sufficient") is False:
+        observed.update(status="unknown", label="样本不足" if observed.get("sample_kind")!="reported" else "站方统计，样本数未知", success_rate=None)
+    if source_status != "ok":
+        observed.update(status="unknown", label="旧监控数据", success_rate=None, reported_success_rate=None)
+    if provider_id in ("jumeng","apistar"):
+        stamp = _number(observed.get("updated_at"))
+        max_age = 1800 if provider_id=="apistar" else 600
+        if stamp is None or not -30 <= now-stamp <= max_age:
+            observed.update(status="unknown",label="站方观测时间过旧或未知",success_rate=None)
+    if provider_id=="dzzi":
+        try:
+            from datetime import timezone
+            stamp = datetime.fromisoformat(observed.get("updated_at") or "")
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            fresh = -30 <= now-stamp.timestamp() <= 600
+        except (TypeError,ValueError,OverflowError,OSError):
+            fresh = False
+        if not fresh:
+            observed.update(status="unknown",label="探测时间过旧或未知",success_rate=None)
+    return observed
 
 
 def _monitor_match_key(value: str) -> str:
@@ -1128,6 +1228,9 @@ def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict], 
         # Probe name is only a naming match, not independent proof of group access.
         exact = [r for r in monitor_rows if r.get("model_name") == model_name and r.get("group") == group]
         return exact[0] if len(exact) == 1 else None
+    if provider_id == "micu":
+        exact = [r for r in monitor_rows if r.get("model_name")==model_name and r.get("exact_billing_group")==group]
+        return exact[0] if len(exact)==1 else None
     if provider_id == "jixiang":
         # Prefer exact group rows; use one model-wide aggregate only when unambiguous.
         matching = [r for r in monitor_rows if r.get("model_name") == model_name]
@@ -1452,12 +1555,7 @@ async def build_catalog(force: bool = False) -> dict:
             rows.extend(_monitor_only_rows(provider, unmatched, configured_by_origin.get(origin, set())))
             for row in rows:
                 if row.get("monitor"):
-                    observed = dict(row["monitor"])
-                    if observed.get("total_requests") == 0 or observed.get("sample_sufficient") is False:
-                        observed.update(status="unknown", label="样本不足", success_rate=None)
-                    if monitor.get("status") != "ok":
-                        observed.update(status="unknown", label="旧监控数据")
-                    row["monitor"] = observed
+                    row["monitor"] = _current_monitor_observation(provider["id"],row["monitor"],monitor.get("status"),time.time())
             providers.append({
                 "id": provider["id"], "name": provider["name"],
                 "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
@@ -1468,6 +1566,8 @@ async def build_catalog(force: bool = False) -> dict:
                 "monitor_message": monitor.get("message", ""),
                 "monitor_count": len(monitor_rows),
                 "monitor_fetched_at": monitor.get("fetched_at", 0),
+                "monitor_attempted_at": monitor.get("attempted_at", 0),
+                "monitor_group_observations": monitor.get("group_observations",[]) if monitor.get("status")=="ok" else [],
             })
             for row in rows:
                 row["comparison_quote"] = _comparison_quote(row, profile) if result["status"] == "ok" and row.get("pricing_available") is not False else {}

@@ -179,7 +179,7 @@
         isRegistered(first) ? '<span class="market-pill good">有线路登记为此组 · 权限未核验</span>' : first.configured ? '<span class="market-pill warn">仅同名线路 · 非本组已用证明</span>' : '<span class="market-pill warn">本机尚未配置</span>',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
         monitorPill,
-        ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')
+        ...(Array.isArray(first.protocols)?first.protocols:[]).map(p => '<span class="market-pill">' + esc(p) + '</span>')
       ].filter(Boolean).join('');
       const configuredRoutes = Array.isArray(first.configured_routes) ? first.configured_routes : [];
       const routeDetails = configuredRoutes.length ? configuredRoutes.map(route => {
@@ -260,6 +260,8 @@
         if (monitor.group) bits.push('监控组 ' + monitor.group);
         bits.push(monitor.sample_kind === 'probe' ? '公开探测，名称匹配不证明分组或本 Key 实测' : '公开模型监控，非本 Key 或分组实测');
         if (observationState !== 'unknown' && number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + (monitor.sample_kind === 'probe' ? '% 探测可用率' : '% 成功率'));
+        if (provider.monitor_status==='ok' && number(monitor.reported_success_rate)!==null) bits.push('站方报告 '+fmt(monitor.reported_success_rate)+'%（样本数未知，不计为正常）');
+        if (provider.monitor_status==='ok' && number(monitor.first_token_avg_ms)!==null) bits.push('首 token 均值 '+fmt(monitor.first_token_avg_ms)+' ms');
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
         if (monitor.sample_kind === 'probe' && number(monitor.probe_checks) !== null) bits.push(fmt(monitor.probe_checks) + ' 次探测');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
@@ -295,7 +297,9 @@
   function renderProviders() {
     $('providerDirectory').innerHTML = state.providers.map(provider => {
       const monitorText = provider.monitor_status === 'ok' ? '监控已读取 · ' + provider.monitor_count + ' 条' : provider.monitor_status === 'stale' ? '监控显示旧数据' : provider.monitor_status === 'unavailable' ? (provider.monitor_message || '监控暂时读不到') : (provider.monitor_message || '监控数据待接入');
-      return '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">价格：' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div><div class="provider-state">状态：' + esc(monitorText) + (provider.monitor_fetched_at ? ' · ' + date(provider.monitor_fetched_at) : '') + '</div></div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>';
+      const groups=Array.isArray(provider.monitor_group_observations)?provider.monitor_group_observations:[];
+      const groupText=groups.length?'<details class="market-formula"><summary>'+groups.length+' 个公开分组汇总（非模型实测）</summary>'+groups.map(g=>'<div class="provider-state">'+esc(g.group)+' · '+esc(g.fresh && number(g.reported_rate)!==null?'站方报告 '+fmt(g.reported_rate)+'%（样本数未知）':'旧数据／未知')+'</div>').join('')+'</details>':'';
+      return '<div class="provider-item"><span class="provider-indicator ' + esc(provider.status) + '"></span><div class="provider-info"><div class="provider-name">' + esc(provider.name) + (provider.configured ? ' · 已配置' : '') + '</div><div class="provider-state">价格：' + esc(providerState(provider)) + (provider.fetched_at ? ' · ' + date(provider.fetched_at) : '') + '</div><div class="provider-state">状态：' + esc(monitorText) + (provider.monitor_fetched_at ? ' · ' + date(provider.monitor_fetched_at) : '') + '</div>'+groupText+'</div><div class="provider-links">' + link(provider.price_url,'价格入口') + (provider.monitor_url ? link(provider.monitor_url,'监控') : '') + '</div></div>';
     }).join('');
   }
   function renderSummary(payload) {
@@ -379,7 +383,8 @@
         const publicText=model.public_directory==='listed'?'公开报价目录列出':model.public_directory==='not_listed'?'当前公开报价目录未列出':'公开报价目录未知';
         const q=model.group_quote;
         const obs=q?.monitor;
-        const monitor=obs?.status && obs.status!=='unknown' ? '公开监控：'+(obs.label||obs.status)+(number(obs.success_rate)!==null?' · '+fmt(obs.success_rate)+'%':'')+' · '+(obs.time_window||'')+'（非本 Key 实测）' : '无可判断的匹配公开监控';
+        const sourceOk=providerById(route.provider_id).monitor_status==='ok';
+        const monitor=sourceOk && obs?.status && obs.status!=='unknown' ? '公开监控：'+(obs.label||obs.status)+(number(obs.success_rate)!==null?' · '+fmt(obs.success_rate)+'%':'')+' · '+(obs.time_window||'')+'（非本 Key 实测）' : sourceOk && number(obs?.reported_success_rate)!==null ? '站方报告 '+fmt(obs.reported_success_rate)+'%（样本数未知，非本 Key 实测）' : '无可判断的匹配公开监控';
         return '<div class="market-own-model"><strong>'+esc(model.model_name)+'</strong><span>'+esc((groupLabels[model.group_status]||'分组未知')+(model.group?' · '+model.group:''))+'</span><span class="market-own-price">'+ownQuoteText(model)+'</span>'+
           (q?.group_description?'<span>站方分组介绍：'+esc(q.group_description)+'</span>':'')+
           '<span>'+esc(publicText)+' · '+esc(e ? (labels[e.status]||labels.unchecked)+(e.checked_at?' · '+date(e.checked_at):'') : '不支持目录核验')+'</span><span>'+esc(monitor)+'</span><span>'+esc(recentText+interrupted+observed)+'</span><span>'+esc(history)+'</span></div>';
