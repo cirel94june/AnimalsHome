@@ -71,6 +71,11 @@
         <div id="discoveryProviders" class="market-discovery-providers"></div>
         <p>点击站点查看全部匹配记录。正常仅指当前公开监控，非本 Key 实测；未见监控不等于不可用。</p>
       </div>
+      <details class="market-discovery" id="catalogHistoryPanel">
+        <summary><strong>近期公开目录变动</strong> <span id="catalogHistoryCount"></span></summary>
+        <p>比较两次成功读取的目录；本次未列出不等于确定下架。初次读取只建立基线。随上方搜索词和供应商筛选，最多展示近期500条记录中的匹配项。</p>
+        <div id="catalogHistoryEvents" class="market-own-routes"></div>
+      </details>
       <div id="marketResults" class="market-results">
         <div class="market-loading"><span class="market-spinner"></span>正在读取公开价格目录…</div>
       </div>
@@ -82,7 +87,7 @@
       </div>
     </section>
     <section class="market-provider-section">
-      <div class="market-results-heading"><div><h2>我的口粮 · 已保存线路</h2><p>独立于公开市场；即使目录没有报价，也显示本机已保存的模型。不自动核验或修改线路。</p></div><span class="market-result-count" id="ownFeedCount">—</span></div>
+      <div class="market-results-heading"><div><h2>我的口粮 · 供应商与分组</h2><p>同一保存地址下管理独立分组；每组保留自己的 Key 和模型。实际分组、参考价及近期调用放在一起。</p><a href="/settings" class="market-own-settings">前往设置：新增分组／编辑模型</a></div><span class="market-result-count" id="ownFeedCount">—</span></div>
       <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
       <button id="ownCheckBatch" class="market-declare" type="button" disabled>核验搜索命中的线路目录</button>
       <p id="ownCheckStatus" class="market-own-note" role="status"></p>

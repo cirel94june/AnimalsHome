@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 import relay_models
 import market_identity
+import market_catalog_history
 from config import SETTINGS, SEAT_ROUTES_KEY, normalize_custom_model_routes
 
 router = APIRouter()
@@ -209,7 +210,7 @@ class GroupDeclaration(BaseModel):
     model_name: str = Field(min_length=1, max_length=200)
     ticket: str = Field(pattern=r"^[0-9a-f]{1,16}\.[0-9a-f]{64}$", min_length=66, max_length=81)
     clear: bool = False
-    scope: str = Field(default="model", pattern=r"^(model|route)$")
+    scope: str = Field(default="model", pattern=r"^(model|route|inventory_clear)$")
 
 
 @router.post("/api/model-market/group-declaration")
@@ -220,6 +221,31 @@ async def declare_group(request: Request, body: GroupDeclaration):
     async with _catalog_lock:
         provider = next((p for p in PROVIDERS if p["id"] == body.provider_id), None)
         cached = _provider_cache.get(body.provider_id) or {}
+        if body.scope == "inventory_clear":
+            # An explicitly registered group may disappear from the catalogue.
+            # Clearing the owner's own record needs no network or new group proof.
+            candidates = _binding_candidates()
+            candidate = candidates.get((body.route_id, body.model_key))
+            if not body.clear or not provider or candidate is None:
+                raise HTTPException(409, "线路身份已改变，请刷新")
+            route, model = candidate
+            if (model["model"] != body.model_name
+                    or _origin_key(route["base_url"]) != _origin_key(provider["base"])
+                    or any((route["id"],m["key"]) not in candidates for m in route["models"])):
+                raise HTTPException(409, "线路身份已改变，请刷新")
+            try:
+                saved = market_identity.read_routes().get(body.route_id)
+                legacy = market_identity.read_all()
+                current = market_identity.route_description(saved,route,provider["id"],body.group)
+                if ((current or {}).get("status") != "owner_declared"
+                        or not market_identity.verify_inventory_clear_ticket(route,provider["id"],body.group,saved,legacy,body.ticket)):
+                    raise HTTPException(409, "登记已改变，请刷新")
+                market_identity.set_route_binding(route,provider["id"],body.group,market_identity.revision(saved),clear=True)
+            except market_identity.Conflict:
+                raise HTTPException(409, "关联已改变，请刷新") from None
+            except (sqlite3.Error,OSError):
+                raise HTTPException(503, "分组档案暂不可读写，未确认保存") from None
+            return {"ok":True,"status":"unassigned","scope":"route"}
         # No upstream call or credential use here. Require current public evidence.
         if (not provider or cached.get("status") != "ok"
                 or time.time() - (cached.get("fetched_at") or 0) > CACHE_SECONDS):
@@ -1178,9 +1204,22 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
     for provider in providers:
         all_origins.setdefault(_origin_key(provider["base"]), []).append(provider)
     price_rows = {}
+    actions_by_route = {}
     for row in rows:
         if row.get("pricing_available") is True and row.get("provider_id") and row.get("model_name"):
             price_rows.setdefault((row["provider_id"],row["model_name"]), []).append(row)
+            for entry in row.get("configured_routes",[]):
+                association = entry.get("group_association") or {}
+                if not association.get("route_ticket") or (association.get("status")=="owner_declared" and association.get("scope")=="route"):
+                    continue
+                route_id = entry.get("route_id")
+                if not route_id:
+                    continue
+                action = {"provider_id":row["provider_id"],"route_id":route_id,"model_key":entry["model_key"],
+                          "model_name":row["model_name"],"group":row["group"],"scope":"route","clear":False,
+                          "ticket":association["route_ticket"],"coverage":association["route_coverage"],
+                          "total":association["route_total"],"description":row.get("group_description","")}
+                actions_by_route.setdefault(route_id,{}).setdefault((row["provider_id"],row["group"]),action)
     recent_activity = recent_activity or {}
     source_status = source_status or {}
     result = []
@@ -1211,9 +1250,22 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
                         group = declared
                 else:
                     status = "unassigned"
-            matched_group = sum(r.get("group")==group for r in matches) if group else 0
-            if group and matched_group!=1:
+            exact = [r for r in matches if r.get("group")==group and _concrete_group(r)] if group else []
+            if group and len(exact)!=1:
                 status = "group_not_in_catalog"
+            # Only a fresh, unique, explicitly declared group may supply the
+            # price on a saved model. Never pick the lowest same-name quote.
+            quote = None
+            if group and provider and source_status.get(provider["id"])=="ok" and len(exact)==1:
+                row = exact[0]
+                if row.get("price_scope") != "public_base":
+                    quote = {k:row.get(k) for k in ("price_quote","comparison_quote","quota_type","billing_expr",
+                                                  "group_ratio","group_description","fetched_at","monitor")}
+            group_price_status = ("unassigned" if not group else
+                                  "source_unknown" if source_status.get(provider["id"])!="ok" else
+                                  "ambiguous" if len(exact)>1 else
+                                  "not_listed" if not exact else
+                                  "quoted" if quote and quote.get("price_quote") else "unknown_price")
             usage = _safe_route_activity(activity.get(key),configured_prices.get(route["id"]),usage_module) if eligible else None
             recent = _safe_route_activity(recent_activity.get(key)) if eligible else None
             evidence = None
@@ -1230,7 +1282,8 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
                            "model_key":_text(model["key"],200),
                            "protocol":"anthropic" if model.get("protocol")=="anthropic" else "openai",
                            "catalog_count":len(matches),"public_directory":public,"directory_evidence":evidence,
-                           "group":group,"group_status":status,"activity":usage,"recent_activity":recent})
+                           "group":group,"group_status":status,"group_price_status":group_price_status,
+                           "group_quote":quote,"activity":usage,"recent_activity":recent})
         cache = _directory_cache.get(route["id"]) if check else None
         discovery = None
         if cache and hmac.compare_digest(cache["identity"],market_identity.directory_identity(route)) and 0 <= time.time()-cache["checked_at"] <= DIRECTORY_TTL:
@@ -1244,10 +1297,27 @@ def _own_feed_inventory(providers, rows, declarations, route_declarations, bindi
                 discovery = {"directory_count":len(ids),"new_count":len(new_ids),
                              "public_new_ids":known[:60],"public_new_count":len(known),
                              "checked_at":cache["checked_at"]}
+        management = None
+        if unique and provider and route["models"] and all((route["id"],m["key"]) in binding_candidates for m in route["models"]):
+            current_group = whole.get("group_name") if whole else None
+            current = market_identity.route_description(whole,route,provider["id"],current_group or "")
+            legacy_groups = sorted({m["group"] for m in models if m["group"]}) if whole is None else []
+            choices = [action for (pid,_),action in actions_by_route.get(route["id"],{}).items()
+                       if pid==provider["id"] and source_status.get(pid)=="ok"]
+            clear = None
+            if (current or {}).get("status")=="owner_declared":
+                m = route["models"][0]
+                clear = {"provider_id":provider["id"],"route_id":route["id"],"model_key":m["key"],"model_name":m["model"],
+                         "group":current_group,"scope":"inventory_clear","clear":True,
+                         "ticket":market_identity.inventory_clear_ticket(route,provider["id"],current_group,whole,declarations)}
+            management = {"current_group":current_group if clear else None,"status":(current or {}).get("status","unassigned"),
+                          "legacy_groups":legacy_groups,"choices":sorted(choices,key=lambda a:a["group"]),"clear":clear}
         result.append({"route_id":_text(route["id"],200),"route_name":_text(route.get("name"),120) or _text(route["id"],200),
+                       "endpoint_bucket":market_identity.endpoint_bucket(route["base_url"]),
                        "provider_id":provider["id"] if provider else None,
                        "provider":provider["name"] if provider else "未匹配收录站点",
-                       "ambiguous":not unique,"models":models,"directory_check":check,"discovery":discovery})
+                       "ambiguous":not unique,"models":models,"directory_check":check,"discovery":discovery,
+                       "group_management":management})
     return result
 
 
@@ -1273,6 +1343,8 @@ async def build_catalog(force: bool = False) -> dict:
             asyncio.gather(*(_load_provider(provider, force) for provider in PROVIDERS)),
             asyncio.gather(*(_load_monitor(provider, force) for provider in PROVIDERS)),
         )
+        public_history = await asyncio.to_thread(market_catalog_history.update_and_read,
+                                                   PROVIDERS,results,int(time.time()),CACHE_SECONDS)
         result_by_id = {result["provider_id"]: result for result in results}
         monitor_by_id = {provider["id"]: result for provider, result in zip(PROVIDERS, monitor_results)}
         configured_by_origin = _configured_routes()
@@ -1404,6 +1476,7 @@ async def build_catalog(force: bool = False) -> dict:
             "providers": providers,
             "models": models,
             "comparison_profile": profile,
+            "public_history": public_history,
             "own_routes": _own_feed_inventory(PROVIDERS, models, declarations, route_declarations, binding_candidates,
                                               activity_by_route_model, configured_prices, usage_module,
                                               recent_by_route_model, {p["id"]:p["status"] for p in providers}),

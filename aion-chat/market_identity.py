@@ -211,3 +211,15 @@ def set_route_binding(route, provider_id, group, expected, *, clear=False):
         conn.execute("INSERT OR REPLACE INTO route_bindings VALUES (?,?,?,?,?,?,?)", (
             route["id"], provider_id, "" if clear else group, salt,
             _digest(bytes.fromhex(salt), route, _ROUTE_MARKER), int(time.time()), secrets.token_hex(16)))
+
+def endpoint_bucket(base_url: str) -> str:
+    """Opaque process-local bucket for equal saved endpoints; never expose URL."""
+    return hmac.new(_SESSION,b"inventory-endpoint-v1\0"+base_url.encode(),hashlib.sha256).hexdigest()
+
+
+def inventory_clear_ticket(route, provider_id, group, saved, legacy):
+    return ticket(route, _route_receipt_marker(route,legacy), "inventory-clear:"+provider_id, group, revision(saved))
+
+
+def verify_inventory_clear_ticket(route, provider_id, group, saved, legacy, supplied):
+    return verify_ticket(route, _route_receipt_marker(route,legacy), "inventory-clear:"+provider_id, group, revision(saved), supplied)
