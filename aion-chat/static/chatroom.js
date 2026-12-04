@@ -3296,7 +3296,7 @@ function msgHTML(m, nextMessage = null) {
   const isUser = sender === 'user';
   const richUI = !isUser ? window.AionRichUI?.prepare(m, 'room') : null;
   const workMessage = richUI ? {...m, content: richUI.content} : m;
-  const chatWork = !isUser && !richUI ? window.ChatWorks?.prepare(workMessage, 'room') : null;
+  const chatWork = !isUser ? window.ChatWorks?.prepare(workMessage, 'room') : null;
   const originalRaw = chatWork?.content ?? workMessage.content ?? '';
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(originalRaw);
   const raw = crStripWishFulfillmentMarker(inlineToy ? inlineToy.content : originalRaw);
@@ -6589,7 +6589,7 @@ function renderAttachments(atts, options = {}) {
   let musicHtml = '';
   let wishHtml = '';
   atts.forEach(item => {
-    if (item?.type === 'reply_usage') return;
+    if (item?.type === 'reply_usage' || item?.type === 'rich_ui') return;
     const url = typeof item === 'string' ? item : (item.url || '');
     const type = (typeof item === 'object' && item.type) || '';
     if (type === 'expressive_voice') {

@@ -70,13 +70,17 @@
   function prepare(message,kind){
     if(!message||!str(message.id,128)||!message.id||
         !(kind==='conv'&&message.role==='assistant'||kind==='room'&&['aion','connor','ai3','ai4','ai5','ai6'].includes(message.sender)))return null;
-    const extracted=extract(message.content);
-    if(!extracted)return null;
-    const spec=parse(extracted.raw);
-    const fallback=extracted.text||'给你做了一个小界面。';
-    if(!spec)return {content:fallback,card:'<div class="ah-ui-fallback" role="note">这个小界面没有完整生成，正文仍可阅读。</div>'};
+    const atts=Array.isArray(message.attachments)?message.attachments:[];
+    const candidates=atts.filter(a=>a&&a.type==='rich_ui');
+    // Only a validated server-side attachment may activate a card. Fenced
+    // JSON in stored text, user edits, or quoted examples remains plain text.
+    if(!candidates.length)return null;
+    const fallback=String(message.content||'').trim()||'给你做了一个小界面。';
+    const item=candidates[0];
+    const raw=candidates.length===1&&keys(item,['type','v','spec'])&&item.v===1?item.spec:null;
+    if(!parse(raw))return {content:fallback,card:'<div class="ah-ui-fallback" role="note">这个小界面没有完整生成，正文仍可阅读。</div>'};
     // Attribute data is escaped; only the registered component interprets the validated JSON.
-    return {content:fallback,card:'<ah-rich-ui data-message="'+html(kind+':'+message.id)+'" data-spec="'+html(extracted.raw)+'"></ah-rich-ui>'};
+    return {content:fallback,card:'<ah-rich-ui data-message="'+html(kind+':'+message.id)+'" data-spec="'+html(raw)+'"></ah-rich-ui>'};
   }
 
   // A bounded in-memory cache: no network or persistent storage; exact revision keys avoid state crossing edits.

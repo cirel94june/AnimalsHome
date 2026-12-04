@@ -573,7 +573,17 @@ body[data-theme="light"] .transport-mode-btn.is-active {
 .provider-group-head small { display:block; font-size:11px; color:var(--text3); margin-top:4px; }
 .provider-group-body { display:grid; gap:8px; min-width:0; }
 .provider-add-group { flex-shrink:0; white-space:nowrap; }
-.provider-group-add-row { display:flex; justify-content:flex-end; padding:0 4px 4px; }
+.provider-group > summary { cursor:pointer; list-style:none; padding:4px 2px; }
+.provider-group > summary::-webkit-details-marker { display:none; }
+.provider-chevron { font-size:20px; color:var(--text3); transition:transform .15s; }
+.provider-group[open] > summary .provider-chevron { transform:rotate(90deg); }
+.provider-group[open] > summary { margin-bottom:9px; }
+.provider-endpoint { display:grid; gap:8px; min-width:0; border-top:1px solid var(--border); padding-top:9px; }
+.provider-endpoint-head { display:flex; flex-wrap:wrap; align-items:end; gap:6px; min-width:0; }
+.provider-endpoint-head .route-field { flex:1 1 200px; min-width:0; }
+.provider-endpoint-head .form-input { width:100%; min-width:0; }
+.provider-endpoint-groups { display:grid; gap:8px; min-width:0; }
+
 </style>
 </head>
 <body>
@@ -733,7 +743,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
           </div>
         </div>
         <p class="sub-title">中转站</p>
-        <p class="hint">同一个站点的分组集中管理，每组保留独立地址、Key 和模型。已有线路名称及模型显示名不会被自动改动；按地址自动整理，保存后生效。</p>
+        <p class="hint">先选站点，再选分组。相同 API 地址只填写一次，每组独立 Key 和模型；同站不同接口地址分开显示。修改仅在保存设置后生效，已有线路及模型名不会自动改动。</p>
         <div id="customRoutesList" class="route-list"></div>
         <div class="section-actions">
           <button class="action-btn add" type="button" onclick="addCustomRoute()">＋ 添加中转站</button>
@@ -1147,18 +1157,24 @@ function normalizeRoutesForUi(routes, collapsedState) {
 
 var customRoutesRev = 0;  // 中转站列表的版本号：在别处改过时服务器会拒绝这次整份保存
 
-// Display grouping only: never rewrite route IDs, credentials, or model keys.
+// Friendly labels are display-only; unknown providers keep their exact host.
+const customProviderLabels = {"api.dzzi.ai": "大肘子", "api.jiushi.xin": "玖时", "api.ebutterfly.cc": "电子蝴蝶", "open.selart.cc": "赛艺", "modelrouter.fun": "Model Proxy（原cc-coding）", "xn--vduyey89e.com": "空悲切", "api2.ekan8.com": "Ekan8", "az.zlapi.pro": "宅恋", "linkapi.ai": "Link", "api.tuturu.dev": "tuturu", "codeflow.sh": "Codeflow", "4router.net": "4router", "api.55.al": "55", "api.jumengai.net": "聚梦", "cn.jixiangai.xyz": "即享", "xingya.site": "星芽", "api1.apistar.com.cn": "星辰", "www.micuapi.ai": "米醋", "timicc.com": "TIMI", "switchbase.vip": "Switchbase", "api.shuaiapi.com": "帅API"};
+function customEndpointKey(route) {
+  return String(route.base_url || "").trim().replace(/\/+$/, "");
+}
+const openCustomProviders = new Set();
+
 function customProviderBucket(route, index) {
   const raw = String(route.base_url || "").trim();
   if (raw) {
     try {
       const url = new URL(raw);
       if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
-        return {key: url.origin, label: url.host};
+        return {key: url.origin, label: customProviderLabels[url.hostname] || url.host, host: url.host};
       }
     } catch (_) {}
   }
-  return {key: "draft:" + index, label: raw ? "地址待确认" : "新中转站"};
+  return {key: "draft:" + route.id, label: raw ? "地址待确认" : "新中转站", host: ""};
 }
 
 function addCustomGroup(routeIndex) {
@@ -1171,12 +1187,78 @@ function addCustomGroup(routeIndex) {
   route.base_url = source.base_url;
   // A group has its own credential, model keys and verified protocol.
   customModelRoutes.push(route);
-  renderCustomRoutes();
+  renderCustomRoutes(customProviderBucket(route,customModelRoutes.length-1).key);
+  return route;
 }
 
-function renderCustomRoutes() {
+// A market link selects only an existing saved route ID; it never supplies
+// a URL or credential, saves settings, or contacts a provider.
+function addCustomGroupForId(routeId) {
+  const matches = customModelRoutes.map((route,index)=>({route,index})).filter(x=>x.route.id===routeId);
+  if (matches.length!==1 || !String(matches[0].route.base_url||"").trim()) return null;
+  const draft=addCustomGroup(matches[0].index);
+  if (draft) {
+    const list=$("customRoutesList");
+    const panel=list?.closest("details");
+    if (panel) panel.open=true;
+    const card=list && Array.from(list.querySelectorAll(".route-card")).find(el=>el.dataset.routeId===draft.id);
+    if (card) {
+      card.scrollIntoView({block:"start"});
+      card.querySelector("input[type=text]")?.focus({preventScroll:true});
+    }
+  }
+  return draft;
+}
+
+function consumeMarketGroupLink() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("group_for")) return;
+  const id=url.searchParams.get("group_for");
+  // A reload cannot duplicate the unsaved draft.
+  url.searchParams.delete("group_for");
+  window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);
+  if (!addCustomGroupForId(id)) showToast("原线路已改变，请在设置中选择站点新增分组");
+}
+
+function applyCustomEndpoint(routeIndex, input) {
+  const source = customModelRoutes[routeIndex];
+  if (!source) return;
+  const old = customEndpointKey(source);
+  const next = input.value.trim().replace(/\/+$/, "");
+  if (old === next) { input.value = old; return; }
+  let target;
+  try {
+    target = new URL(next);
+    if (!["https:", "http:"].includes(target.protocol) || target.username || target.password || target.hash) throw Error();
+  } catch (_) {
+    input.value=old;
+    alert("请输入有效的 HTTP 或 HTTPS API 地址（不要包含账号密码或片段）");
+    return;
+  }
+  const bucket=customProviderBucket(source,routeIndex);
+  const indices=customModelRoutes.map((r,i)=>i).filter(i=>
+    customProviderBucket(customModelRoutes[i],i).key===bucket.key && customEndpointKey(customModelRoutes[i])===old);
+  // Never move existing credentials to a different origin by editing a shared address.
+  if (bucket.key!==target.origin && indices.some(i=>String(customModelRoutes[i].api_key||"").trim())) {
+    input.value=old;
+    alert("不同站点不能自动沿用旧 Key。请添加新中转站，或先清空此地址下各组的 Key 再修改。");
+    return;
+  }
+  if (old && !window.confirm("将此地址下 "+indices.length+" 个分组的 API 地址改为 "+next+"？仅修改草稿；保存设置后生效，旧协议检测结果将失效。")) {
+    input.value=old; return;
+  }
+  indices.forEach(i=>updateCustomRoute(i,"base_url",next));
+  renderCustomRoutes(customProviderBucket(source,routeIndex).key);
+}
+
+function renderCustomRoutes(forceOpen) {
   var list = $("customRoutesList");
   if (!list) return;
+  for (const el of list.querySelectorAll(".provider-group[data-provider-key]")) {
+    if (el.open) openCustomProviders.add(el.dataset.providerKey);
+    else openCustomProviders.delete(el.dataset.providerKey);
+  }
+  if (forceOpen) openCustomProviders.add(forceOpen);
   if (!customModelRoutes.length) {
     list.innerHTML = '<div class="empty-route">还没有自定义中转站。点“添加中转站”，填写地址、分组和模型。</div>';
     return;
@@ -1239,7 +1321,7 @@ function renderCustomRoutes() {
         '</div>';
     }).join("");
     return '' +
-      '<div class="route-card">' +
+      '<div class="route-card" data-route-id="' + escAttr(route.id) + '">' +
         '<div class="route-head">' +
           '<div class="route-title">' + (route.name ? escHtml(route.name) : '未命名分组') + '<small>' + route.models.length + ' 个模型</small></div>' +
           '<div class="route-actions">' +
@@ -1250,13 +1332,10 @@ function renderCustomRoutes() {
         '<div class="route-body ' + (collapsed ? 'is-collapsed' : '') + '">' +
           '<div class="route-config-grid">' +
             '<label class="route-field">' +
-              '<span>分组名称（原线路名称）</span>' +
-              '<input class="form-input" type="text" value="' + escAttr(route.name) + '" placeholder="例如 Claude 标准 / 特惠 / 官 Key" oninput="updateCustomRoute(' + routeIndex + ', \'name\', this.value)">' +
+              '<span>分组名称（无需重复填写站名）</span>' +
+              '<input class="form-input" type="text" value="' + escAttr(route.name) + '" placeholder="例如 标准 / 特惠 / 官 Key" oninput="updateCustomRoute(' + routeIndex + ', \'name\', this.value)">' +
             '</label>' +
-            '<label class="route-field">' +
-              '<span>分组 Base URL</span>' +
-              '<input class="form-input mono-input" type="text" value="' + escAttr(route.base_url) + '" placeholder="https://example.com 或 https://example.com/v1" oninput="updateCustomRoute(' + routeIndex + ', \'base_url\', this.value)">' +
-            '</label>' +
+
             '<label class="route-field">' +
               '<span>分组 API Key</span>' +
               '<input class="form-input mono-input" type="password" autocomplete="off" value="' + escAttr(route.api_key) + '" placeholder="可留空；填写后作为 Bearer Token" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
@@ -1291,21 +1370,28 @@ function renderCustomRoutes() {
   const groups = new Map();
   customModelRoutes.forEach(function(route, index) {
     const bucket = customProviderBucket(route, index);
-    if (!groups.has(bucket.key)) groups.set(bucket.key, {label: bucket.label, indices: []});
-    groups.get(bucket.key).indices.push(index);
+    if (!groups.has(bucket.key)) groups.set(bucket.key, {...bucket, indices: [], endpoints:new Map()});
+    const group=groups.get(bucket.key), address=customEndpointKey(route);
+    group.indices.push(index);
+    if (!group.endpoints.has(address)) group.endpoints.set(address,[]);
+    group.endpoints.get(address).push(index);
   });
+  const activeKeys=new Set(groups.keys());
+  for (const key of openCustomProviders) if (!activeKeys.has(key)) openCustomProviders.delete(key);
   list.innerHTML = Array.from(groups.values()).map(function(group) {
-    const first = group.indices[0];
-    const addresses = new Set(group.indices.map(i => String(customModelRoutes[i].base_url || "").trim().replace(/\/+$/, "")));
-    const singleAddress = addresses.size === 1 && !!String(customModelRoutes[first].base_url || "").trim();
-    const addButton = i => '<button class="ghost-btn provider-add-group" type="button" onclick="addCustomGroup(' + i + ')">＋ 新增分组</button>';
-    return '<section class="provider-group"><header class="provider-group-head"><div><strong>' +
-      escHtml(group.label) + '</strong><small>' + group.indices.length + ' 个分组 · ' +
-      group.indices.reduce((sum,i) => sum + customModelRoutes[i].models.length, 0) +
-      ' 个模型</small></div>' + (singleAddress ? addButton(first) : '') +
-      '</header><div class="provider-group-body">' + group.indices.map(i => cards[i] +
-        (!singleAddress && String(customModelRoutes[i].base_url || "").trim() ? '<div class="provider-group-add-row">' + addButton(i) + '</div>' : '')
-      ).join("") + '</div></section>';
+    const endpoints=[...group.endpoints.entries()];
+    return '<details class="provider-group" data-provider-key="'+escAttr(group.key)+'"'+(openCustomProviders.has(group.key)?' open':'')+'>'+
+      '<summary class="provider-group-head"><div><strong>'+escHtml(group.label)+'</strong><small>'+
+      (group.host && group.host!==group.label?escHtml(group.host)+' · ':'')+endpoints.length+' 个地址 · '+group.indices.length+' 个分组 · '+
+      group.indices.reduce((sum,i)=>sum+customModelRoutes[i].models.filter(m=>m.model).length,0)+' 个模型</small></div><span class="provider-chevron">›</span></summary>'+
+      '<div class="provider-group-body">'+endpoints.map(([address,indices],i)=>{
+        const first=indices[0];
+        return '<section class="provider-endpoint"><div class="provider-endpoint-head"><label class="route-field"><span>'+
+          (endpoints.length>1?'API 地址 '+(i+1):'API 地址（此处统一管理）')+'</span>'+
+          '<input class="form-input mono-input provider-address" type="url" aria-label="API 地址" value="'+escAttr(address)+'" placeholder="https://example.com/v1" onchange="applyCustomEndpoint('+first+', this)"></label>'+
+          (address?'<button class="ghost-btn provider-add-group" type="button" onclick="addCustomGroup('+first+')">＋ 新增分组</button>':'')+
+          '</div><div class="provider-endpoint-groups">'+indices.map(i=>cards[i]).join("")+'</div></section>';
+      }).join("")+'</div></details>';
   }).join("");
 }
 
@@ -1388,8 +1474,9 @@ async function probeCustomProtocol(routeIndex, modelIndex, button, checkCache) {
 }
 
 function addCustomRoute() {
-  customModelRoutes.push(newCustomRoute());
-  renderCustomRoutes();
+  const draft=newCustomRoute();
+  customModelRoutes.push(draft);
+  renderCustomRoutes(customProviderBucket(draft,customModelRoutes.length-1).key);
 }
 
 function toggleCustomRoute(routeIndex) {
@@ -1834,6 +1921,7 @@ function updateAsrProviderUi(usePreset) {
   customRoutesRev = s.custom_routes_rev || 0;
   rememberProtocolProbeRoutes();
   renderCustomRoutes();
+  consumeMarketGroupLink();
   renderImageRouteOptions();
   $('imageGenRouteInput').value = (imageProfiles[imageDisplayedProfile] || {}).route_id || '';
   updateImageRouteUi();

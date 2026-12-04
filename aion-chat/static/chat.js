@@ -2024,7 +2024,7 @@ function renderPrivateMessageHTML(m) {
   const bandVibrationHtml = renderBandVibrationNote(messageAttachments);
   const richUI = isAssistant ? window.AionRichUI?.prepare(m, 'conv') : null;
   const workMessage = richUI ? {...m, content: richUI.content} : m;
-  const chatWork = isAssistant && !richUI ? window.ChatWorks?.prepare(workMessage, 'conv') : null;
+  const chatWork = isAssistant ? window.ChatWorks?.prepare(workMessage, 'conv') : null;
   const rawContent = isUser ? (m.content || '') : (chatWork?.content ?? workMessage.content ?? '').replace(/<meta>[\s\S]*?<\/meta>/g, '').trim();
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(rawContent);
   const displayContent = stripWishFulfillmentMarker(inlineToy ? inlineToy.content : rawContent).trim();
@@ -4477,7 +4477,7 @@ function renderAttachments(atts) {
   const aiName = worldBook.ai_name || 'AI';
   const actorName = escHtml(String(aiName));
   atts.forEach(item => {
-    if (item?.type === 'reply_usage') return;
+    if (item?.type === 'reply_usage' || item?.type === 'rich_ui') return;
     if (typeof item === 'object' && item.type === 'expressive_voice') {
       mediaHtml += window.ExpressiveVoice?.render(item) || '';
     } else if (typeof item === 'object' && item.type === 'luckin_payment') {

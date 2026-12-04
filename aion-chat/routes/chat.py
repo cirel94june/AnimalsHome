@@ -24,6 +24,8 @@ from generation_control import (cancellable, cancel_generation, generation_statu
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context
+from rich_ui_stream import isolate_model_stream, take_ui_attachments, without_ui_attachments
+from rich_ui_prompt import PROMPT as RICH_UI_PROMPT
 from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, get_embedding, _pack_embedding, format_recalled_memories_for_prompt
 from camera import cam, CAM_CHECK_CMD, perform_cam_check
 import patrol_control
@@ -195,6 +197,7 @@ async def _insert_private_ability_block(
         model_key=model_key,
         include_group_post=True,
     )
+    ability_block = "\n\n".join(part for part in (ability_block, RICH_UI_PROMPT) if part)
     if ability_block:
         history.insert(cap_idx + inject_offset, {"role": "user", "content": ability_block, "_context": "abilities"})
         history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
@@ -1180,9 +1183,14 @@ async def update_message(msg_id: str, body: MsgUpdate):
             raise HTTPException(status_code=404, detail="消息不存在")
         if msg["role"] not in ("user", "assistant"):
             raise HTTPException(status_code=400, detail="只能编辑聊天消息")
+        d = _message_dict_from_row(msg)
+        if body.content != msg["content"]:
+            cleaned = without_ui_attachments(d["attachments"])
+            if cleaned != d["attachments"]:
+                d["attachments"] = cleaned
+                await db.execute("UPDATE messages SET attachments=? WHERE id=?", (json.dumps(cleaned, ensure_ascii=False), msg_id))
         await db.execute("UPDATE messages SET content=? WHERE id=?", (body.content, msg_id))
         await db.commit()
-        d = _message_dict_from_row(msg)
         d["content"] = body.content
     await manager.broadcast({"type": "msg_updated", "data": d})
     await export_conversation(d["conv_id"])
@@ -1531,7 +1539,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
 
             async def content_stream():
                 _mark_first_text = model_started()
-                async for chunk in stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event):
+                async for chunk in isolate_model_stream(stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event), usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
@@ -1801,6 +1809,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             full_text = strip_urls_for_message(full_text)
             reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
             reply_atts += reply_usage.attachments(usage_meta)
+            reply_atts += take_ui_attachments(usage_meta, success=not has_error and not safety_notice and not cancel_event.is_set())
             att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else ""
 
             now2 = time.time()
@@ -1895,7 +1904,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 "debug_top6": debug_top6_data,
                 "prompt_messages": debug_prompt,
                 "prompt_count": len(history),
-                "usage": usage_meta if usage_meta else None,
+                "usage": {k:v for k,v in usage_meta.items() if k != "_rich_ui_attachment"} if usage_meta else None,
                 "has_error": has_error,
                 "error_text": error_text if has_error else None,
             }
@@ -2246,7 +2255,7 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             async def content_stream():
                 _mark_first_text = model_started()
-                async for chunk in stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event):
+                async for chunk in isolate_model_stream(stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event), usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
@@ -2569,6 +2578,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text = strip_urls_for_message(full_text)
             reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
             reply_atts += reply_usage.attachments(usage_meta)
+            reply_atts += take_ui_attachments(usage_meta, success=not has_error and not safety_notice and not cancel_event.is_set())
             att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else ""
 
             now2 = time.time()
@@ -2670,7 +2680,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                 "debug_top6": debug_top6_data,
                 "prompt_messages": debug_prompt,
                 "prompt_count": len(history),
-                "usage": usage_meta if usage_meta else None,
+                "usage": {k:v for k,v in usage_meta.items() if k != "_rich_ui_attachment"} if usage_meta else None,
                 "has_error": has_error,
                 "error_text": error_text if has_error else None,
             }
@@ -3031,9 +3041,9 @@ async def perform_private_ability_help(
     usage_meta: dict = {}
     full_text = ""
     try:
-        async for chunk in stream_ai(
+        async for chunk in isolate_model_stream(stream_ai(
             messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")
-        ):
+        ), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if not chunk.startswith(CLI_STATUS_PREFIX):
                 full_text += chunk
     except Exception as exc:
@@ -3058,7 +3068,7 @@ async def perform_private_ability_help(
         return
 
     now = time.time()
-    reply_atts = reply_usage.attachments(usage_meta)
+    reply_atts = reply_usage.attachments(usage_meta) + take_ui_attachments(usage_meta)
     async with get_db() as db:
         await db.execute(
             "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
@@ -3200,7 +3210,7 @@ async def perform_private_memory_search(
     async def generate_search_reply(search_messages):
         nonlocal full_text
         full_text = ''
-        async for chunk in stream_ai(search_messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")):
+        async for chunk in isolate_model_stream(stream_ai(search_messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3232,6 +3242,7 @@ async def perform_private_memory_search(
     now = time.time()
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     reply_atts += reply_usage.attachments(usage_meta)
+    reply_atts += take_ui_attachments(usage_meta)
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
         await db.execute(
@@ -3390,7 +3401,7 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
     web_reply_filter = WebCommandStreamFilter()
     try:
         _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+        async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3430,6 +3441,7 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
     now = time.time()
     reply_atts = await with_band_vibration_attachment(msg_id, music_reply_atts)
     reply_atts += reply_usage.attachments(usage_meta)
+    reply_atts += take_ui_attachments(usage_meta)
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
         await db.execute(
@@ -3523,7 +3535,7 @@ async def perform_poi_check(conv_id: str, model_key: str, categories: list[str])
     full_text = ""
     try:
         _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+        async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3563,6 +3575,7 @@ async def perform_poi_check(conv_id: str, model_key: str, categories: list[str])
     now = time.time()
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     reply_atts += reply_usage.attachments(usage_meta)
+    reply_atts += take_ui_attachments(usage_meta)
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
         await db.execute(
@@ -3669,7 +3682,7 @@ async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
     full_text = ""
     try:
         _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+        async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3707,6 +3720,7 @@ async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
     now = time.time()
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     reply_atts += reply_usage.attachments(usage_meta)
+    reply_atts += take_ui_attachments(usage_meta)
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
         await db.execute(
@@ -3924,7 +3938,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             async def content_stream():
                 _mark_first_text = model_started()
-                async for chunk in stream_ai(history, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event):
+                async for chunk in isolate_model_stream(stream_ai(history, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event), usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
@@ -4200,6 +4214,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             full_text = strip_urls_for_message(full_text)
             reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
             reply_atts += reply_usage.attachments(usage_meta)
+            reply_atts += take_ui_attachments(usage_meta, success=not has_error and not safety_notice and not cancel_event.is_set())
             att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else ""
 
             now2 = time.time()
@@ -4300,7 +4315,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 "debug_top6": debug_top6_data,
                 "prompt_messages": debug_prompt,
                 "prompt_count": len(history),
-                "usage": usage_meta if usage_meta else None,
+                "usage": {k:v for k,v in usage_meta.items() if k != "_rich_ui_attachment"} if usage_meta else None,
                 "has_error": has_error,
                 "error_text": error_text if has_error else None,
             }

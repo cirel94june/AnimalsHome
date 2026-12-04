@@ -30,7 +30,7 @@ def run():
                 if url=='http://rich-ui.invalid/rich.css':return r.fulfill(content_type='text/css',body=(ROOT/'static/chat-rich-ui.css').read_text())
                 requests.append(url);r.abort()
             page.route('**/*',route);page.goto('http://rich-ui.invalid/')
-            page.evaluate('''spec=>{window.spec=spec;window.show=(id='test',kind='room',s=spec,actor='ai3')=>{let m={id,role:'assistant',sender:actor,content:'hello\\n'+String.fromCharCode(96).repeat(3)+'aion-ui\\n'+JSON.stringify(s)+'\\n'+String.fromCharCode(96).repeat(3)};let v=AionRichUI.prepare(m,kind);document.querySelector('#messages').innerHTML=v?.card||''};show()}''',SPEC)
+            page.evaluate('''spec=>{window.spec=spec;window.show=(id='test',kind='room',s=spec,actor='ai3')=>{let m={id,role:'assistant',sender:actor,content:'hello',attachments:[{type:'rich_ui',v:1,spec:JSON.stringify(s)}]};let v=AionRichUI.prepare(m,kind);document.querySelector('#messages').innerHTML=v?.card||''};show()}''',SPEC)
             assert page.locator('ah-rich-ui').count()==1
             assert page.locator('ah-rich-ui img,ah-rich-ui script').count()==0
             assert page.locator('.ah-ui-title').text_content()==SPEC['title']

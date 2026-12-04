@@ -32,7 +32,10 @@ def test_provider_groups_keep_route_ids_keys_and_protocols_and_add_empty_group()
         """)
         assert page.locator(".provider-group").count()==2
         first=page.locator(".provider-group").first
+        assert not first.evaluate("(el)=>el.open")
+        first.locator("summary").click()
         assert first.locator(".route-card").count()==2
+        assert first.locator(".provider-address").count()==1
         assert page.evaluate("JSON.stringify(collectCustomRoutes())===before")
         first.get_by_role("button",name="＋ 新增分组").click()
         assert first.locator(".route-card").count()==3
@@ -55,9 +58,47 @@ def test_provider_groups_keep_route_ids_keys_and_protocols_and_add_empty_group()
         assert result[-1]["api_key"]=="new-test-key" and result[-1]["name"]=="新分组"
         # Same host, different endpoint paths: group visually, retain exact addresses.
         page.evaluate("customModelRoutes[2].base_url='https://relay.example/other';renderCustomRoutes()")
-        assert first.locator(".provider-group-add-row").count()==3
-        first.locator(".provider-group-add-row").nth(1).get_by_role("button").click()
+        assert first.locator(".provider-endpoint").count()==2
+        first.locator(".provider-endpoint").nth(1).get_by_role("button",name="＋ 新增分组").click()
         assert page.evaluate("customModelRoutes.at(-1).base_url")=="https://relay.example/other"
         assert page.evaluate("customModelRoutes.at(-1).api_key")== ""
+        # Edit shared endpoint once, preserving all group IDs and credential separation.
+        address=first.locator(".provider-endpoint").first.locator(".provider-address")
+        page.once("dialog",lambda d:d.dismiss())
+        address.fill("https://relay.example/v2")
+        address.press("Tab")
+        assert page.evaluate("customModelRoutes[0].base_url")=="https://relay.example/v1"
+        page.once("dialog",lambda d:d.accept())
+        address.fill("https://relay.example/v2")
+        address.press("Tab")
+        assert page.evaluate("customModelRoutes[0].base_url")=="https://relay.example/v2"
+        assert page.evaluate("customModelRoutes[3].base_url")=="https://relay.example/v2"
+        assert page.evaluate("customModelRoutes[2].base_url")=="https://relay.example/other"
+        assert page.evaluate("customModelRoutes[0].api_key")=="key-a"
+        assert page.evaluate("customModelRoutes[0].models[0].protocol_verified")==None
+        page.evaluate("window.alert=msg=>window.lastAlert=msg")
+        address.fill("https://different.example/v1")
+        address.press("Tab")
+        assert "不能自动沿用旧 Key" in page.evaluate("window.lastAlert")
+        assert page.evaluate("customModelRoutes[0].base_url")=="https://relay.example/v2"
+        assert page.evaluate("customModelRoutes[0].api_key")=="key-a"
+        assert page.evaluate("customModelRoutes[1].api_key")=="key-b"
+        # New provider begins with one editable address and a blank group.
+        page.evaluate("addCustomRoute()")
+        fresh=page.locator(".provider-group").last
+        assert fresh.evaluate("(el)=>el.open")
+        fresh.locator(".provider-address").fill("https://4router.net/v1")
+        fresh.locator(".provider-address").press("Tab")
+        assert "4router" in fresh.locator("summary").inner_text()
+        assert fresh.locator(".provider-address").count()==1
+        fresh.get_by_role("button",name="＋ 新增分组").click()
+        assert fresh.locator(".route-card").count()==2
+        assert page.evaluate("customModelRoutes.slice(-2).every(r=>r.base_url==='https://4router.net/v1' && !r.api_key)")
+        # Collapsing a site persists across unrelated rendering, and no credentials
+        # are sent or saved by these interactions.
+        first.locator("summary").click()
+        page.evaluate("renderCustomRoutes()")
+        assert not first.evaluate("(el)=>el.open")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert not errors, errors
         browser.close()
