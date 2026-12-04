@@ -279,3 +279,37 @@ def test_incremental_context_explicit_platform_matches_capture(monkeypatch, chat
     assert calls[0][1]["chat_type"] == chat_type
     assert calls[0][1]["chat_id"] == "42"
     assert bridge._capture_platform(cfg, "private" if chat_type == "private" else "group") == expected
+
+
+def test_context_delivery_receipt_and_legacy_fallback(monkeypatch):
+    cfg = {"actors":{"aion":"jasper"}}
+    calls = []
+    async def direct(cfg,tool,args):
+        calls.append(dict(args))
+        if args["mode"] == "incremental_receipt":
+            return json.dumps({"text":"synthetic context","metadata":{"continuity":{"delivery_token":"opaque"}}})
+        assert args["mode"] == "continuity_ack"
+        return '{"acknowledged":true}'
+    monkeypatch.setattr(bridge,"_call_tool",direct)
+    assert "synthetic context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    assert [x["mode"] for x in calls] == ["incremental_receipt","continuity_ack"]
+    assert calls[1]["message"] == "opaque" and calls[1]["chat_id"] == "42"
+    assert calls[1]["source_ai"] == "jasper" and calls[1]["platform"] == "aionshome"
+    calls.clear()
+    async def old(cfg,tool,args):
+        calls.append(dict(args))
+        return ('{"error":"unknown mode \'incremental_receipt\'"}' if args["mode"] == "incremental_receipt"
+                else '{"text":"legacy context"}')
+    monkeypatch.setattr(bridge,"_call_tool",old)
+    assert "legacy context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    assert [x["mode"] for x in calls] == ["incremental_receipt","incremental"]
+
+
+def test_lost_ack_keeps_received_text(monkeypatch):
+    cfg = {"actors":{"aion":"jasper"}}
+    async def direct(cfg,tool,args):
+        if args["mode"] == "continuity_ack":
+            raise TimeoutError("synthetic loss")
+        return '{"text":"received context","metadata":{"continuity":{"delivery_token":"opaque"}}}'
+    monkeypatch.setattr(bridge,"_call_tool",direct)
+    assert "received context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))

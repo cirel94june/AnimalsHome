@@ -406,13 +406,31 @@ def _capture_platform(cfg: dict[str, Any], chat_type: str) -> str:
     return base if chat_type == "private" else f"{base}-group"
 
 
+def _context_packet(raw: str) -> dict:
+    value = raw
+    for _ in range(6):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                return {}
+        elif isinstance(value, dict):
+            if "result" in value and "text" not in value and "error" not in value:
+                value = value["result"]
+            else:
+                return value
+        else:
+            return {}
+    return {}
+
+
 async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat_id: str = "",
                              chat_type: str = "private", *, background: bool = False) -> str:
     source_ai = source_ai_for(actor, cfg)
     arguments = {
         "source_ai": source_ai,
         "message": str(message or "")[:2000],
-        "mode": "incremental",
+        "mode": "incremental_receipt" if chat_id and not background else "incremental",
         "max_chars": int(cfg.get("context_max_chars") or 2500),
         "chat_type": _chat_type(chat_type),
         "platform": _capture_platform(cfg, _chat_type(chat_type)),
@@ -423,10 +441,14 @@ async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat
         arguments["background"] = True
     started = time.monotonic()
     try:
-        raw = await asyncio.wait_for(
-            _call_tool(cfg, "context", arguments),
-            timeout=float(cfg.get("context_timeout_seconds") or 12.0),
-        )
+        timeout = float(cfg.get("context_timeout_seconds") or 12.0)
+        raw = await asyncio.wait_for(_call_tool(cfg, "context", arguments), timeout=timeout)
+        packet = _context_packet(raw)
+        if (arguments["mode"] == "incremental_receipt"
+                and packet.get("error") == "unknown mode 'incremental_receipt'"):
+            arguments["mode"] = "incremental"
+            raw = await asyncio.wait_for(_call_tool(cfg, "context", arguments), timeout=timeout)
+            packet = _context_packet(raw)
     except asyncio.CancelledError:
         raise
     except Exception as error:  # 包含超时与 anyio 的 ExceptionGroup
@@ -441,8 +463,22 @@ async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat
     _succeeded("read")
     text = _unwrap_text(raw)
     _note_read(actor, chat_id, "ok" if text else "empty", chars=len(text), started=started)
-    if not text:
+    if not text or packet.get("error"):
         return ""
+    metadata = packet.get("metadata")
+    offered = metadata.get("continuity") if isinstance(metadata, dict) else None
+    token = offered.get("delivery_token") if isinstance(offered, dict) else None
+    if arguments["mode"] == "incremental_receipt" and isinstance(token, str) and 0 < len(token) <= 128:
+        # Receipt is acknowledged only after the actual response has been decoded.
+        # This is bridge delivery, not proof the model used the context.
+        ack = {k: arguments[k] for k in ("source_ai", "chat_id", "chat_type", "platform")}
+        ack.update(mode="continuity_ack", message=token)
+        try:
+            await asyncio.wait_for(_call_tool(cfg, "context", ack), timeout=min(timeout, 2.0))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass  # Lost ACK may repeat the block; never discard received context.
     return _CONTEXT_HEADER + text
 
 
