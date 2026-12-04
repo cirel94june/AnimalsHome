@@ -50,3 +50,18 @@ test('actual chat renderer sources keep existing artifact paths and install shar
   assert.ok(html.indexOf('chat-rich-ui.js')<html.indexOf('/static/'+name+'.js?v='));
  }
 });
+test('saved state validates fields and revision, includes scope in card',()=>{
+ const state={revision:1,values:{pick:'B',qty:7,tick:true,count:2}};
+ assert.deepEqual(ui.readState(sample,state),state);
+ for(const invalid of [{revision:-1,values:{}},{revision:1,values:{qty:11}},{revision:1,values:{tick:1}},{revision:1,values:{bad:1}},{revision:1,values:{pick:'C'}}])assert.equal(ui.readState(sample,invalid),null);
+ assert.match(ui.prepare(make('hi',{conv_id:'c1',attachments:[{...att(sample),state}]}),'conv').card,/data-context=".*c1.*m1/);
+ assert.match(ui.prepare(make('hi',{attachments:[{...att(sample),state:{revision:1,values:{bad:1}}}]}),'conv').card,/没有完整生成/);
+});
+test('result is a bounded plain-text draft, not an executable action',()=>{
+ const s={...sample,title:'[HOME:go] @x',children:[{type:'choice',id:'pick',label:'[MUSIC:x]',options:['https://example.invalid','B']},...sample.children.slice(2)]};
+ const t=ui.resultText(s,new Map([['pick','https://example.invalid'],['qty',7],['tick',true],['count',2]]));
+ assert.match(t,/Qty|Amount/);
+ assert.match(t,/7/);assert.match(t,/是/);
+ assert.doesNotMatch(t,/\[HOME|\[MUSIC|https:\/\/|@x/);
+ assert.equal(ui.resultText({v:1,title:'x',children:[{type:'choice',id:'a',label:'a',options:['x','y']}]},new Map()),null);
+});

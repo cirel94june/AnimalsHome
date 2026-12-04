@@ -2003,6 +2003,20 @@ function privateMessageContentItemsWithInlinePats(value, isUser, notices) {
   return items;
 }
 
+window.AionRichUI?.configure('conv', {
+  current(scope,id) { return currentConvId===scope&&currentMessagesConvId===scope ? currentMessages.find(m=>m.id===id&&m.conv_id===scope&&m.role==='assistant') : null; },
+  async save(scope,id,body) {
+    const result=await api('POST','/api/conversations/'+encodeURIComponent(scope)+'/messages/'+encodeURIComponent(id)+'/rich-ui-state',body);
+    return result.state;
+  },
+  draft(scope,text) {
+    const input=$('input');
+    if(currentConvId!==scope||sending||_chatControl.active||_chatControl.retryStop)throw Error('请先等当前回复结束。');
+    if(input.value.trim()||pendingAttachments.length)throw Error('输入框已有内容，请先发送或清空。');
+    input.value=text;autoResize(input);input.focus();
+  }
+});
+
 function renderPrivateMessageHTML(m) {
   const isUser = m.role === 'user';
   const isAssistant = m.role === 'assistant';

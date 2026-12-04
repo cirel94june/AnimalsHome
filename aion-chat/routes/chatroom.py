@@ -33,6 +33,7 @@ from cancelled_reply import save_cancelled_replies
 from active_window_state import record_chatroom_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
 from rich_ui_stream import isolate_model_stream, take_ui_attachments, without_ui_attachments, ui_seen
+from rich_ui_state import UIStateRequest, save_state, StateMissing, StateConflict, StateInvalid
 from rich_ui_prompt import add_rich_ui_prompt
 from tts import TTSStreamer, synthesize_message_tts_later
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
@@ -3518,12 +3519,27 @@ async def delete_message(msg_id: str):
     return {"ok": True}
 
 
+@router.post("/rooms/{scope}/messages/{msg_id}/rich-ui-state")
+async def save_rich_ui_state(scope: str, msg_id: str, body: UIStateRequest):
+    try:
+        async with get_db() as db:
+            state = await save_state(db, "room", scope, msg_id, body)
+    except StateMissing:
+        raise HTTPException(status_code=404, detail="小界面已不存在")
+    except StateConflict:
+        raise HTTPException(status_code=409, detail="进度或消息已变化，请刷新后再试")
+    except StateInvalid:
+        raise HTTPException(status_code=400, detail="小界面进度无效")
+    return {"state": state}
+
+
 @router.put("/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
     """Save an AI text correction without invoking reply/command processing."""
     if not body.content.strip():
         raise HTTPException(status_code=400, detail="内容不能为空")
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         msg = await cur.fetchone()

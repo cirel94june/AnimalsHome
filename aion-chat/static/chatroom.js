@@ -3250,6 +3250,19 @@ function crBandVibrationNoteHtml(atts) {
   return `<div class="band-vibration-line">${esc(note.label || fallback)}</div>`;
 }
 
+window.AionRichUI?.configure('room', {
+  current(scope,id) { const m=crMessagesById[id];return currentRoom?.id===scope&&m&&m.room_id===scope&&crIsAiSender(m.sender)?m:null; },
+  async save(scope,id,body) {
+    const result=await api('/rooms/'+encodeURIComponent(scope)+'/messages/'+encodeURIComponent(id)+'/rich-ui-state',{method:'POST',body:JSON.stringify(body)});
+    return result.state;
+  },
+  draft(scope,text) {
+    if(currentRoom?.id!==scope||isSending||isAiChatting||_crControl.active||_crControl.retryStop)throw Error('请先等当前回复结束。');
+    if(inputEl.value.trim()||pendingAttachments.length)throw Error('输入框已有内容，请先发送或清空。');
+    inputEl.value=text;resizeInput();inputEl.focus();
+  }
+});
+
 function msgHTML(m, nextMessage = null) {
   const sender = m.sender || 'user';
   const pat = window.AionPat?.isPat(m);

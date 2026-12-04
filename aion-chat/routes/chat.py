@@ -25,6 +25,7 @@ from cancelled_reply import save_cancelled_replies
 from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context
 from rich_ui_stream import isolate_model_stream, take_ui_attachments, without_ui_attachments
+from rich_ui_state import UIStateRequest, save_state, StateMissing, StateConflict, StateInvalid
 from rich_ui_prompt import PROMPT as RICH_UI_PROMPT
 from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, get_embedding, _pack_embedding, format_recalled_memories_for_prompt
 from camera import cam, CAM_CHECK_CMD, perform_cam_check
@@ -1171,11 +1172,26 @@ async def delete_message(msg_id: str):
         await export_conversation(conv_id)
     return {"ok": True}
 
+@router.post("/api/conversations/{scope}/messages/{msg_id}/rich-ui-state")
+async def save_rich_ui_state(scope: str, msg_id: str, body: UIStateRequest):
+    try:
+        async with get_db() as db:
+            state = await save_state(db, "conv", scope, msg_id, body)
+    except StateMissing:
+        raise HTTPException(status_code=404, detail="小界面已不存在")
+    except StateConflict:
+        raise HTTPException(status_code=409, detail="进度或消息已变化，请刷新后再试")
+    except StateInvalid:
+        raise HTTPException(status_code=400, detail="小界面进度无效")
+    return {"state": state}
+
+
 @router.put("/api/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
     if not body.content.strip():
         raise HTTPException(status_code=400, detail="内容不能为空")
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
         msg = await cur.fetchone()
@@ -1945,7 +1961,7 @@ async def send_message(conv_id: str, body: MsgCreate):
     now = time.time()
     msg_id = f"msg_{int(now*1000)}"
 
-    user_atts = await _with_link_previews(body.content, body.attachments)
+    user_atts = await _with_link_previews(body.content, without_ui_attachments(body.attachments))
     att_json = json.dumps(user_atts, ensure_ascii=False) if user_atts else "[]"
     dedupe_key = build_message_dedupe_key(
         target_type="private",
