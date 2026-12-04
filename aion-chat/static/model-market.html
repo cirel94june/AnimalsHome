@@ -84,8 +84,10 @@
     <section class="market-provider-section">
       <div class="market-results-heading"><div><h2>我的口粮 · 已保存线路</h2><p>独立于公开市场；即使目录没有报价，也显示本机已保存的模型。不自动核验或修改线路。</p></div><span class="market-result-count" id="ownFeedCount">—</span></div>
       <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
+      <button id="ownCheckBatch" class="market-declare" type="button" disabled>核验搜索命中的线路目录</button>
+      <p id="ownCheckStatus" class="market-own-note" role="status"></p>
       <div id="ownFeedRoutes" class="market-own-routes"></div>
-      <p class="market-own-note">分组为主人登记，不是实际权限证明。历史记录不保证当前凭据可用；余额尚未核实。暂为只读管理总览。</p>
+      <p class="market-own-note">分组为主人登记，不是实际权限证明。历史记录不保证当前凭据可用；余额尚未核实。仅主人确认后读取模型目录，不自动下架、添加或切换线路。</p>
     </section>
     <section class="market-provider-section">
       <div class="market-results-heading">

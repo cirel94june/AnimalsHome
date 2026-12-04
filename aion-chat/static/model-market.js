@@ -304,14 +304,29 @@
     const query=searchText($('ownFeedSearch').value.trim());
     const routes=(state.ownRoutes || []).map(route=>({...route,models:route.models.filter(model=>
       searchText([route.route_name,route.provider,model.model_name,model.group].join(' ')).includes(query))})).filter(route=>route.models.length);
+    state.ownChecks=routes.filter(r=>r.directory_check).map(r=>({name:r.route_name,body:r.directory_check})).slice(0,8);
+    $('ownCheckBatch').disabled=declarationBusy || state.busy || !state.ownChecks.length;
+    $('ownCheckBatch').textContent='核验搜索命中的 '+state.ownChecks.length+' 条线路目录'+(routes.filter(r=>r.directory_check).length>8?'（本次最多8条）':'');
     $('ownFeedCount').textContent=routes.length+' 条线路 · '+routes.reduce((n,r)=>n+r.models.length,0)+' 个模型配置';
     const groupLabels={owner_declared:'已登记',group_not_in_catalog:'登记组暂未匹配目录',identity_changed:'线路身份改变，待确认',unassigned:'分组未登记',unknown:'分组未知'};
     $('ownFeedRoutes').innerHTML=routes.map(route=>'<details class="market-own-route"><summary><strong>'+esc(route.route_name)+'</strong><span>'+esc(route.provider)+' · '+route.models.length+' 个模型'+(route.ambiguous?' · 线路身份不明确':'')+'</span></summary>'+
+      (route.discovery ? '<p class="market-own-note">本 Key 目录 '+esc(route.discovery.directory_count)+' 个 ID · '+esc(route.discovery.new_count)+' 个未配置 ID · '+esc(date(route.discovery.checked_at))+'</p>'+
+        '<p class="market-own-note">未配置且有公开目录佐证：'+esc(route.discovery.public_new_count||0)+' 个（非实际可用证明）</p>'+
+        (route.discovery.public_new_ids?.length ? '<div class="market-own-model">'+route.discovery.public_new_ids.map(id=>'<span>'+esc(id)+'</span>').join('')+'</div>' : '')+
+        (route.discovery.public_new_count>60 ? '<p class="market-own-note">仅展示前60个公开匹配 ID。</p>' : '') : '')+
       route.models.map(model=>{
         const a=model.activity;
         const settled=a ? Number(a.completed||0)+Number(a.failed||0) : 0;
         const history=settled ? '近30天正常结束 '+fmt(a.completed||0)+' / '+fmt(settled)+'（不含中断）' : '暂无可判断的历史结果';
-        return '<div class="market-own-model"><strong>'+esc(model.model_name)+'</strong><span>'+esc((groupLabels[model.group_status]||'分组未知')+(model.group?' · '+model.group:''))+'</span><span>'+esc(model.catalog_count?'市场匹配 '+model.catalog_count+' 条报价记录':'未匹配公开报价')+' · '+esc(history)+'</span></div>';
+        const recent=model.recent_activity;
+        const n=recent ? Number(recent.completed||0)+Number(recent.failed||0) : 0;
+        const recentText=n ? '今天及昨天：正常 '+fmt(recent.completed||0)+' / '+fmt(n)+'（不含中断）' : '今天及昨天：无正常结束或失败样本';
+        const interrupted=recent && recent.interrupted ? ' · 中断 '+fmt(recent.interrupted) : '';
+        const observed=recent?.last_seen ? ' · 最后结果 '+date(recent.last_seen) : '';
+        const e=model.directory_evidence;
+        const labels={listed:'本 Key 目录列出',not_listed:'本 Key 目录未列出',unavailable:'目录读取失败',unchecked:'尚未核验本 Key 目录'};
+        const publicText=model.public_directory==='listed'?'公开报价目录列出':model.public_directory==='not_listed'?'当前公开报价目录未列出':'公开报价目录未知';
+        return '<div class="market-own-model"><strong>'+esc(model.model_name)+'</strong><span>'+esc((groupLabels[model.group_status]||'分组未知')+(model.group?' · '+model.group:''))+'</span><span>'+esc(publicText)+' · '+esc(e ? (labels[e.status]||labels.unchecked)+(e.checked_at?' · '+date(e.checked_at):'') : '不支持目录核验')+'</span><span>'+esc(recentText+interrupted+observed)+'</span><span>'+esc(history)+'</span></div>';
       }).join('')+'</details>').join('') || '<p class="market-own-note">没有匹配的已保存线路。</p>';
   }
   function render(payload) {
@@ -360,9 +375,32 @@
       state.busy = false;
       $('refreshButton').disabled = declarationBusy;
       $('refreshButton').textContent = '刷新报价';
+      $('ownCheckBatch').disabled = declarationBusy || !state.ownChecks?.length;
     }
   }
   $('ownFeedSearch').addEventListener('input',renderOwnFeed);
+  $('ownCheckBatch').addEventListener('click',async () => {
+    if (declarationBusy || state.busy || !state.ownChecks?.length) return;
+    const checks=state.ownChecks.slice();
+    if (!window.confirm('确认读取以下 '+checks.length+' 条已保存线路的模型目录？\n'+checks.map(c=>c.name).join('、')+'\n只发送目录 GET，不发聊天请求，不验证实际调用权限，不自动修改配置。')) return;
+    declarationBusy=true; $('ownCheckBatch').disabled=true; $('refreshButton').disabled=true;
+    let done=0, failed=0;
+    try {
+      for (const check of checks) {
+        $('ownCheckStatus').textContent='正在读取 '+(done+failed+1)+' / '+checks.length+'：'+check.name;
+        try {
+          const response=await fetch('/api/model-market/directory-check',{method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(check.body)});
+          if (!response.ok) {failed++;continue;}
+          const result=await response.json();
+          if (result.status==='listed'||result.status==='not_listed') done++; else failed++;
+        } catch (_) {failed++;}
+      }
+      await load(false);
+      $('ownCheckStatus').textContent='目录读取成功 '+done+' 条线路；未完成或不可读 '+failed+' 条。不是推理可用性测试。';
+    } finally {
+      declarationBusy=false; $('refreshButton').disabled=state.busy; renderOwnFeed();
+    }
+  });
   $('modelSearch').addEventListener('input', e => { state.query = e.target.value; state.shown = 80; renderResults(); });
   $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.groupFilter = 'all'; renderGroupFilter(); state.shown = 80; renderResults(); });
   $('groupFilter').addEventListener('change', e => { state.groupFilter = e.target.value; state.shown = 80; renderResults(); });
@@ -446,6 +484,7 @@
     } finally {
       declarationBusy = false; button.disabled = false;
       $('refreshButton').disabled = state.busy;
+      $('ownCheckBatch').disabled = state.busy || !state.ownChecks?.length;
     }
   });
   $('showMore').addEventListener('click', () => { state.shown += 80; renderResults(); });
