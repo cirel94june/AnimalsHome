@@ -374,3 +374,52 @@ def test_market_route_group_selection_is_independent_of_cheapest_card():
         assert "Claude-标准" in page.locator(".market-card").first.inner_text()
         assert not errors,errors
         browser.close()
+
+def test_gemini_discovery_shows_all_suppliers_beyond_first_page_and_own_inventory():
+    html=(ROOT/"static/model-market.html").read_text()
+    css=(ROOT/"static/model-market.css").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    providers=[{"id":x,"name":x,"status":"ok","monitor_status":"ok" if x=="B" else "not_integrated"} for x in ("A","B","C")]
+    base={"model_name":"gemini-3.8-flash","quota_type":0,"protocols":["openai"],
+          "pricing_available":True,"configured":False,"group_ratio":1,"comparison_quote":{"cny":{"plain":.1}}}
+    rows=[{**base,"id":str(i),"provider_id":"A","provider":"A","group":str(i)} for i in range(90)]
+    rows += [{**base,"id":"b","provider_id":"B","provider":"B","model_name":"gemini-4-neon","group":"standard",
+              "comparison_quote":{"cny":{"plain":5}},"monitor":{"status":"healthy","label":"正常","success_rate":98,"total_requests":10}},
+             {**base,"id":"c","provider_id":"C","provider":"C","model_name":"[x]gemini-4-carbon","group":"probe",
+              "pricing_available":False,"comparison_quote":{},"monitor":{"status":"healthy","label":"旧监控","success_rate":99}}]
+    fixture={"providers":providers,"models":rows,"own_routes":[{"route_id":"r","route_name":"My saved relay","provider":"Unknown",
+        "models":[{"model_name":"gemini-unlisted","catalog_count":0,"group":"standard","group_status":"group_not_in_catalog"}]}]}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.add_style_tag(content=css)
+        page.evaluate("fixture => {window.fetch=async()=>({ok:true,status:200,json:async()=>fixture});}",fixture)
+        page.add_script_tag(content=js)
+        page.get_by_role("button",name="Gemini 全系列").click()
+        page.wait_for_function("document.querySelectorAll('.market-card').length===80")
+        assert "搜索命中 3 家 · 92 条目录记录" in page.locator("#discoverySummary").inner_text()
+        assert "1 家有公开正常记录" in page.locator("#discoverySummary").inner_text()
+        assert "当前显示 80 / 92" in page.locator("#resultCaption").inner_text()
+        assert page.locator(".market-card").filter(has_text="gemini-4-neon").count()==0
+        page.locator('[data-discovery-provider="B"]').click()
+        assert page.locator(".market-card").count()==1
+        assert "gemini-4-neon" in page.locator(".market-card").first.inner_text()
+        page.locator("#statusFilter").select_option("healthy")
+        page.locator('[data-discovery-provider="C"]').click()
+        assert page.locator(".market-card").count()==0
+        page.locator("#resetFilters").click()
+        page.locator("#modelSearch").fill("gemini 4")
+        assert page.locator(".market-card").count()==2
+        page.locator("#statusFilter").select_option("unknown")
+        assert page.locator(".market-card").count()==1
+        assert "仅监控记录 · 无匹配报价" in page.locator(".market-card").first.inner_text()
+        page.locator("#ownFeedSearch").fill("gemini")
+        page.locator(".market-own-route summary").click()
+        assert "gemini-unlisted" in page.locator("#ownFeedRoutes").inner_text()
+        assert "登记组暂未匹配目录" in page.locator("#ownFeedRoutes").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert not errors,errors
+        browser.close()

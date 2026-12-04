@@ -29,7 +29,7 @@
     <section class="market-search-panel">
       <label class="market-search">
         <span aria-hidden="true">⌕</span>
-        <input id="modelSearch" type="search" value="opus-4-6" placeholder="搜模型，例如 opus-4-6、sonnet、gpt-5" autocomplete="off">
+        <input id="modelSearch" type="search" value="opus-4-6" placeholder="搜模型，例如 gemini、gemini 4、opus-4-6" autocomplete="off">
         <button id="clearSearch" type="button" aria-label="清空搜索">×</button>
       </label>
       <div class="market-quick-search" aria-label="快捷搜索">
@@ -37,7 +37,8 @@
         <button type="button" data-query="opus-5-5">Opus 5.5</button>
         <button type="button" data-query="sonnet">Sonnet</button>
         <button type="button" data-query="gpt-5">GPT-5</button>
-        <button type="button" data-query="gemini-3">Gemini 3</button>
+        <button type="button" data-query="gemini">Gemini 全系列</button>
+        <button type="button" data-query="gemini-4">Gemini 4</button>
       </div>
       <div class="market-comparison">
         <strong>同样聊100次，要花多少钱？</strong>
@@ -49,13 +50,14 @@
         <label class="market-filter"><span>中转站</span><select id="providerFilter"><option value="all">全部站点</option></select></label>
         <label class="market-filter"><span>报价分组</span><select id="groupFilter"><option value="all">全部分组</option></select></label>
         <label class="market-filter"><span>计费方式</span><select id="billingFilter"><option value="all">全部方式</option><option value="token">按量计费</option><option value="request">按次计费</option></select></label>
-        <label class="market-filter"><span>站方监控状态</span><select id="statusFilter"><option value="all">全部状态</option><option value="healthy">正常</option><option value="warning">波动</option><option value="error">异常</option><option value="unknown">未匹配监控</option></select></label>
+        <label class="market-filter"><span>站方监控状态</span><select id="statusFilter"><option value="all">全部状态</option><option value="healthy">正常</option><option value="warning">波动</option><option value="error">异常</option><option value="unknown">未知／未匹配监控</option></select></label>
         <label class="market-filter"><span>价格口径</span><select id="currencyFilter"><option value="cny">人民币充值参考价</option><option value="nominal">名义美元额度价</option></select></label>
         <label class="market-filter"><span>按价格排序</span><select id="priceSort"><option value="comparison-asc">100次口粮费：低到高</option><option value="comparison-desc">100次口粮费：高到低</option><option value="input-asc">输入：低到高</option><option value="input-desc">输入：高到低</option><option value="output-asc">输出：低到高</option><option value="output-desc">输出：高到低</option><option value="cache_read-asc">缓存读：低到高</option><option value="cache_read-desc">缓存读：高到低</option><option value="cache_write-asc">缓存写：低到高</option><option value="cache_write-desc">缓存写：高到低</option><option value="request-asc">每次：低到高</option><option value="request-desc">每次：高到低</option></select></label>
         <label class="market-filter"><span id="priceCapLabel">100次口粮费最高不超过（选定币种）</span><input id="maxPrice" type="number" min="0" step="any" inputmode="decimal" placeholder="不限"></label>
         <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看有本机同名线路的报价（不代表已用该组）</span></label>
         <label class="market-own-filter"><input id="onlyRegistered" type="checkbox"><span>只看我已登记对应的分组</span></label>
       </div>
+      <button id="resetFilters" class="market-declare" type="button">清除筛选（保留搜索词）</button>
     </section>
     <section class="market-results-section">
       <div class="market-results-heading">
@@ -63,6 +65,12 @@
         <span class="market-result-count" id="resultCount">—</span>
       </div>
       <div id="marketError" class="market-error" hidden></div>
+      <div class="market-discovery">
+        <strong>供应商搜索总览</strong>
+        <p id="discoverySummary"></p>
+        <div id="discoveryProviders" class="market-discovery-providers"></div>
+        <p>点击站点查看全部匹配记录。正常仅指当前公开监控，非本 Key 实测；未见监控不等于不可用。</p>
+      </div>
       <div id="marketResults" class="market-results">
         <div class="market-loading"><span class="market-spinner"></span>正在读取公开价格目录…</div>
       </div>
@@ -70,8 +78,14 @@
       <div id="marketEmpty" class="market-empty" hidden>
         <div class="market-empty-icon">⌕</div>
         <strong>没有找到匹配的模型</strong>
-        <span>试试 opus、sonnet 或 gpt，也可以取消「只看我已配置的模型」。</span>
+        <span>试试 gemini、opus、sonnet 或 gpt；也可以清除筛选，查看全部目录记录。</span>
       </div>
+    </section>
+    <section class="market-provider-section">
+      <div class="market-results-heading"><div><h2>我的口粮 · 已保存线路</h2><p>独立于公开市场；即使目录没有报价，也显示本机已保存的模型。不自动核验或修改线路。</p></div><span class="market-result-count" id="ownFeedCount">—</span></div>
+      <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
+      <div id="ownFeedRoutes" class="market-own-routes"></div>
+      <p class="market-own-note">分组为主人登记，不是实际权限证明。历史记录不保证当前凭据可用；余额尚未核实。暂为只读管理总览。</p>
     </section>
     <section class="market-provider-section">
       <div class="market-results-heading">

@@ -42,18 +42,29 @@
     return '<div class="market-price-unit">' + unit + ' / 百万 Token' + suffix + '</div><div class="market-price-grid">' + labels.filter(([key]) => ['input','output','cache_read','cache_write'].includes(key) || rates[key] != null).map(([key,label]) => '<span>' + label + '<strong>' + esc(money(rates[key],currency)) + '</strong></span>').join('') + '</div>';
   }
   function providerById(id) { return state.providers.find(p => p.id === id) || {}; }
+  // Search aliases are display-only; never use this normalization for credentials,
+  // price, model ID or monitor association.
+  const searchText = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/[-_\s]+/g,' ');
+  function queryMatches(row) {
+    const q = searchText(state.query.trim());
+    if (!q) return true;
+    const hay = searchText([row.model_name,row.provider,row.group,row.vendor,row.tags].join(' '));
+    return hay.includes(q.trim());
+  }
+  function monitorState(row) {
+    if (providerById(row.provider_id).monitor_status !== 'ok' || !row.monitor || row.monitor.sample_sufficient === false || row.monitor.total_requests === 0) return 'unknown';
+    return ['healthy','warning','error'].includes(row.monitor.status) ? row.monitor.status : 'unknown';
+  }
   function filteredRows() {
-    const q = state.query.trim().toLocaleLowerCase();
     return state.models.filter(row => {
-      if (q && !(String(row.model_name) + ' ' + String(row.provider) + ' ' + String(row.group) + ' ' + String(row.vendor) + ' ' + String(row.tags)).toLocaleLowerCase().includes(q)) return false;
+      if (!queryMatches(row)) return false;
       if (state.onlyConfigured && !row.configured) return false;
       if (state.onlyRegistered && !isRegistered(row)) return false;
       if (state.groupFilter !== 'all' && groupKey(row) !== state.groupFilter) return false;
       if (state.provider !== 'all' && row.provider_id !== state.provider) return false;
       if (state.billing === 'token' && row.quota_type !== 0) return false;
       if (state.billing === 'request' && row.quota_type !== 1) return false;
-      if (state.status === 'unknown' && row.monitor && row.monitor.status !== 'unknown') return false;
-      if (state.status !== 'all' && state.status !== 'unknown' && (!row.monitor || row.monitor.status !== state.status)) return false;
+      if (state.status !== 'all' && monitorState(row) !== state.status) return false;
       const metric = state.priceSort.split('-')[0];
       if (state.maxPrice !== '') {
         const cap = number(state.maxPrice);
@@ -113,19 +124,44 @@
     for (const group of ambiguous) options.delete(group);
     return [...options.values()].sort((a,b)=>a.group.localeCompare(b.group,'zh-CN'));
   }
+  function renderDiscovery(rows) {
+    const byProvider = new Map(), visible = new Map();
+    for (const row of state.models) {
+      if (!queryMatches(row)) continue;
+      const item = byProvider.get(row.provider_id) || {total:0,models:new Set(),healthy:0,unknown:0,monitored:0};
+      item.total++;
+      item.models.add(row.model_name);
+      const status = monitorState(row);
+      if (status === 'healthy') item.healthy++;
+      if (status === 'unknown') item.unknown++; else item.monitored++;
+      byProvider.set(row.provider_id,item);
+    }
+    for (const row of rows) visible.set(row.provider_id,(visible.get(row.provider_id)||0)+1);
+    const total = [...byProvider.values()].reduce((n,x)=>n+x.total,0);
+    const healthySites = [...byProvider.values()].filter(x=>x.healthy>0).length;
+    $('discoverySummary').textContent = '搜索命中 ' + byProvider.size + ' 家 · ' + total + ' 条目录记录；' + healthySites + ' 家有公开正常记录。当前筛选剩余 ' + visible.size + ' 家 · ' + rows.length + ' 条。';
+    const items = state.providers.filter(p=>byProvider.has(p.id));
+    $('discoveryProviders').innerHTML = '<button type="button" data-discovery-provider="all" aria-pressed="' + (state.provider==='all') + '">全部站点</button>' +
+      items.map(p=>{
+        const item=byProvider.get(p.id);
+        return '<button type="button" data-discovery-provider="' + esc(p.id) + '" aria-pressed="' + (state.provider===p.id) + '"><strong>' + esc(p.name) + '</strong><span>' + item.models.size + ' 个模型 ID · ' + item.total + ' 条记录</span><span>' + (item.healthy ? '公开正常 '+item.healthy+' 条' : '未见公开正常记录') + ' · 未知 '+item.unknown+' 条</span></button>';
+      }).join('');
+  }
   function renderResults() {
     const rows = filteredRows();
+    renderDiscovery(rows);
     const cards = rows.map(row => [row]);
     state.declarationActions = [];
     state.directoryActions = [];
-    $('resultCount').textContent = rows.length + ' 条目录记录';
-    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '报价卡片按站点＋模型 ID＋分组列出；仅监控目录不代表计费分组。先确认配置与权限，未知价格不参与排名。';
+    $('resultCount').textContent = new Set(rows.map(r=>r.provider_id)).size + ' 家 · ' + rows.length + ' 条';
+    $('resultCaption').textContent = (state.query ? '搜索「' + state.query + '」 · ' : '') + '当前显示 ' + Math.min(state.shown,rows.length) + ' / ' + rows.length + ' 条；点击供应商总览可直接查看该站。报价卡片按站点＋模型 ID＋分组列出；未知价格不参与排名。';
     $('marketEmpty').hidden = cards.length !== 0;
     $('marketResults').innerHTML = cards.slice(0,state.shown).map(groupRows => {
       const first = groupRows[0];
       const provider = providerById(first.provider_id);
-      const status = provider.status === 'ok' ? '公开价格目录已更新' : provider.status === 'stale' ? '显示旧报价，需复核' : '价格暂不可读';
-      const monitorPill = first.monitor ? '<span class="market-pill status-' + esc(first.monitor.status) + '">' + esc(first.monitor.label || '已监控') + '</span>' : (provider.monitor_status === 'ok' ? '<span class="market-pill warn">未匹配监控</span>' : '');
+      const status = first.pricing_available === false ? '仅监控记录 · 无匹配报价' : provider.status === 'ok' ? '公开价格目录已更新' : provider.status === 'stale' ? '显示旧报价，需复核' : '价格暂不可读';
+      const observationState = monitorState(first);
+      const monitorPill = first.monitor ? '<span class="market-pill status-' + esc(observationState) + '">' + esc(observationState === 'unknown' ? '监控未知／旧数据' : first.monitor.label || '已监控') + '</span>' : '<span class="market-pill warn">未匹配监控</span>';
       const pills = [
         isRegistered(first) ? '<span class="market-pill good">有线路登记为此组 · 权限未核验</span>' : first.configured ? '<span class="market-pill warn">仅同名线路 · 非本组已用证明</span>' : '<span class="market-pill warn">本机尚未配置</span>',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
@@ -207,10 +243,10 @@
       const monitor = first.monitor;
       let monitorText = '实时监控尚未接入';
       if (monitor) {
-        const bits = [monitor.label || '已监控'];
+        const bits = [observationState === 'unknown' ? '状态未知／旧数据' : monitor.label || '已监控'];
         if (monitor.group) bits.push('监控组 ' + monitor.group);
         bits.push(monitor.sample_kind === 'probe' ? '公开探测，名称匹配不证明分组或本 Key 实测' : '公开模型监控，非本 Key 或分组实测');
-        if (monitor.status !== 'unknown' && number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + (monitor.sample_kind === 'probe' ? '% 探测可用率' : '% 成功率'));
+        if (observationState !== 'unknown' && number(monitor.success_rate) !== null) bits.push(fmt(monitor.success_rate) + (monitor.sample_kind === 'probe' ? '% 探测可用率' : '% 成功率'));
         if (number(monitor.total_requests) !== null) bits.push(fmt(monitor.total_requests) + ' 次请求');
         if (monitor.sample_kind === 'probe' && number(monitor.probe_checks) !== null) bits.push(fmt(monitor.probe_checks) + ' 次探测');
         if (number(monitor.average_use_time_sec) !== null) bits.push(fmt(monitor.average_use_time_sec) + ' 秒均耗时');
@@ -264,6 +300,20 @@
     else $('marketError').textContent = '';
     $('marketError').hidden = !$('marketError').textContent;
   }
+  function renderOwnFeed() {
+    const query=searchText($('ownFeedSearch').value.trim());
+    const routes=(state.ownRoutes || []).map(route=>({...route,models:route.models.filter(model=>
+      searchText([route.route_name,route.provider,model.model_name,model.group].join(' ')).includes(query))})).filter(route=>route.models.length);
+    $('ownFeedCount').textContent=routes.length+' 条线路 · '+routes.reduce((n,r)=>n+r.models.length,0)+' 个模型配置';
+    const groupLabels={owner_declared:'已登记',group_not_in_catalog:'登记组暂未匹配目录',identity_changed:'线路身份改变，待确认',unassigned:'分组未登记',unknown:'分组未知'};
+    $('ownFeedRoutes').innerHTML=routes.map(route=>'<details class="market-own-route"><summary><strong>'+esc(route.route_name)+'</strong><span>'+esc(route.provider)+' · '+route.models.length+' 个模型'+(route.ambiguous?' · 线路身份不明确':'')+'</span></summary>'+
+      route.models.map(model=>{
+        const a=model.activity;
+        const settled=a ? Number(a.completed||0)+Number(a.failed||0) : 0;
+        const history=settled ? '近30天正常结束 '+fmt(a.completed||0)+' / '+fmt(settled)+'（不含中断）' : '暂无可判断的历史结果';
+        return '<div class="market-own-model"><strong>'+esc(model.model_name)+'</strong><span>'+esc((groupLabels[model.group_status]||'分组未知')+(model.group?' · '+model.group:''))+'</span><span>'+esc(model.catalog_count?'市场匹配 '+model.catalog_count+' 条报价记录':'未匹配公开报价')+' · '+esc(history)+'</span></div>';
+      }).join('')+'</details>').join('') || '<p class="market-own-note">没有匹配的已保存线路。</p>';
+  }
   function render(payload) {
     const previous = $('providerFilter').value;
     $('providerFilter').innerHTML = '<option value="all">全部站点</option>' + state.providers.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
@@ -282,6 +332,8 @@
       : '家庭用量不足，暂用示例：每次输入 10,000、输出 500 Token，不计缓存。';
     renderSummary(payload || {});
     renderProviders();
+    state.ownRoutes=Array.isArray(payload.own_routes) ? payload.own_routes : [];
+    renderOwnFeed();
     renderResults();
   }
   async function load(force) {
@@ -310,6 +362,7 @@
       $('refreshButton').textContent = '刷新报价';
     }
   }
+  $('ownFeedSearch').addEventListener('input',renderOwnFeed);
   $('modelSearch').addEventListener('input', e => { state.query = e.target.value; state.shown = 80; renderResults(); });
   $('providerFilter').addEventListener('change', e => { state.provider = e.target.value; state.groupFilter = 'all'; renderGroupFilter(); state.shown = 80; renderResults(); });
   $('groupFilter').addEventListener('change', e => { state.groupFilter = e.target.value; state.shown = 80; renderResults(); });
@@ -346,6 +399,19 @@
   document.querySelectorAll('[data-query]').forEach(button => button.addEventListener('click', () => {
     state.query = button.dataset.query; $('modelSearch').value = state.query; state.shown = 80; renderResults();
   }));
+  $('discoveryProviders').addEventListener('click', e => {
+    const button=e.target.closest('button[data-discovery-provider]');
+    if (!button) return;
+    state.provider=button.dataset.discoveryProvider;
+    $('providerFilter').value=state.provider;
+    state.groupFilter='all'; renderGroupFilter(); state.shown=80; renderResults();
+  });
+  $('resetFilters').addEventListener('click', () => {
+    Object.assign(state,{provider:'all',groupFilter:'all',billing:'all',status:'all',onlyConfigured:false,onlyRegistered:false,priceSort:'comparison-asc',shown:80});
+    $('providerFilter').value='all'; renderGroupFilter();
+    $('billingFilter').value='all'; $('statusFilter').value='all'; $('onlyConfigured').checked=false; $('onlyRegistered').checked=false;
+    $('priceSort').value='comparison-asc'; resetPriceCap(); updateCapLabel(); renderResults();
+  });
   $('marketResults').addEventListener('change', e => {
     if (!e.target.matches('[data-group-choice]')) return;
     const button = e.target.closest('.market-group-choice').querySelector('[data-group-submit]');

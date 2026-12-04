@@ -1019,3 +1019,65 @@ def test_route_group_receipt_and_durable_identity_are_distinct(monkeypatch,tmp_p
     assert identity.route_description(saved,more,"p","standard")["status"]=="owner_declared"
     assert identity.route_description(saved,{**route,"api_key":"changed"},"p","standard")["status"]=="identity_changed"
     assert identity.route_description(saved,{**route,"base_url":"https://new.example/v1"},"p","standard")["status"]=="identity_changed"
+
+def test_monitor_without_matching_price_is_visible_without_guessing_group(monkeypatch, tmp_path):
+    import time
+    import market_identity as identity
+    import usage_log
+    monkeypatch.setattr(identity,"DB",tmp_path/"identity.db")
+    provider=next(p for p in market.PROVIDERS if p["id"]=="4router")
+    monkeypatch.setattr(market,"PROVIDERS",(provider,))
+    monkeypatch.setattr(market,"SETTINGS",{})
+    monkeypatch.setattr(market,"_catalog_lock",asyncio.Lock())
+    quote={"id":"price","provider_id":"4router","provider":"4router","model_name":"gemini-4-neon",
+           "group":"standard","pricing_available":True}
+    async def price(*args):
+        return {"provider_id":"4router","status":"ok","message":"","fetched_at":int(time.time()),"rows":[quote],"model_count":1}
+    matched={"model_name":"gemini-4-neon","group":"standard","status":"healthy","success_rate":99,"sample_sufficient":True}
+    other={**matched,"group":"other-probe","status":"error","success_rate":5}
+    extra={**matched,"model_name":"gemini-4-hydrogen","group":"new-probe"}
+    duplicate={**matched,"model_name":"duplicate","group":"unknown"}
+    async def monitor(*args):
+        return {"status":"ok","rows":[matched,other,extra,duplicate,{**duplicate}],"fetched_at":int(time.time())}
+    monkeypatch.setattr(market,"_load_provider",price)
+    monkeypatch.setattr(market,"_load_monitor",monitor)
+    monkeypatch.setattr(usage_log,"route_model_activity",lambda days:[])
+    monkeypatch.setattr(usage_log,"load_prices",lambda:{"routes":{}})
+    monkeypatch.setattr(usage_log,"summary",lambda days:{})
+    rows=asyncio.run(market.build_catalog(False))["models"]
+    assert len(rows)==3
+    assert rows[0]["monitor"]["success_rate"]==99
+    assert rows[0]["group"]=="standard"
+    evidence=[r for r in rows if r["pricing_available"] is False]
+    assert {r["group"] for r in evidence}=={"other-probe","new-probe"}
+    assert all(r["group_ratio"] is None and r["comparison_quote"]=={} and r["configured_routes"]==[] for r in evidence)
+    assert all("非已验证的计费分组" in r["group_description"] for r in evidence)
+
+
+def test_own_inventory_includes_unlisted_models_and_preserves_group_identity(monkeypatch,tmp_path):
+    import market_identity as identity
+    monkeypatch.setattr(identity,"DB",tmp_path/"identity.db")
+    p=next(p for p in market.PROVIDERS if p["id"]=="4router")
+    route={"id":"r","name":"fixture","base_url":p["base"]+"/v1","api_key":"synthetic-fixture",
+           "models":[{"key":"a","model":"gemini-4-neon"},{"key":"b","model":"gemini-unlisted"}]}
+    unknown={"id":"u","name":"another fixture","base_url":"https://unlisted.example/v1","api_key":"synthetic-other",
+             "models":[{"key":"c","model":"gemini-4-carbon"}]}
+    monkeypatch.setattr(market,"SETTINGS",{"custom_model_routes":[route,unknown]})
+    candidates=market._binding_candidates()
+    saved,model=candidates[("r","a")]
+    identity.set_route_binding(saved,p["id"],"standard","")
+    price={"provider_id":p["id"],"model_name":"gemini-4-neon","group":"standard","pricing_available":True}
+    monitor={"provider_id":p["id"],"model_name":"gemini-unlisted","group":"standard","pricing_available":False}
+    activity={("r","a"):{"requests":3,"completed":2,"failed":1}}
+    def inventory():
+        return market._own_feed_inventory((p,),[price,monitor],identity.read_all(),identity.read_routes(),
+                                          market._binding_candidates(),activity,{},None)
+    r,u=inventory()
+    a,b=r["models"]
+    assert a["group_status"]=="owner_declared" and a["group"]=="standard" and a["catalog_count"]==1
+    assert a["activity"]["completed"]==2
+    assert b["catalog_count"]==0 and b["group_status"]=="group_not_in_catalog"
+    assert u["provider_id"] is None and u["models"][0]["catalog_count"]==0
+    assert "synthetic-fixture" not in repr([r,u]) and "base_url" not in repr([r,u]) and "signature" not in repr([r,u])
+    route["api_key"]="replacement-fixture"
+    assert inventory()[0]["models"][0]["group_status"]=="identity_changed"
