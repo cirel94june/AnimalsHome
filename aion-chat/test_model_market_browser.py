@@ -587,7 +587,7 @@ def test_market_group_link_creates_only_blank_same_address_draft():
         draft=page.evaluate("addCustomGroupForId('cheap')")
         assert draft["base_url"]=="https://relay.example/other"
         assert draft["api_key"]=="" and draft["name"]=="" and draft["models"][0]["model"]==""
-        assert page.locator("details").evaluate("(el)=>el.open")
+        assert page.locator("details").first.evaluate("(el)=>el.open")
         card=page.locator('[data-route-id="new-1"]')
         assert card.is_visible()
         # The original records are untouched; don't collect an incomplete draft.
