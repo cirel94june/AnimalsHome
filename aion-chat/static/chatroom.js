@@ -3294,8 +3294,10 @@ function msgHTML(m, nextMessage = null) {
   const name = crName(sender);
   const avatar = AVATARS[sender] || AVATARS.user;
   const isUser = sender === 'user';
-  const chatWork = !isUser ? window.ChatWorks?.prepare(m, 'room') : null;
-  const originalRaw = chatWork?.content ?? m.content ?? '';
+  const richUI = !isUser ? window.AionRichUI?.prepare(m, 'room') : null;
+  const workMessage = richUI ? {...m, content: richUI.content} : m;
+  const chatWork = !isUser && !richUI ? window.ChatWorks?.prepare(workMessage, 'room') : null;
+  const originalRaw = chatWork?.content ?? workMessage.content ?? '';
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(originalRaw);
   const raw = crStripWishFulfillmentMarker(inlineToy ? inlineToy.content : originalRaw);
   const messageAttachments = crWithWishFallbackAttachments(m);
@@ -3353,6 +3355,7 @@ function msgHTML(m, nextMessage = null) {
         <div class="msg-content">
           ${hasWishFulfillmentAtt || hasDateSummaryAtt ? attHtml : ''}
           ${bubblesHtml}
+          ${richUI ? richUI.card : ''}
           ${chatWork ? chatWork.card : ''}
           ${toyHtml}
           ${hasWishFulfillmentAtt || hasDateSummaryAtt || hasLoungeReportAtt || isVoiceOnly ? '' : attHtml}
