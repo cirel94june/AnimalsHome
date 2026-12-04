@@ -1,0 +1,31 @@
+name: Conversation hygiene regression
+on:
+  push:
+    branches:
+      - 'lucien/conversation-hygiene-*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: aion-chat
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2
+          grep -Evi '^(pywin32|pyncm)([=<>!~]|$)' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
+          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" "mcp==1.30.0" pytest
+      - name: Run synthetic context regressions
+        run: |
+          python -c 'from scripts.ci_group_regression import install_music_stub; install_music_stub(); import pytest; raise SystemExit(pytest.main(["-q", "test_conversation_hygiene.py", "test_group_post.py", "test_context_builder.py"]))'

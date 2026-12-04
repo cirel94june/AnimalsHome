@@ -59,6 +59,7 @@ BAND_NOTE_CMD_PATTERN = re.compile(
 TRANSFER_CMD_PATTERN = re.compile(r'\[转账[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
 PRIVATE_WHISPER_CMD_PATTERN = re.compile(r'\[悄悄话[：:]\s*([^\]]+)\]')
 from group_post import GROUP_POST_CMD_PATTERN
+from conversation_hygiene import is_lock_history_row
 from group_reactions import TOKEN as GROUP_LIKE_CMD_PATTERN
 from actors import seat_names
 
@@ -712,6 +713,8 @@ def _sanitize_timeline_content(content: str) -> str:
 
 def _is_model_visible_timeline_message(message: dict) -> bool:
     """Return whether render_merged_timeline can retain this transcript row."""
+    if is_lock_history_row(message):
+        return False
     if message.get("sender") != "system":
         return True
     attachments = _parse_timeline_attachments(message.get("attachments", []))

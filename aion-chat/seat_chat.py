@@ -21,6 +21,7 @@ from context_builder import (append_message_meta, _parse_timeline_attachments,
                              _is_timeline_image_attachment, TIMELINE_IMAGE_CONTEXT_USER_TURNS)
 from group_post import group_privacy_rule
 import group_mentions
+from conversation_hygiene import without_ai_locks
 
 SEAT_ROOM_TYPE = "seat_1v1"
 SEAT_ACTORS = tuple(a for a in actors.SEAT_IDS if a not in ("aion", "connor"))
@@ -124,7 +125,7 @@ async def merged_messages(actor_id: str, limit: int) -> list[dict]:
         out.append({"id": message_id, "room_id": room_id, "sender": sender, "content": content, "created_at": created_at,
                     "attachments": atts if isinstance(atts, list) else [],
                     "source": "group" if room_type == "group" else "private"})
-    return out
+    return without_ai_locks(out)
 
 
 def _seat_image(attachment) -> bool:
@@ -151,7 +152,7 @@ def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False
     合并成 user 一侧。失败提示不进上下文。
     消息带 source（私聊 + 群聊合并的时间线）时按每条自己的来源处理，并在发送时间后标「群聊 / 私聊」。"""
     out: list[dict] = []
-    window = msgs[-max(1, limit):]
+    window = without_ai_locks(msgs)[-max(1, limit):]
     # The merged text timeline includes this actor's other rooms. Do not carry
     # private photos into a group request, or images from another private room.
     # The local-room fallback has no source label and may lack room_id.
@@ -215,7 +216,8 @@ def hub_query_for(actor_id: str, room_msgs: list[dict], *, system_wake: bool = F
     if system_wake:
         return ""
     if not her_turn:
-        last = room_msgs[-1] if room_msgs else {}
+        visible = without_ai_locks(room_msgs)
+        last = visible[-1] if visible else {}
         return memory_hub_bridge.spoken_text(last.get("content"), last.get("attachments"))
     turn = memory_hub_bridge.pending_user_turn(room_msgs, actor_id)
     return memory_hub_bridge.spoken_text(turn.get("content"), turn.get("attachments")) if turn else ""
