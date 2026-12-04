@@ -147,8 +147,21 @@
         return '<button type="button" data-discovery-provider="' + esc(p.id) + '" aria-pressed="' + (state.provider===p.id) + '"><strong>' + esc(p.name) + '</strong><span>' + item.models.size + ' 个模型 ID · ' + item.total + ' 条记录</span><span>' + (item.healthy ? '公开正常 '+item.healthy+' 条' : '未见公开正常记录') + ' · 未知 '+item.unknown+' 条</span></button>';
       }).join('');
   }
+  function renderCatalogHistory() {
+    const history=state.publicHistory||{};
+    const rows=(history.events||[]).filter(event=>{
+      const provider=providerById(event.provider_id);
+      return (state.provider==='all'||state.provider===event.provider_id) &&
+        (state.groupFilter==='all'||groupKey({provider_id:event.provider_id,group:event.group_name})===state.groupFilter) &&
+        queryMatches({model_name:event.model_name,provider:provider.name,group:event.group_name});
+    });
+    $('catalogHistoryCount').textContent=history.status==='unavailable'?'暂不可读':rows.length+' 条匹配';
+    $('catalogHistoryEvents').innerHTML=rows.slice(0,100).map(e=>'<div class="market-own-model"><strong>'+esc(e.model_name)+'</strong><span>'+esc(providerById(e.provider_id).name||e.provider_id)+' · '+esc(e.group_name)+'</span><span>'+esc(e.kind==='listed'?'本次目录新列出':'本次目录未列出')+' · '+esc(date(e.observed_at))+'（上次 '+esc(date(e.previous_at))+'）</span></div>').join('')+
+      (rows.length>100?'<p class="market-own-note">显示前100条匹配；可缩小搜索范围。</p>':'') || '<p class="market-own-note">暂无匹配的已观察变动；首次成功读取仅建立基线。</p>';
+  }
   function renderResults() {
     const rows = filteredRows();
+    renderCatalogHistory();
     renderDiscovery(rows);
     const cards = rows.map(row => [row]);
     state.declarationActions = [];
@@ -300,6 +313,34 @@
     else $('marketError').textContent = '';
     $('marketError').hidden = !$('marketError').textContent;
   }
+  function ownQuoteText(model) {
+    const labels={unassigned:'未确认实际分组，不能确定价格',source_unknown:'报价来源暂不可读或已过期',ambiguous:'此组报价重复，不能确认单价',not_listed:'登记组暂无此模型报价',unknown_price:'此组计费规则或价格未公布'};
+    const q=model.group_quote;
+    const rates=q?.price_quote?.cny || q?.price_quote?.nominal;
+    const currency=q?.price_quote?.cny ? 'cny' : 'nominal';
+    if (!rates) return esc(labels[model.group_price_status] || '分组报价尚未核实');
+    const unit=currency==='cny'?'人民币充值参考价':'名义美元额度价（人民币折算未知）';
+    const estimate=q.comparison_quote?.[currency]?.plain;
+    const amounts=q.quota_type===1 ? '每次 '+money(rates.request,currency) :
+      '每百万 Token：输入 '+money(rates.input,currency)+' · 输出 '+money(rates.output,currency)+
+      ' · 缓存读 '+money(rates.cache_read,currency)+' · 缓存写 '+money(rates.cache_write,currency);
+    return esc(unit+' · '+amounts+(number(estimate)!==null?' · 100次参考 '+money(estimate,currency):''));
+  }
+  function ownGroupControls(route) {
+    const g=route.group_management;
+    if (!g) return '';
+    const choices=(g.choices||[]).map(a=>{
+      const index=state.ownGroupActions.push({...a,routeName:route.route_name})-1;
+      return '<option value="'+index+'">'+esc(a.group+' · '+a.coverage+'/'+a.total+' 个模型列在该组'+(a.description?' · '+a.description:''))+'</option>';
+    }).join('');
+    let html='<div class="market-own-group-controls"><p class="market-own-note">'+esc(g.current_group?'实际分组登记：'+g.current_group:g.status==='identity_changed'?'线路身份已变化，旧登记待确认':g.legacy_groups?.length?'旧逐模型登记：'+g.legacy_groups.join('、'):'实际分组待登记')+'</p>';
+    if (choices) html+='<label>整条线路实际分组<select aria-label="库存实际分组" data-own-group-choice><option value="">请选择实际分组</option>'+choices+'</select></label><button class="market-declare" type="button" data-own-group-save disabled>保存分组登记</button>';
+    if (g.clear) {
+      const index=state.ownGroupActions.push({...g.clear,routeName:route.route_name})-1;
+      html+='<button type="button" class="market-declare" data-own-group-clear="'+index+'"'+(declarationBusy||state.busy?' disabled':'')+'>撤销整条线路登记</button>';
+    }
+    return html+'</div>';
+  }
   function renderOwnFeed() {
     const query=searchText($('ownFeedSearch').value.trim());
     const routes=(state.ownRoutes || []).map(route=>({...route,models:route.models.filter(model=>
@@ -307,9 +348,19 @@
     state.ownChecks=routes.filter(r=>r.directory_check).map(r=>({name:r.route_name,body:r.directory_check})).slice(0,8);
     $('ownCheckBatch').disabled=declarationBusy || state.busy || !state.ownChecks.length;
     $('ownCheckBatch').textContent='核验搜索命中的 '+state.ownChecks.length+' 条线路目录'+(routes.filter(r=>r.directory_check).length>8?'（本次最多8条）':'');
-    $('ownFeedCount').textContent=routes.length+' 条线路 · '+routes.reduce((n,r)=>n+r.models.length,0)+' 个模型配置';
+    const suppliers=new Map();
+    for (const route of routes) {
+      const id=route.provider_id ? 'provider:'+route.provider_id : 'endpoint:'+(route.endpoint_bucket||route.route_id);
+      if (!suppliers.has(id)) suppliers.set(id,{name:route.provider,provider_id:route.provider_id,endpoints:new Map()});
+      const supplier=suppliers.get(id), endpoint=route.endpoint_bucket||route.route_id;
+      if (!supplier.endpoints.has(endpoint)) supplier.endpoints.set(endpoint,[]);
+      supplier.endpoints.get(endpoint).push(route);
+    }
+    $('ownFeedCount').textContent=suppliers.size+' 家 · '+routes.length+' 个分组线路 · '+routes.reduce((n,r)=>n+r.models.length,0)+' 个模型配置';
+    state.ownGroupActions=[];
     const groupLabels={owner_declared:'已登记',group_not_in_catalog:'登记组暂未匹配目录',identity_changed:'线路身份改变，待确认',unassigned:'分组未登记',unknown:'分组未知'};
-    $('ownFeedRoutes').innerHTML=routes.map(route=>'<details class="market-own-route"><summary><strong>'+esc(route.route_name)+'</strong><span>'+esc(route.provider)+' · '+route.models.length+' 个模型'+(route.ambiguous?' · 线路身份不明确':'')+'</span></summary>'+
+    const renderRoute=route=>'<details class="market-own-route"><summary><strong>'+esc(route.group_management?.current_group||route.route_name)+'</strong><span>'+esc(route.group_management?.current_group?'线路别名：'+route.route_name:'实际分组待确认 · '+route.provider)+' · '+route.models.length+' 个模型'+(route.ambiguous?' · 线路身份不明确':'')+'</span></summary>'+
+      ownGroupControls(route)+
       (route.discovery ? '<p class="market-own-note">本 Key 目录 '+esc(route.discovery.directory_count)+' 个 ID · '+esc(route.discovery.new_count)+' 个未配置 ID · '+esc(date(route.discovery.checked_at))+'</p>'+
         '<p class="market-own-note">未配置且有公开目录佐证：'+esc(route.discovery.public_new_count||0)+' 个（非实际可用证明）</p>'+
         (route.discovery.public_new_ids?.length ? '<div class="market-own-model">'+route.discovery.public_new_ids.map(id=>'<span>'+esc(id)+'</span>').join('')+'</div>' : '')+
@@ -326,8 +377,23 @@
         const e=model.directory_evidence;
         const labels={listed:'本 Key 目录列出',not_listed:'本 Key 目录未列出',unavailable:'目录读取失败',unchecked:'尚未核验本 Key 目录'};
         const publicText=model.public_directory==='listed'?'公开报价目录列出':model.public_directory==='not_listed'?'当前公开报价目录未列出':'公开报价目录未知';
-        return '<div class="market-own-model"><strong>'+esc(model.model_name)+'</strong><span>'+esc((groupLabels[model.group_status]||'分组未知')+(model.group?' · '+model.group:''))+'</span><span>'+esc(publicText)+' · '+esc(e ? (labels[e.status]||labels.unchecked)+(e.checked_at?' · '+date(e.checked_at):'') : '不支持目录核验')+'</span><span>'+esc(recentText+interrupted+observed)+'</span><span>'+esc(history)+'</span></div>';
-      }).join('')+'</details>').join('') || '<p class="market-own-note">没有匹配的已保存线路。</p>';
+        const q=model.group_quote;
+        const obs=q?.monitor;
+        const monitor=obs?.status && obs.status!=='unknown' ? '公开监控：'+(obs.label||obs.status)+(number(obs.success_rate)!==null?' · '+fmt(obs.success_rate)+'%':'')+' · '+(obs.time_window||'')+'（非本 Key 实测）' : '无可判断的匹配公开监控';
+        return '<div class="market-own-model"><strong>'+esc(model.model_name)+'</strong><span>'+esc((groupLabels[model.group_status]||'分组未知')+(model.group?' · '+model.group:''))+'</span><span class="market-own-price">'+ownQuoteText(model)+'</span>'+
+          (q?.group_description?'<span>站方分组介绍：'+esc(q.group_description)+'</span>':'')+
+          '<span>'+esc(publicText)+' · '+esc(e ? (labels[e.status]||labels.unchecked)+(e.checked_at?' · '+date(e.checked_at):'') : '不支持目录核验')+'</span><span>'+esc(monitor)+'</span><span>'+esc(recentText+interrupted+observed)+'</span><span>'+esc(history)+'</span></div>';
+      }).join('')+'</details>';
+    $('ownFeedRoutes').innerHTML=[...suppliers.values()].map(supplier=>{
+      const groups=[...supplier.endpoints.values()];
+      const total=groups.reduce((n,g)=>n+g.length,0);
+      return '<section class="market-own-supplier"><header><strong>'+esc(supplier.name)+'</strong><span>'+groups.length+' 个保存地址 · '+total+' 个分组线路</span></header>'+
+        groups.map((group,i)=>{
+          const source=group.find(r=>!r.ambiguous && r.route_id);
+          return '<div class="market-own-endpoint"><div class="market-own-endpoint-heading"><p class="market-own-note">'+(groups.length>1?'地址 '+(i+1)+' · ':'同一保存地址 · ')+group.length+' 个独立线路</p>'+
+            (source?'<a class="market-own-settings" href="/settings?group_for='+esc(encodeURIComponent(source.route_id))+'">＋ 同址新增分组</a>':'')+'</div>'+group.map(renderRoute).join('')+'</div>';
+        }).join('')+'</section>';
+    }).join('') || '<p class="market-own-note">没有匹配的已保存线路。</p>';
   }
   function render(payload) {
     const previous = $('providerFilter').value;
@@ -347,6 +413,7 @@
       : '家庭用量不足，暂用示例：每次输入 10,000、输出 500 Token，不计缓存。';
     renderSummary(payload || {});
     renderProviders();
+    state.publicHistory=payload.public_history||{};
     state.ownRoutes=Array.isArray(payload.own_routes) ? payload.own_routes : [];
     renderOwnFeed();
     renderResults();
@@ -379,6 +446,36 @@
     }
   }
   $('ownFeedSearch').addEventListener('input',renderOwnFeed);
+  $('ownFeedRoutes').addEventListener('change',e=>{
+    if (!e.target.matches('[data-own-group-choice]')) return;
+    e.target.closest('.market-own-group-controls').querySelector('[data-own-group-save]').disabled=declarationBusy||state.busy||!e.target.value;
+  });
+  $('ownFeedRoutes').addEventListener('click',async e=>{
+    const button=e.target.closest('button[data-own-group-save],button[data-own-group-clear]');
+    if (!button||declarationBusy||state.busy) return;
+    const value=button.hasAttribute('data-own-group-clear') ? button.dataset.ownGroupClear : button.closest('.market-own-group-controls').querySelector('[data-own-group-choice]').value;
+    if (value==='') return;
+    const action=state.ownGroupActions[Number(value)];
+    if (!action) return;
+    const question=action.clear?'撤销线路「'+action.routeName+'」的「'+action.group+'」分组登记？旧逐模型记录不会恢复；不修改实际线路。':
+      '将线路「'+action.routeName+'」整体登记为「'+action.group+'」？当前 '+action.coverage+'/'+action.total+' 个模型列在该组。旧逐模型记录将不再生效；不修改 Key、实际线路或证明权限。';
+    if (!window.confirm(question)) return;
+    declarationBusy=true; button.disabled=true; $('refreshButton').disabled=true; $('ownCheckBatch').disabled=true;
+    try {
+      const {coverage,total,description,routeName,...body}=action;
+      const response=await fetch('/api/model-market/group-declaration',{method:'POST',credentials:'same-origin',headers:{'X-AH-Request':'1','Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)});
+      if (!response.ok) {
+        const payload=await response.json().catch(()=>({}));
+        throw new Error(typeof payload.detail==='string'?payload.detail:'登记失败（HTTP '+response.status+'）');
+      }
+      $('ownCheckStatus').textContent=action.clear?'分组登记已撤销。':'分组登记已保存。';
+      await load(false);
+    } catch (error) {
+      $('ownCheckStatus').textContent=error.message||'登记失败，请刷新重试';
+    } finally {
+      declarationBusy=false; $('refreshButton').disabled=state.busy; renderOwnFeed();
+    }
+  });
   $('ownCheckBatch').addEventListener('click',async () => {
     if (declarationBusy || state.busy || !state.ownChecks?.length) return;
     const checks=state.ownChecks.slice();

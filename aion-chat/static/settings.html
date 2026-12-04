@@ -1172,6 +1172,36 @@ function addCustomGroup(routeIndex) {
   // A group has its own credential, model keys and verified protocol.
   customModelRoutes.push(route);
   renderCustomRoutes();
+  return route;
+}
+
+// A market link selects only an existing saved route ID; it never supplies
+// a URL or credential, saves settings, or contacts a provider.
+function addCustomGroupForId(routeId) {
+  const matches = customModelRoutes.map((route,index)=>({route,index})).filter(x=>x.route.id===routeId);
+  if (matches.length!==1 || !String(matches[0].route.base_url||"").trim()) return null;
+  const draft=addCustomGroup(matches[0].index);
+  if (draft) {
+    const list=$("customRoutesList");
+    const panel=list?.closest("details");
+    if (panel) panel.open=true;
+    const card=list && Array.from(list.querySelectorAll(".route-card")).find(el=>el.dataset.routeId===draft.id);
+    if (card) {
+      card.scrollIntoView({block:"start"});
+      card.querySelector("input[type=text]")?.focus({preventScroll:true});
+    }
+  }
+  return draft;
+}
+
+function consumeMarketGroupLink() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("group_for")) return;
+  const id=url.searchParams.get("group_for");
+  // A reload cannot duplicate the unsaved draft.
+  url.searchParams.delete("group_for");
+  window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);
+  if (!addCustomGroupForId(id)) showToast("原线路已改变，请在设置中选择站点新增分组");
 }
 
 function renderCustomRoutes() {
@@ -1239,7 +1269,7 @@ function renderCustomRoutes() {
         '</div>';
     }).join("");
     return '' +
-      '<div class="route-card">' +
+      '<div class="route-card" data-route-id="' + escAttr(route.id) + '">' +
         '<div class="route-head">' +
           '<div class="route-title">' + (route.name ? escHtml(route.name) : '未命名分组') + '<small>' + route.models.length + ' 个模型</small></div>' +
           '<div class="route-actions">' +
@@ -1834,6 +1864,7 @@ function updateAsrProviderUi(usePreset) {
   customRoutesRev = s.custom_routes_rev || 0;
   rememberProtocolProbeRoutes();
   renderCustomRoutes();
+  consumeMarketGroupLink();
   renderImageRouteOptions();
   $('imageGenRouteInput').value = (imageProfiles[imageDisplayedProfile] || {}).route_id || '';
   updateImageRouteUi();
