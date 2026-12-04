@@ -35,7 +35,8 @@ def fake_hub():
 
     @hub.tool()
     def context(source_ai: str = "claude", message: str = "", mode: str = "full", max_chars: int = 3000,
-                chat_id: str = "", chat_type: str = "", include_objective: bool = True) -> str:
+                chat_id: str = "", chat_type: str = "", include_objective: bool = True,
+                platform: str = "", background: bool = False) -> str:
         args = {"source_ai": source_ai, "message": message, "mode": mode, "max_chars": max_chars}
         if chat_id:
             args["chat_id"] = chat_id
@@ -43,6 +44,10 @@ def fake_hub():
             args["chat_type"] = chat_type
         if not include_objective:
             args["include_objective"] = False
+        if platform:
+            args["platform"] = platform
+        if background:
+            args["background"] = True
         CALLS.append(("context", args))
         if message in ("slow", "很慢"):
             time.sleep(2)
@@ -138,14 +143,14 @@ def test_context_block_injects_hub_text_for_mapped_actor(fake_hub, isolated_conf
     assert "[跨端记忆]" in block  # 第一次聊也算新对话，前面还会附交接卡
     assert "lucien 在 TG 上陪小猫聊了蜡烛" in block
     assert ("context", {"source_ai": "lucien", "message": "今天怎么样", "mode": "incremental", "max_chars": 2500,
-                        "chat_type": "private"}) in CALLS
+                        "chat_type": "private", "platform": "aionshome"}) in CALLS
 
 
 def test_context_block_passes_chat_id_to_incremental_only(fake_hub, isolated_config):
     _write(isolated_config, enabled=True, url=fake_hub, actors={"aion": "claude"})
     asyncio.run(bridge.context_block("aion", "后来呢", "conv_123"))
     modes = {c[1]["mode"]: c[1] for c in CALLS if c[0] == "context"}
-    assert modes["incremental"]["chat_id"] == "conv_123"
+    assert modes["incremental_receipt"]["chat_id"] == "conv_123"
     assert "chat_id" not in modes["handoff"]  # 交接卡跨对话读，不带对话编号
 
 
@@ -154,7 +159,7 @@ def test_handoff_block_reads_own_card_and_hides_empty(fake_hub, isolated_config)
     block = asyncio.run(bridge.handoff_block("aion"))
     assert block.startswith("[交接卡]") and "claude 说到一半" in block
     assert CALLS[-1] == ("context", {"source_ai": "claude", "message": "", "mode": "handoff", "max_chars": 1500,
-                                     "chat_type": "private", "include_objective": False})
+                                     "chat_type": "private", "include_objective": False, "platform": "aionshome"})
     assert asyncio.run(bridge.handoff_block("ai3")) == ""
 
 
@@ -619,12 +624,12 @@ def test_continuity_chat_type_is_sent_and_groups_never_read_handoff(fake_hub, is
     CALLS.clear()
     group = asyncio.run(bridge.context_block("aion", "大家好", "room_1", "private_group"))
     assert "[交接卡]" not in group and "[跨端记忆]" in group
-    assert [c[1]["mode"] for c in CALLS] == ["incremental"] and CALLS[0][1]["chat_type"] == "private_group"
+    assert [c[1]["mode"] for c in CALLS] == ["incremental_receipt"] and CALLS[0][1]["chat_type"] == "private_group"
     CALLS.clear()
     private = asyncio.run(bridge.context_block("aion", "我回来了", "conv_1"))
     assert private.startswith("[交接卡]")
     modes = {c[1]["mode"]: c[1] for c in CALLS}
-    assert modes["incremental"]["chat_type"] == "private"
+    assert modes["incremental_receipt"]["chat_type"] == "private"
     assert modes["handoff"]["chat_type"] == "private" and modes["handoff"]["include_objective"] is False
     CALLS.clear()
     asyncio.run(bridge.context_block("aion", "x", "conv_1", "weird"))  # 不认识的按私聊
