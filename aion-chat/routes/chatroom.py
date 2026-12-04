@@ -32,6 +32,9 @@ from generation_control import (cancellable, cancel_generation, generation_statu
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_chatroom_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from rich_ui_stream import isolate_model_stream, take_ui_attachments, without_ui_attachments, ui_seen
+from rich_ui_state import UIStateRequest, save_state, StateMissing, StateConflict, StateInvalid
+from rich_ui_prompt import add_rich_ui_prompt
 from tts import TTSStreamer, synthesize_message_tts_later
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from sync_events import append_sync_event, attach_sync_seq, broadcast_synced
@@ -1639,19 +1642,19 @@ async def _chatroom_cam_check(
                 await _chatroom_sys_msg(room_id, f"（{_name_for_identity(sender)}的模型线路刚刚变了，这次没能接着说）",
                                         asyncio.Queue())
                 return
-            async for chunk in stream_ai(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
         elif sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     await _broadcast_chatroom_ai_status(room_id, sender, chunk[len(CLI_STATUS_PREFIX):])
                     continue
                 full_text += chunk
         else:
-            async for chunk in _stream_connor_model(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(_stream_connor_model(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     await _broadcast_chatroom_ai_status(room_id, sender, chunk[len(CLI_STATUS_PREFIX):])
                     continue
@@ -1743,18 +1746,18 @@ async def _chatroom_activity_check(room_id: str, sender: str, model_key: str, n:
                 await _chatroom_sys_msg(room_id, f"（{_name_for_identity(sender)}的模型线路刚刚变了，这次没能接着说）",
                                         asyncio.Queue())
                 return
-            async for chunk in stream_ai(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
         elif sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
         else:
-            async for chunk in _stream_connor_model(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(_stream_connor_model(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
@@ -1820,12 +1823,12 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
     try:
         if sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
         else:
-            async for chunk in _stream_connor_model(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(_stream_connor_model(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
@@ -1938,18 +1941,18 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
                 await _chatroom_sys_msg(room_id, f"（{sender_label}的模型线路刚刚变了，这次搜索的结果没能回复）",
                                         asyncio.Queue())
                 return
-            async for chunk in stream_ai(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
         elif sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, usage_meta, temperature=_temp):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
         else:
-            async for chunk in _stream_connor_model(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(_stream_connor_model(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
@@ -2058,15 +2061,15 @@ async def _chatroom_ability_help(room_id: str, sender: str, model_key: str, payl
             if not _seat_still_ready(actor, model_key):
                 return
             ensure_model_unchanged(model_key, pinned)
-            async for chunk in stream_ai(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
         elif actor == "aion":
-            async for chunk in stream_ai(messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
         else:
-            async for chunk in _stream_connor_model(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(_stream_connor_model(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
     except Exception as exc:
@@ -2192,15 +2195,15 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
             if not _seat_still_ready(actor, model_key):
                 raise RuntimeError("seat changed")
             ensure_model_unchanged(model_key, pinned)  # 和下面发起调用之间没有 await：线路变了就不回复，不换模型
-            async for chunk in stream_ai(search_messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(stream_ai(search_messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
         elif actor == "aion":
-            async for chunk in stream_ai(search_messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")):
+            async for chunk in isolate_model_stream(stream_ai(search_messages, model_key, usage_meta, temperature=SETTINGS.get("temperature")), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
         else:
-            async for chunk in _stream_connor_model(search_messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(_stream_connor_model(search_messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
         return full_text
@@ -2492,7 +2495,7 @@ def _chatroom_debug_payload(
         ],
         "prompt_count": len(history or []),
         "usage": ({k: v for k, v in usage_meta.items()
-                   if not k.startswith("_codex_session_")} if usage_meta else None),
+                   if not k.startswith("_codex_session_") and k != "_rich_ui_attachment"} if usage_meta else None),
         "has_error": has_error,
         "error_text": error_text if has_error else None,
     }
@@ -3516,12 +3519,27 @@ async def delete_message(msg_id: str):
     return {"ok": True}
 
 
+@router.post("/rooms/{scope}/messages/{msg_id}/rich-ui-state")
+async def save_rich_ui_state(scope: str, msg_id: str, body: UIStateRequest):
+    try:
+        async with get_db() as db:
+            state = await save_state(db, "room", scope, msg_id, body)
+    except StateMissing:
+        raise HTTPException(status_code=404, detail="小界面已不存在")
+    except StateConflict:
+        raise HTTPException(status_code=409, detail="进度或消息已变化，请刷新后再试")
+    except StateInvalid:
+        raise HTTPException(status_code=400, detail="小界面进度无效")
+    return {"state": state}
+
+
 @router.put("/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
     """Save an AI text correction without invoking reply/command processing."""
     if not body.content.strip():
         raise HTTPException(status_code=400, detail="内容不能为空")
     async with get_db() as db:
+        await db.execute("BEGIN IMMEDIATE")
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         msg = await cur.fetchone()
@@ -3529,9 +3547,14 @@ async def update_message(msg_id: str, body: MsgUpdate):
             raise HTTPException(status_code=404, detail="消息不存在")
         if not _is_ai_sender(msg["sender"]):
             raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
+        data = _chatroom_message_dict(msg)
+        if body.content != msg["content"]:
+            cleaned = without_ui_attachments(data["attachments"])
+            if cleaned != data["attachments"]:
+                data["attachments"] = cleaned
+                await db.execute("UPDATE chatroom_messages SET attachments=? WHERE id=?", (json.dumps(cleaned, ensure_ascii=False), msg_id))
         await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (body.content, msg_id))
         await db.commit()
-        data = _chatroom_message_dict(msg)
         data["content"] = body.content
     await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
     return {"ok": True, "message": data}
@@ -3631,13 +3654,14 @@ async def _save_msg(
     now = time.time()
     if not msg_id:
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
-    att_list = list(attachments or []) + reply_usage.attachments(usage_meta)
+    att_list = without_ui_attachments(attachments) + reply_usage.attachments(usage_meta)
     if sender != "system":
         att_list = await _with_link_previews(content, att_list)
         if sender in ("aion", "connor"):
             content = strip_urls_for_message(content)
     else:
         att_list = _dedupe_chatroom_attachments(list(att_list))
+    att_list += take_ui_attachments(usage_meta, success=_is_ai_sender(sender))
     att_list = await with_band_vibration_attachment(msg_id, att_list)
     att_json = json.dumps(att_list, ensure_ascii=False) if att_list else "[]"
     duplicate_msg = None
@@ -4685,7 +4709,7 @@ async def _chatroom_poi_search(room_id: str, sender: str, model_key: str, catego
             await _chatroom_sys_msg(room_id, f"（{sender_label}的设置刚刚变了，这次搜到的结果没能回复）",
                                     asyncio.Queue())
             return
-        async for chunk in stream_ai(messages, model_key, usage_meta):
+        async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):
                 full_text += chunk
     except Exception as e:
@@ -4800,6 +4824,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                                                    her_turn=capture_user_turn),
                 background=hub_background or bool(extra_prompt) or not capture_user_turn,
                 include_image_attachments=not bool(extra_prompt))
+            add_rich_ui_prompt(messages)
             if extra_prompt:  # 系统叫 TA 来说话（比如闹铃到点），不是有人发了消息
                 trigger_msg = {"role": "user", "content": extra_prompt}
                 if extra_attachments:  # 定时监督到点时的摄像头截图
@@ -4814,7 +4839,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
             if not _seat_still_ready(actor_id, model_key):  # 取记忆 / 上下文期间被停用、清空人设或改选了模型
                 raise RuntimeError("座位设置刚刚改动了（停用、人设或模型），这次没有回复，也没有换人")
             ensure_model_unchanged(model_key, pinned)  # 和下面发起调用之间没有 await
-            async for chunk in stream_ai(messages, model_key, usage_meta):
+            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not isinstance(chunk, str):
                     continue
                 if chunk.startswith(CLI_STATUS_PREFIX):
@@ -4896,6 +4921,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         query_text=query_text,
         whisper_mode=whisper_mode,
     )
+    add_rich_ui_prompt(connor_messages)
     _process_voice_attachments(connor_messages)
 
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
@@ -4927,7 +4953,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         nonlocal has_reply
         usage_meta.pop("provider_error", None)
         _mark_first_text = model_started()
-        async for chunk in _stream_connor_model(connor_messages, connor_model_key, usage_meta):
+        async for chunk in isolate_model_stream(_stream_connor_model(connor_messages, connor_model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
@@ -5016,7 +5042,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
     reply = _rewrite_connor_paths(clean_text)
     saved_imgs = await _extract_and_save_images(reply)
-    continuation_allowed = commands_ok and not triggered and not has_error and not safety_notice
+    continuation_allowed = commands_ok and not triggered and not has_error and not safety_notice and not ui_seen(usage_meta)
     codex_chat_session.bind_processed(usage_meta, raw_text=full_text, processed_text=reply,
                                      message_id=connor_msg_id, allowed=continuation_allowed)
     msg = await _save_msg(
@@ -5176,6 +5202,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     )
     if ambient_context:
         aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
+    add_rich_ui_prompt(aion_history)
     _process_voice_attachments(aion_history)
     append_group_turn_style(aion_history, _group_reaction_context(room_id, msgs))
     aion_msg_id = f"cm_{int(time.time() * 1000)}_a"
@@ -5202,7 +5229,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     async def content_stream():
         usage_meta.pop("provider_error", None)
         _mark_first_text = model_started()
-        async for chunk in stream_ai(aion_history, model_key, usage_meta):
+        async for chunk in isolate_model_stream(stream_ai(aion_history, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
@@ -5330,6 +5357,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     )
     if ambient_context:
         connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
+    add_rich_ui_prompt(connor_history)
     _process_voice_attachments(connor_history)
     append_group_turn_style(connor_history, _group_reaction_context(room_id, msgs))
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
@@ -5359,7 +5387,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     async def content_stream():
         usage_meta.pop("provider_error", None)
         _mark_first_text = model_started()
-        async for chunk in _stream_connor_model(connor_history, connor_model_key, usage_meta):
+        async for chunk in isolate_model_stream(_stream_connor_model(connor_history, connor_model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if usage_meta.get("provider_error"):
                 raise RuntimeError(usage_meta["provider_error"])
             if chunk.startswith(CLI_STATUS_PREFIX):
@@ -5455,7 +5483,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         clean_text = f"{clean_text}\n\n[{safety_notice}]".strip()
     clean_text = _rewrite_connor_paths(clean_text)
     saved_imgs = await _extract_and_save_images(clean_text)
-    continuation_allowed = commands_ok and not triggered and not has_error and not safety_notice and not liked
+    continuation_allowed = commands_ok and not triggered and not has_error and not safety_notice and not ui_seen(usage_meta) and not liked
     codex_chat_session.bind_processed(usage_meta, raw_text=raw_for_session, processed_text=clean_text,
                                      message_id=connor_msg_id, allowed=continuation_allowed)
     connor_msg = await _save_msg(

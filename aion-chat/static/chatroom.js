@@ -3250,6 +3250,19 @@ function crBandVibrationNoteHtml(atts) {
   return `<div class="band-vibration-line">${esc(note.label || fallback)}</div>`;
 }
 
+window.AionRichUI?.configure('room', {
+  current(scope,id) { const m=crMessagesById[id];return currentRoom?.id===scope&&m&&m.room_id===scope&&crIsAiSender(m.sender)?m:null; },
+  async save(scope,id,body) {
+    const result=await api('/rooms/'+encodeURIComponent(scope)+'/messages/'+encodeURIComponent(id)+'/rich-ui-state',{method:'POST',body:JSON.stringify(body)});
+    return result.state;
+  },
+  draft(scope,text) {
+    if(currentRoom?.id!==scope||isSending||isAiChatting||_crControl.active||_crControl.retryStop)throw Error('请先等当前回复结束。');
+    if(inputEl.value.trim()||pendingAttachments.length)throw Error('输入框已有内容，请先发送或清空。');
+    inputEl.value=text;resizeInput();inputEl.focus();
+  }
+});
+
 function msgHTML(m, nextMessage = null) {
   const sender = m.sender || 'user';
   const pat = window.AionPat?.isPat(m);
@@ -3294,8 +3307,10 @@ function msgHTML(m, nextMessage = null) {
   const name = crName(sender);
   const avatar = AVATARS[sender] || AVATARS.user;
   const isUser = sender === 'user';
-  const chatWork = !isUser ? window.ChatWorks?.prepare(m, 'room') : null;
-  const originalRaw = chatWork?.content ?? m.content ?? '';
+  const richUI = !isUser ? window.AionRichUI?.prepare(m, 'room') : null;
+  const workMessage = richUI ? {...m, content: richUI.content} : m;
+  const chatWork = !isUser ? window.ChatWorks?.prepare(workMessage, 'room') : null;
+  const originalRaw = chatWork?.content ?? workMessage.content ?? '';
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(originalRaw);
   const raw = crStripWishFulfillmentMarker(inlineToy ? inlineToy.content : originalRaw);
   const messageAttachments = crWithWishFallbackAttachments(m);
@@ -3353,6 +3368,7 @@ function msgHTML(m, nextMessage = null) {
         <div class="msg-content">
           ${hasWishFulfillmentAtt || hasDateSummaryAtt ? attHtml : ''}
           ${bubblesHtml}
+          ${richUI ? richUI.card : ''}
           ${chatWork ? chatWork.card : ''}
           ${toyHtml}
           ${hasWishFulfillmentAtt || hasDateSummaryAtt || hasLoungeReportAtt || isVoiceOnly ? '' : attHtml}
@@ -6586,7 +6602,7 @@ function renderAttachments(atts, options = {}) {
   let musicHtml = '';
   let wishHtml = '';
   atts.forEach(item => {
-    if (item?.type === 'reply_usage') return;
+    if (item?.type === 'reply_usage' || item?.type === 'rich_ui') return;
     const url = typeof item === 'string' ? item : (item.url || '');
     const type = (typeof item === 'object' && item.type) || '';
     if (type === 'expressive_voice') {

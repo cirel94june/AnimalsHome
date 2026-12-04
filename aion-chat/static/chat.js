@@ -2003,6 +2003,20 @@ function privateMessageContentItemsWithInlinePats(value, isUser, notices) {
   return items;
 }
 
+window.AionRichUI?.configure('conv', {
+  current(scope,id) { return currentConvId===scope&&currentMessagesConvId===scope ? currentMessages.find(m=>m.id===id&&m.conv_id===scope&&m.role==='assistant') : null; },
+  async save(scope,id,body) {
+    const result=await api('POST','/api/conversations/'+encodeURIComponent(scope)+'/messages/'+encodeURIComponent(id)+'/rich-ui-state',body);
+    return result.state;
+  },
+  draft(scope,text) {
+    const input=$('input');
+    if(currentConvId!==scope||sending||_chatControl.active||_chatControl.retryStop)throw Error('请先等当前回复结束。');
+    if(input.value.trim()||pendingAttachments.length)throw Error('输入框已有内容，请先发送或清空。');
+    input.value=text;autoResize(input);input.focus();
+  }
+});
+
 function renderPrivateMessageHTML(m) {
   const isUser = m.role === 'user';
   const isAssistant = m.role === 'assistant';
@@ -2022,8 +2036,10 @@ function renderPrivateMessageHTML(m) {
   const reasoningHtml = isAssistant && m.reasoning_content ? `<button class="msg-feedback-btn msg-reasoning-btn msg-reasoning-chip" onclick="openMsgReasoning(event,'${m.id}')" title="查看思考过程" aria-label="查看思考过程">💭 思考</button>` : '';
   const messageAttachments = withWishFallbackAttachments(m);
   const bandVibrationHtml = renderBandVibrationNote(messageAttachments);
-  const chatWork = isAssistant ? window.ChatWorks?.prepare(m, 'conv') : null;
-  const rawContent = isUser ? (m.content || '') : (chatWork?.content ?? m.content ?? '').replace(/<meta>[\s\S]*?<\/meta>/g, '').trim();
+  const richUI = isAssistant ? window.AionRichUI?.prepare(m, 'conv') : null;
+  const workMessage = richUI ? {...m, content: richUI.content} : m;
+  const chatWork = isAssistant ? window.ChatWorks?.prepare(workMessage, 'conv') : null;
+  const rawContent = isUser ? (m.content || '') : (chatWork?.content ?? workMessage.content ?? '').replace(/<meta>[\s\S]*?<\/meta>/g, '').trim();
   const inlineToy = !isUser && window.SystemNoticeUI?.splitInlineToyCommands?.(rawContent);
   const displayContent = stripWishFulfillmentMarker(inlineToy ? inlineToy.content : rawContent).trim();
   const hasVoiceAtt = messageAttachments.some(a => typeof a === 'object' && (a.type === 'voice' || a.type === 'video_clip'));
@@ -2048,6 +2064,7 @@ function renderPrivateMessageHTML(m) {
     contentHtml += renderAttachments(messageAttachments);
   }
   if (isEmptyMessage) contentHtml = `<div class="${isUser ? 'msg-bubble ' : 'private-ai-message-content '}empty-msg-bubble"></div>`;
+  if (richUI) contentHtml += richUI.card;
   if (chatWork) contentHtml += chatWork.card;
   if (inlineToy?.noticeHtml) contentHtml += `<div class="system-notice">${inlineToy.noticeHtml}</div>`;
   const avatarSrc = isUser ? '/public/UserIcon.png' : '/public/AIIcon.png';
@@ -4474,7 +4491,7 @@ function renderAttachments(atts) {
   const aiName = worldBook.ai_name || 'AI';
   const actorName = escHtml(String(aiName));
   atts.forEach(item => {
-    if (item?.type === 'reply_usage') return;
+    if (item?.type === 'reply_usage' || item?.type === 'rich_ui') return;
     if (typeof item === 'object' && item.type === 'expressive_voice') {
       mediaHtml += window.ExpressiveVoice?.render(item) || '';
     } else if (typeof item === 'object' && item.type === 'luckin_payment') {
