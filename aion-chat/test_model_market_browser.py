@@ -608,7 +608,7 @@ def test_reported_performance_without_sample_count_is_not_healthy():
                          "monitor_group_observations":[{"group":"standard","reported_rate":100,"fresh":True},
                                                        {"group":"old","reported_rate":100,"fresh":False}]}],
              "models":[{"provider_id":"micu","provider":"米醋","model_name":"gemini-fixture","group":"standard",
-                        "pricing_available":False,"comparison_quote":{},
+                        "id":"micu-monitor-fixture","pricing_available":False,"comparison_quote":{},"protocols":[],
                         "monitor":{"group":"standard","status":"unknown","sample_kind":"reported","sample_sufficient":False,
                                    "reported_success_rate":100,"success_rate":None,"total_requests":None,
                                    "first_token_avg_ms":600,"time_window":"1小时站方汇总"}}]}
@@ -621,7 +621,7 @@ def test_reported_performance_without_sample_count_is_not_healthy():
         page.evaluate("fixture=>{window.catalog=fixture;window.fetch=async()=>({ok:true,status:200,json:async()=>structuredClone(window.catalog)});}",fixture)
         page.add_script_tag(content=js)
         page.locator("#modelSearch").fill("gemini")
-        page.locator(".market-card").wait_for()
+        page.locator(".market-card").wait_for(timeout=5000)
         assert "站方报告 100%（样本数未知，不计为正常）" in page.locator(".market-card").inner_text()
         assert "首 token 均值 600 ms" in page.locator(".market-card").inner_text()
         assert "0 家有公开正常记录" in page.locator("#discoverySummary").inner_text()

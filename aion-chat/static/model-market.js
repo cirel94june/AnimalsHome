@@ -179,7 +179,7 @@
         isRegistered(first) ? '<span class="market-pill good">有线路登记为此组 · 权限未核验</span>' : first.configured ? '<span class="market-pill warn">仅同名线路 · 非本组已用证明</span>' : '<span class="market-pill warn">本机尚未配置</span>',
         first.quota_type === 1 ? '<span class="market-pill">按次</span>' : first.quota_type === 0 ? '<span class="market-pill">按量</span>' : '<span class="market-pill warn">计费类型未知</span>',
         monitorPill,
-        ...first.protocols.map(p => '<span class="market-pill">' + esc(p) + '</span>')
+        ...(Array.isArray(first.protocols)?first.protocols:[]).map(p => '<span class="market-pill">' + esc(p) + '</span>')
       ].filter(Boolean).join('');
       const configuredRoutes = Array.isArray(first.configured_routes) ? first.configured_routes : [];
       const routeDetails = configuredRoutes.length ? configuredRoutes.map(route => {
