@@ -599,3 +599,41 @@ def test_market_group_link_creates_only_blank_same_address_draft():
         }""")
         assert not errors,errors
         browser.close()
+
+def test_reported_performance_without_sample_count_is_not_healthy():
+    html=(ROOT/"static/model-market.html").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    fixture={"providers":[{"id":"micu","name":"米醋","status":"auth_or_private","monitor_status":"ok",
+                         "monitor_url":"https://example.com/monitoring","monitor_count":1,
+                         "monitor_group_observations":[{"group":"standard","reported_rate":100,"fresh":True},
+                                                       {"group":"old","reported_rate":100,"fresh":False}]}],
+             "models":[{"provider_id":"micu","provider":"米醋","model_name":"gemini-fixture","group":"standard",
+                        "id":"micu-monitor-fixture","pricing_available":False,"comparison_quote":{},"protocols":[],
+                        "monitor":{"group":"standard","status":"unknown","sample_kind":"reported","sample_sufficient":False,
+                                   "reported_success_rate":100,"success_rate":None,"total_requests":None,
+                                   "first_token_avg_ms":600,"time_window":"1小时站方汇总"}}]}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.evaluate("fixture=>{window.catalog=fixture;window.fetch=async()=>({ok:true,status:200,json:async()=>structuredClone(window.catalog)});}",fixture)
+        page.add_script_tag(content=js)
+        page.locator("#modelSearch").fill("gemini")
+        page.locator(".market-card").wait_for(timeout=5000)
+        assert "站方报告 100%（样本数未知，不计为正常）" in page.locator(".market-card").inner_text()
+        assert "首 token 均值 600 ms" in page.locator(".market-card").inner_text()
+        assert "0 家有公开正常记录" in page.locator("#discoverySummary").inner_text()
+        page.locator("#statusFilter").select_option("healthy")
+        assert page.locator(".market-card").count()==0
+        page.locator("#statusFilter").select_option("unknown")
+        assert page.locator(".market-card").count()==1
+        assert "2 个公开分组汇总（非模型实测）" in page.locator("#providerDirectory").text_content()
+        assert "old · 旧数据／未知" in page.locator("#providerDirectory").text_content()
+        page.evaluate("window.catalog.providers[0].monitor_status='stale';window.catalog.providers[0].monitor_group_observations=[];window.catalog.models[0].monitor.reported_success_rate=null")
+        page.locator("#refreshButton").click()
+        page.wait_for_function("!document.getElementById('refreshButton').disabled")
+        assert "站方报告 100%" not in page.locator(".market-card").inner_text()
+        assert not errors,errors
+        browser.close()
