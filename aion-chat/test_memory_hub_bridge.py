@@ -61,6 +61,10 @@ def fake_hub():
         if chat_id:
             args["chat_id"] = chat_id
         CALLS.append(("capture", args))
+        if HUB_STATE.get("raw_fail"):
+            return json.dumps({"status": "error", "error": "raw_vault_write_failed"})
+        if HUB_STATE.get("bad_ack"):
+            return json.dumps({"status": "unexpected"})
         # 和真 Hub 一样：同一位 AI + 同一个 event_id 只记一次
         if event_id and (source_ai, event_id) in STORED_IDS:
             return json.dumps({"status": "duplicate", "raw_event_id": 1})
@@ -323,6 +327,36 @@ def test_capture_survives_hub_outage_and_is_resent_later(fake_hub, isolated_conf
     assert _rows() == []
 
 
+def test_raw_vault_failure_ack_keeps_outbox_pending_and_retries(fake_hub, isolated_config):
+    _write(isolated_config, enabled=True, url=fake_hub)
+    HUB_STATE["raw_fail"] = True
+    assert asyncio.run(bridge.capture_turn("aion", "原文暂时写不进去", "嗯")) is False
+    assert _rows() == [("原文暂时写不进去", "pending", 1)]
+    assert STORED == []
+
+    HUB_STATE["raw_fail"] = False
+    bridge._cooldown_until["write"] = 0.0
+    _make_due()
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    assert _rows() == []
+    assert STORED == ["原文暂时写不进去"]
+
+
+def test_unknown_capture_ack_is_not_treated_as_delivery(fake_hub, isolated_config):
+    _write(isolated_config, enabled=True, url=fake_hub)
+    HUB_STATE["bad_ack"] = True
+    assert asyncio.run(bridge.capture_turn("aion", "回执不认识", "嗯")) is False
+    assert _rows() == [("回执不认识", "pending", 1)]
+    assert STORED == []
+
+    HUB_STATE["bad_ack"] = False
+    bridge._cooldown_until["write"] = 0.0
+    _make_due()
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    assert _rows() == []
+    assert STORED == ["回执不认识"]
+
+
 def test_capture_that_may_have_arrived_is_resent_and_hub_dedupes(fake_hub, isolated_config):
     # 超时要长于握手（Windows 上本机握手可能超过 0.5s）、短于服务端的 2s 卡顿
     _write(isolated_config, enabled=True, url=fake_hub, capture_timeout_seconds=1.5)
@@ -416,7 +450,7 @@ def test_hub_switch_during_a_drain_never_sends_to_the_wrong_hub(isolated_config,
     bridge._enqueue("aion", "for hub A", "b", "private")
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((cfg["url"], row["user_message"]))
         if len(sent) == 1:  # 发第一条的过程中：配置换成 Hub B，并且又来了一轮（记的是 B）
             _write(isolated_config, enabled=True, url=hub_b, actors={"aion": "claude"})
@@ -437,7 +471,7 @@ def test_held_rows_go_back_when_their_hub_is_configured_again(isolated_config, m
     bridge._enqueue("aion", "A 的", "b", "private")
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((cfg["url"], row["user_message"]))
         return "ok", ""
 
@@ -480,7 +514,7 @@ def test_old_fingerprint_rows_are_held_until_confirmed(isolated_config, monkeypa
         (event_id,) = conn.execute("SELECT event_id FROM outbox").fetchone()
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((row["source_ai"], row["event_id"], row["user_message"]))
         return "ok", ""
 
