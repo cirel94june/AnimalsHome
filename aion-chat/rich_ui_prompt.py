@@ -10,6 +10,9 @@ PROMPT = (
     "heading/text/caption（text）；stat（label,value字符串）；progress（label,value为0到100）；"
     "choice（id,label,options字符串数组，可选value）；checkbox（id,label,value布尔）；"
     "slider（id,label,min,max,value整数）；counter（id,label,value非负整数）。"
+    "carousel（children为2到8页，可选title）；chart（label,kind为bar/line,points为2到12个{label,value}非负数）；"
+    "computed（label,expr，可选suffix、decimals 0到3、cases按lte升序的{lte,text}、otherwise）。"
+    "expr是数字、[\"ref\",控件id]或[运算符,左表达式,右表达式]，运算符仅+ - * / min max；可引用slider/counter/checkbox（勾选=1），不能写JS。例：[\"+\",50,[\"*\",[\"ref\",\"food\"],0.5]]。"
     "id须唯一英文标识，选项2到8个，最多80个节点、7层。尽量精简到4000字符以内；每条回复最多一块，必须闭合。"
     "这些交互不会执行付款、设备控制，也不会自动告诉你她点了什么。她可以保存进度，或主动把结果填入当前聊天输入框，确认发送后你才会收到。"
 )

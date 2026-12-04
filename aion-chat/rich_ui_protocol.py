@@ -63,6 +63,36 @@ def validate_spec(raw: str) -> str | None:
             return None
         count = 0
         controls = set()
+        numeric_controls = set()
+        refs = set()
+        expr_count = 0
+
+        def expression(e, depth=1):
+            nonlocal expr_count
+            expr_count += 1
+            if depth > 6 or expr_count > 160:
+                return False
+            if _number(e):
+                return abs(e) <= 1e9
+            if not isinstance(e,list) or not e or not isinstance(e[0],str):
+                return False
+            op=e[0]
+            if op == "ref":
+                if len(e)!=2 or not isinstance(e[1],str) or not ID.fullmatch(e[1]):
+                    return False
+                refs.add(e[1])
+                return True
+            return op in ("+","-","*","/","min","max") and len(e)==3 and all(expression(x,depth+1) for x in e[1:])
+
+        def cases_ok(cases):
+            if not isinstance(cases,list) or len(cases)>8:
+                return False
+            last=-math.inf
+            for case in cases:
+                if not isinstance(case,dict) or set(case)!={"lte","text"} or not _number(case["lte"]) or abs(case["lte"])>1e9 or case["lte"]<=last or not _string(case["text"],120):
+                    return False
+                last=case["lte"]
+            return True
 
         def children_ok(children, depth):
             return isinstance(children, list) and bool(children) and all(check(n, depth) for n in children)
@@ -76,6 +106,23 @@ def validate_spec(raw: str) -> str | None:
             if t in ('card', 'stack', 'row', 'grid', 'details'):
                 return (_keys(n, 'type title children') and ('title' not in n or _string(n['title'], 120))
                         and (t != 'details' or bool(n.get('title'))) and children_ok(n.get('children'), depth+1))
+            if t == 'carousel':
+                children=n.get('children')
+                return (_keys(n,'type title children') and ('title' not in n or _string(n['title'],120))
+                        and isinstance(children,list) and 2<=len(children)<=8
+                        and children_ok(children,depth+1))
+            if t == 'chart':
+                points=n.get('points')
+                return (_keys(n,'type label kind points') and _string(n.get('label'),120)
+                        and n.get('kind') in ('bar','line') and isinstance(points,list) and 2<=len(points)<=12
+                        and all(isinstance(p,dict) and set(p)=={'label','value'} and _string(p['label'],60)
+                                and _number(p['value']) and 0<=p['value']<=1e9 for p in points))
+            if t == 'computed':
+                return (_keys(n,'type label expr suffix decimals cases otherwise') and _string(n.get('label'),120)
+                        and expression(n.get('expr')) and ('suffix' not in n or _string(n['suffix'],20))
+                        and ('decimals' not in n or _integer(n['decimals']) and 0<=n['decimals']<=3)
+                        and ('cases' not in n or cases_ok(n['cases']))
+                        and ('otherwise' not in n or _string(n['otherwise'],120)))
             if t in ('heading','text','caption'):
                 return _keys(n, 'type text') and _string(n.get('text'))
             if t == 'stat':
@@ -87,6 +134,8 @@ def validate_spec(raw: str) -> str | None:
             if not isinstance(ident,str) or not ID.fullmatch(ident) or ident in controls or not _string(n.get('label'),120):
                 return False
             controls.add(ident)
+            if t in ('slider','counter','checkbox'):
+                numeric_controls.add(ident)
             if t == 'choice':
                 options=n.get('options')
                 return (_keys(n,'type id label options value') and isinstance(options,list) and 2 <= len(options) <= 8
@@ -102,7 +151,7 @@ def validate_spec(raw: str) -> str | None:
                 return _keys(n,'type id label value') and _integer(n.get('value')) and 0 <= n['value'] <= 100000
             return False
 
-        if not children_ok(data.get('children'),1):
+        if not children_ok(data.get('children'),1) or not refs <= numeric_controls:
             return None
         canonical=json.dumps(data,ensure_ascii=False,separators=(',',':'),allow_nan=False)
         return canonical if _string(canonical,MAX_SPEC) else None

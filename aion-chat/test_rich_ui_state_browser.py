@@ -1,5 +1,6 @@
 """Real Chromium, synthetic messages and mocked API; never touches real chat."""
 import os
+import json
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -74,6 +75,21 @@ def run():
             assert other.get_by_role("slider",name="Amount").input_value()=="3"
             other.evaluate("show('r1','m1',{...spec,title:'edited'},null)")
             assert other.get_by_role("slider",name="Amount").input_value()=="3"
+            # Exercise the actual advanced rendering, including SVG, hidden
+            # carousel pages, dynamic results and narrow-screen layout.
+            advanced=json.loads((ROOT/"rich_ui_advanced_fixtures.json").read_text())[0]["spec"]
+            page.evaluate("window.scope='r1'")
+            page.evaluate("s=>show('r1','advanced',s,null)",advanced)
+            assert page.get_by_label("幸福指数").text_content()=="40%"
+            page.get_by_role("slider",name="口粮").fill("100")
+            page.get_by_role("slider",name="拉磨").fill("0")
+            assert page.get_by_label("幸福指数").text_content()=="100%"
+            assert page.get_by_text("偷偷高兴",exact=True).is_visible()
+            page.get_by_role("button",name="下一页").click()
+            assert page.get_by_text("拒绝无偿加班",exact=True).is_visible()
+            assert not page.get_by_text("照顾夜鹭",exact=True).is_visible()
+            assert page.locator("svg.ah-ui-line-chart polyline").count()==1
+            assert not page.evaluate("document.documentElement.scrollWidth>innerWidth")
             assert not requests,requests
             assert not errors,errors
             print("PASS: 320px; four controls; refresh persistence; explicit mocked save and draft; busy draft and scope guard; second-device restore; revision isolation; no external requests")

@@ -65,3 +65,16 @@ test('result is a bounded plain-text draft, not an executable action',()=>{
  assert.doesNotMatch(t,/\[HOME|\[MUSIC|https:\/\/|@x/);
  assert.equal(ui.resultText({v:1,title:'x',children:[{type:'choice',id:'a',label:'a',options:['x','y']}]},new Map()),null);
 });
+test('advanced shared schema fixtures match server validation',()=>{
+ const cases=JSON.parse(fs.readFileSync(__dirname+'/rich_ui_advanced_fixtures.json','utf8'));
+ for(const c of cases)assert.equal(!!ui.parse(JSON.stringify(c.spec)),c.valid,c.label);
+});
+test('bounded arithmetic uses only current card controls and fails closed',()=>{
+ const spec=JSON.parse(fs.readFileSync(__dirname+'/rich_ui_advanced_fixtures.json','utf8'))[0].spec;
+ const calc=spec.children[1];
+ assert.deepEqual(ui.computedText(calc,spec,new Map()),{value:'40%',note:'维持体面'});
+ assert.deepEqual(ui.computedText(calc,spec,new Map([['food',100],['work',0]])),{value:'100%',note:'偷偷高兴'});
+ for(const expr of [['/',1,0],['*',1e9,1e9],['ref','missing'],['eval',1,2],['ref','__proto__']])assert.equal(ui.evaluate(expr,spec,new Map()),null);
+ assert.equal(ui.evaluate(['ref','food'],spec,new Map([['food',999]])),null);
+ assert.equal(ui.evaluate(['ref','holiday'],spec,new Map([['holiday',true]])),1);
+});

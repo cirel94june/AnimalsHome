@@ -24,7 +24,7 @@ class Element {
  querySelector(s){return this.all().find(n=>s==='[data-ui-save-status]'&&Object.hasOwn(n.attrs,'data-ui-save-status'))}
  async fire(k){return this.handlers[k]?.()}
 }
-const doc={createElement:t=>new Element(t)};
+const doc={createElement:t=>new Element(t),createElementNS:(ns,t)=>new Element(t)};
 globalThis.HTMLElement=Element;
 globalThis.customElements={get:()=>null,define:(name,cls)=>globalThis.Host=cls};
 globalThis.calls=[];globalThis.drafts=[];globalThis.scope='r1';globalThis.busy=false;
@@ -106,4 +106,28 @@ test('actual page adapter guards busy drafts, current room and message identity'
   context.pendingAttachments.length=0;
   context.adapter.draft('c','report');assert.equal(input.value,'report');
  }
+});
+test('advanced simulator updates computed outputs and conditional notes without a network call',async()=>{
+ const a=make();
+ const advanced=JSON.parse(fs.readFileSync(__dirname+'/rich_ui_advanced_fixtures.json','utf8'))[0].spec;
+ a.run("show('r1','advanced',"+JSON.stringify(advanced)+")");
+ assert.equal(a.run("find('幸福指数').textContent"),'40%');
+ assert.ok(a.run("host.all().some(n=>n.textContent==='维持体面')"));
+ await a.run("find('口粮').value='100';find('口粮').fire('input')");
+ await a.run("find('拉磨').value='0';find('拉磨').fire('input')");
+ assert.equal(a.run("find('幸福指数').textContent"),'100%');
+ assert.ok(a.run("host.all().some(n=>n.textContent==='偷偷高兴')"));
+ await a.run("find('摸摸 增加').fire('click')");
+ await a.run("host.all().find(n=>n.type==='checkbox').checked=true;host.all().find(n=>n.type==='checkbox').fire('change')");
+ assert.equal(a.run("find('奖励').textContent"),'11.0');
+ assert.equal(a.run("find('上一页').disabled"),true);
+ await a.run("find('下一页').fire('click')");
+ assert.equal(a.run("find('下一页').disabled"),true);
+ assert.equal(a.run("host.all().filter(n=>n.className==='ah-ui-card').map(n=>n.hidden).join(',')"),'true,false');
+ assert.equal(a.run("host.all().filter(n=>n.tag==='polyline').length"),1);
+ assert.equal(a.run("host.all().filter(n=>n.tag==='progress').length"),2);
+ assert.equal(a.run('calls.length+drafts.length'),0);
+ await a.run("find('把结果告诉动物').fire('click')");
+ assert.match(a.run('drafts[0]'),/幸福指数（计算结果）：100%/);
+ assert.equal(a.run('calls.length'),0);
 });
