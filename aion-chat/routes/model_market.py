@@ -1126,35 +1126,94 @@ def _match_monitor(provider_id: str, model_name: str, monitor_rows: list[dict], 
 
 def _monitor_only_rows(provider: dict, monitor_rows: list[dict], configured_models: set[str]) -> list[dict]:
     rows = []
-    if provider["id"] not in ("jumeng", "selart", "timi"):
-        return rows
-    seen = set()
+    # Preserve public monitoring evidence even when the price catalogue is incomplete.
+    # A monitoring name is not an entitlement, a billing group, or a quote.
+    counts = {}
+    for item in monitor_rows:
+        key = (_text(item.get("model_name"), 200), _text(item.get("group"), 120) or "监控目录")
+        counts[key] = counts.get(key, 0) + 1
     for item in monitor_rows:
         model_name = _text(item.get("model_name"), 200)
         group = _text(item.get("group"), 120) or "监控目录"
         if not model_name:
             continue
         key = (model_name, group)
-        if key in seen:
+        if counts[key] != 1:
             continue
-        seen.add(key)
         rows.append({
             "id": provider["id"] + "|monitor|" + model_name + "|" + group,
             "provider_id": provider["id"], "provider": provider["name"],
             "model_name": model_name, "group": group, "group_ratio": None,
-            "group_description": "监控目录名称，非已验证的计费分组" if provider["id"] in ("selart", "timi") else "",
+            "group_description": "监控目录名称，非已验证的计费分组",
             "group_listed": None, "auto_group": False,
             "quota_type": item.get("quota_type") if type(item.get("quota_type")) is int else None,
             "model_ratio": None, "model_price": None, "completion_ratio": None,
             "cache_ratio": None, "create_cache_ratio": None, "billing_mode": "",
             "billing_expr": "", "ordinary_pricing": False, "protocols": [],
-            "vendor": "", "tags": "", "description": "该模型来自公开监控目录；价格接口尚未公开读取",
+            "vendor": "", "tags": "", "description": "该条记录来自公开监控目录；没有匹配到独立报价",
             "configured": model_name.casefold() in configured_models,
             "configured_routes": [],
             "pricing_available": False, "monitor": item,
             "fetched_at": 0, "price_url": provider["price_url"], "monitor_url": provider["monitor_url"],
         })
     return rows
+
+
+def _own_feed_inventory(providers, rows, declarations, route_declarations, binding_candidates, activity, configured_prices, usage_module):
+    """Read-only inventory of saved ordinary routes, independent of catalogue presence.
+    Never expose endpoint URLs, credentials, tickets, or upstream raw lists.
+    """
+    from collections import Counter
+    routes = normalize_custom_model_routes(SETTINGS.get("custom_model_routes"))
+    all_ids = Counter(r["id"] for setting in ("custom_model_routes", SEAT_ROUTES_KEY)
+                      for r in normalize_custom_model_routes(SETTINGS.get(setting)))
+    all_origins = {}
+    for provider in providers:
+        all_origins.setdefault(_origin_key(provider["base"]), []).append(provider)
+    price_rows = {}
+    for row in rows:
+        if row.get("pricing_available") is True and row.get("provider_id") and row.get("model_name"):
+            price_rows.setdefault((row["provider_id"],row["model_name"]), []).append(row)
+    result = []
+    for route in routes:
+        if route["id"].startswith("seat_"):
+            continue
+        found = all_origins.get(_origin_key(route.get("base_url")), [])
+        provider = found[0] if len(found)==1 else None
+        unique = all_ids[route["id"]]==1
+        whole = route_declarations.get(route["id"]) if unique else None
+        models = []
+        for model in route["models"]:
+            key = (route["id"],model["key"])
+            candidate = binding_candidates.get(key)
+            eligible = unique and candidate is not None
+            matches = price_rows.get((provider["id"],model["model"]),[]) if provider else []
+            group = None
+            status = "unknown"
+            if eligible and provider:
+                saved = whole or declarations.get(key)
+                if saved and saved.get("group_name"):
+                    declared = saved["group_name"]
+                    described = (market_identity.route_description(whole,route,provider["id"],declared)
+                                 if whole is not None else market_identity.describe(saved,route,model,provider["id"],declared))
+                    status = described["status"]
+                    if status == "owner_declared":
+                        group = declared
+                else:
+                    status = "unassigned"
+            matched_group = sum(r.get("group")==group for r in matches) if group else 0
+            if group and matched_group!=1:
+                status = "group_not_in_catalog"
+            usage = _safe_route_activity(activity.get(key),configured_prices.get(route["id"]),usage_module) if eligible else None
+            models.append({"model_name":_text(model["model"],200),
+                           "model_key":_text(model["key"],200),
+                           "protocol":"anthropic" if model.get("protocol")=="anthropic" else "openai",
+                           "catalog_count":len(matches),"group":group,"group_status":status,"activity":usage})
+        result.append({"route_id":_text(route["id"],200),"route_name":_text(route.get("name"),120) or _text(route["id"],200),
+                       "provider_id":provider["id"] if provider else None,
+                       "provider":provider["name"] if provider else "未匹配收录站点",
+                       "ambiguous":not unique,"models":models})
+    return result
 
 
 def _same_origin(request: Request):
@@ -1275,8 +1334,9 @@ async def build_catalog(force: bool = False) -> dict:
                         route_copy["directory_evidence"] = None
                     row["configured_routes"].append(route_copy)
                 row["monitor"] = _match_monitor(provider["id"], row["model_name"], monitor_rows, row["group"])
-            if not rows and monitor_rows:
-                rows = _monitor_only_rows(provider, monitor_rows, configured_by_origin.get(origin, set()))
+            matched_monitor_ids = {id(row["monitor"]) for row in rows if row.get("monitor") is not None}
+            unmatched = [item for item in monitor_rows if id(item) not in matched_monitor_ids]
+            rows.extend(_monitor_only_rows(provider, unmatched, configured_by_origin.get(origin, set())))
             for row in rows:
                 if row.get("monitor"):
                     observed = dict(row["monitor"])
@@ -1297,12 +1357,14 @@ async def build_catalog(force: bool = False) -> dict:
                 "monitor_fetched_at": monitor.get("fetched_at", 0),
             })
             for row in rows:
-                row["comparison_quote"] = _comparison_quote(row, profile) if result["status"] == "ok" else {}
+                row["comparison_quote"] = _comparison_quote(row, profile) if result["status"] == "ok" and row.get("pricing_available") is not False else {}
             models.extend(rows)
         return {
             "providers": providers,
             "models": models,
             "comparison_profile": profile,
+            "own_routes": _own_feed_inventory(PROVIDERS, models, declarations, route_declarations, binding_candidates,
+                                              activity_by_route_model, configured_prices, usage_module),
             "generated_at": int(time.time()),
             "cache_seconds": CACHE_SECONDS,
             "refresh_limited": limited,
