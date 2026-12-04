@@ -289,6 +289,46 @@ def _unwrap_text(raw: str) -> str:
         break
     return raw.strip() if isinstance(raw, str) else ""
 
+_CAPTURE_SUCCESS_STATUSES = frozenset({
+    "ok", "buffered", "extracted", "extracting_async", "duplicate", "logged_only",
+})
+
+
+def _capture_ack_outcome(raw: str, *, receipt: dict | None = None,
+                         expected_event_id: str = "") -> tuple[str, str]:
+    """Legacy acknowledgements allow delivery, but are not proof for cutover."""
+    if receipt is not None:
+        receipt.clear()
+    try:
+        ack = json.loads(_unwrap_text(raw))
+    except (TypeError, ValueError):
+        return "uncertain", "Hub capture acknowledgement was not valid JSON"
+    if not isinstance(ack, dict):
+        return "uncertain", "Hub capture acknowledgement was not an object"
+    status = str(ack.get("status") or "")
+    if status in _CAPTURE_SUCCESS_STATUSES:
+        if "capture_receipt" in ack:
+            proof = ack["capture_receipt"]
+            if (not isinstance(proof, dict) or type(proof.get("version")) is not int
+                    or proof["version"] != 1
+                    or type(proof.get("raw_event_id")) is not int or proof["raw_event_id"] <= 0
+                    or type(ack.get("raw_event_id")) is not int
+                    or ack["raw_event_id"] != proof["raw_event_id"]
+                    or type(proof.get("complete")) is not bool
+                    or not isinstance(proof.get("event_id"), str) or not proof["event_id"]
+                    or (expected_event_id and proof["event_id"] != expected_event_id)):
+                return "uncertain", "Hub capture receipt is invalid or mismatched"
+            if receipt is not None:
+                receipt.update(event_id=proof["event_id"], raw_event_id=proof["raw_event_id"],
+                               complete=proof["complete"])
+        return "ok", ""
+    if status == "error":
+        code = str(ack.get("error") or "")
+        if code == "raw_vault_write_failed":
+            return "uncertain", "Hub raw vault write failed; retrying with the same event id"
+        return "rejected", f"Hub rejected capture: {code or 'unknown'}"
+    return "uncertain", f"Hub capture acknowledgement status unrecognized: {status or 'missing'}"
+
 
 # 告诉 Hub 这是私聊还是群聊（Hub 跨端接续，memory-hub #85）：私聊才会拿到「刚才在别的端聊的」原话，
 # 群聊里 Hub 会去掉私聊内容
@@ -360,15 +400,40 @@ async def _context_block(actor: str, message: str, chat_id: str = "", chat_type:
     return result
 
 
+def _capture_platform(cfg: dict[str, Any], chat_type: str) -> str:
+    """Read and capture use the same platform namespace for home rooms."""
+    base = str(cfg.get("platform") or "aionshome")
+    return base if chat_type == "private" else f"{base}-group"
+
+
+def _context_packet(raw: str) -> dict:
+    value = raw
+    for _ in range(6):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                return {}
+        elif isinstance(value, dict):
+            if "result" in value and "text" not in value and "error" not in value:
+                value = value["result"]
+            else:
+                return value
+        else:
+            return {}
+    return {}
+
+
 async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat_id: str = "",
                              chat_type: str = "private", *, background: bool = False) -> str:
     source_ai = source_ai_for(actor, cfg)
     arguments = {
         "source_ai": source_ai,
         "message": str(message or "")[:2000],
-        "mode": "incremental",
+        "mode": "incremental_receipt" if chat_id and not background else "incremental",
         "max_chars": int(cfg.get("context_max_chars") or 2500),
         "chat_type": _chat_type(chat_type),
+        "platform": _capture_platform(cfg, _chat_type(chat_type)),
     }
     if chat_id:
         arguments["chat_id"] = str(chat_id)[:200]
@@ -376,10 +441,14 @@ async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat
         arguments["background"] = True
     started = time.monotonic()
     try:
-        raw = await asyncio.wait_for(
-            _call_tool(cfg, "context", arguments),
-            timeout=float(cfg.get("context_timeout_seconds") or 12.0),
-        )
+        timeout = float(cfg.get("context_timeout_seconds") or 12.0)
+        raw = await asyncio.wait_for(_call_tool(cfg, "context", arguments), timeout=timeout)
+        packet = _context_packet(raw)
+        if (arguments["mode"] == "incremental_receipt"
+                and packet.get("error") == "unknown mode 'incremental_receipt'"):
+            arguments["mode"] = "incremental"
+            raw = await asyncio.wait_for(_call_tool(cfg, "context", arguments), timeout=timeout)
+            packet = _context_packet(raw)
     except asyncio.CancelledError:
         raise
     except Exception as error:  # 包含超时与 anyio 的 ExceptionGroup
@@ -394,8 +463,22 @@ async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat
     _succeeded("read")
     text = _unwrap_text(raw)
     _note_read(actor, chat_id, "ok" if text else "empty", chars=len(text), started=started)
-    if not text:
+    if not text or packet.get("error"):
         return ""
+    metadata = packet.get("metadata")
+    offered = metadata.get("continuity") if isinstance(metadata, dict) else None
+    token = offered.get("delivery_token") if isinstance(offered, dict) else None
+    if arguments["mode"] == "incremental_receipt" and isinstance(token, str) and 0 < len(token) <= 128:
+        # Receipt is acknowledged only after the actual response has been decoded.
+        # This is bridge delivery, not proof the model used the context.
+        ack = {k: arguments[k] for k in ("source_ai", "chat_id", "chat_type", "platform")}
+        ack.update(mode="continuity_ack", message=token)
+        try:
+            await asyncio.wait_for(_call_tool(cfg, "context", ack), timeout=min(timeout, 2.0))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass  # Lost ACK may repeat the block; never discard received context.
     return _CONTEXT_HEADER + text
 
 
@@ -424,7 +507,8 @@ async def handoff_block(actor: str, chat_type: str = "private", *, background: b
     if not source_ai:
         return ""
     arguments = {"source_ai": source_ai, "mode": "handoff", "max_chars": int(cfg.get("handoff_max_chars") or 1500),
-                 "chat_type": _chat_type(chat_type), "include_objective": False}
+                 "chat_type": _chat_type(chat_type), "include_objective": False,
+                 "platform": _capture_platform(cfg, _chat_type(chat_type))}
     if background:
         arguments["background"] = True
     try:
@@ -489,7 +573,39 @@ def _outbox() -> sqlite3.Connection:
         " id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, user_message TEXT NOT NULL,"
         " ai_response TEXT NOT NULL, created_at REAL NOT NULL)"
     )
+    # Metadata only: no second copy of the conversation or memory.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS capture_receipts ("
+        " hub TEXT NOT NULL, source_ai TEXT NOT NULL, platform TEXT NOT NULL,"
+        " chat_type TEXT NOT NULL, chat_id TEXT NOT NULL, event_id TEXT NOT NULL,"
+        " actor TEXT NOT NULL, raw_event_id INTEGER NOT NULL,"
+        " complete INTEGER NOT NULL, confirmed_at REAL NOT NULL,"
+        " PRIMARY KEY(hub,source_ai,platform,chat_type,chat_id,event_id))"
+    )
+    conn.commit()
     return conn
+
+
+def _record_capture_receipt(conn, row, receipt: dict) -> bool:
+    # Called inside the same transaction that removes a delivered queue item.
+    # An unscoped legacy row must not become verified migration coverage.
+    if not receipt or not row["hub"] or not row["source_ai"] or not row["chat_id"]:
+        return True
+    if row["kind"] != "capture" or receipt.get("event_id") != row["event_id"]:
+        return False
+    key = tuple(row[name] for name in
+                ("hub", "source_ai", "platform", "chat_type", "chat_id", "event_id"))
+    values = (row["actor"], receipt["raw_event_id"], int(receipt["complete"]))
+    conn.execute(
+        "INSERT OR IGNORE INTO capture_receipts "
+        "(hub,source_ai,platform,chat_type,chat_id,event_id,actor,raw_event_id,complete,confirmed_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)", (*key, *values, time.time()),
+    )
+    old = conn.execute(
+        "SELECT actor,raw_event_id,complete FROM capture_receipts WHERE "
+        "hub=? AND source_ai=? AND platform=? AND chat_type=? AND chat_id=? AND event_id=?", key
+    ).fetchone()
+    return old is not None and tuple(old) == values
 
 
 RECENT_TURNS_KEEP = 30
@@ -567,8 +683,8 @@ def _enqueue(actor: str, user_message: str, ai_response: str, chat_type: str, *,
     global _dropped
     cfg = load_config()
     source_ai = source_ai_for(actor, cfg)
-    base_platform = str(cfg.get("platform") or "aionshome")
-    platform = base_platform if chat_type == "private" else f"{base_platform}-{chat_type}"
+    platform = (_capture_platform(cfg, chat_type) if chat_type in ("private", "group")
+                else f"{str(cfg.get('platform') or 'aionshome')}-{chat_type}")
     with closing(_outbox()) as conn, conn:
         _record_activity(conn, actor, user_message, ai_response, chat_type)
         if not source_ai:
@@ -774,7 +890,8 @@ def _http_client(timeout: float):
     return httpx.AsyncClient(timeout=timeout)
 
 
-async def _send_owner_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str] | None:
+async def _send_owner_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
+                              receipt: dict | None = None) -> tuple[str, str] | None:
     """群聊里小猫说的那一轮：走 REST + 主人钥匙 + sender_type=owner，Hub 才认得出是她（Hub #131）。
     返回 None 表示这条不走这条路（没配主人钥匙、钥匙被拒），由调用方改走 MCP。"""
     global _warned_no_owner_key
@@ -795,11 +912,12 @@ async def _send_owner_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[st
         "event_id": row["event_id"],
         "sender_type": "owner",
     }
-    return await _post_capture_rest(cfg, base, headers, body)
+    return await _post_capture_rest(cfg, base, headers, body, receipt=receipt)
 
 
 async def _post_capture_rest(cfg: dict[str, Any], base: str, headers: dict[str, str],
-                             body: dict[str, Any]) -> tuple[str, str] | None:
+                             body: dict[str, Any], *,
+                             receipt: dict | None = None) -> tuple[str, str] | None:
     """POST /api/capture/log 一次。返回 (outcome, 说明)；钥匙被拒（401/403）返回 None，由调用方决定退路。"""
     timeout = float(cfg.get("capture_timeout_seconds") or 20.0)
 
@@ -807,7 +925,7 @@ async def _post_capture_rest(cfg: dict[str, Any], base: str, headers: dict[str, 
         # 不跟随跳转（httpx 默认）：带着钥匙跳去别的地址不安全
         async with _http_client(timeout) as client:
             response = await client.post(f"{base}/api/capture/log", json=body, headers=headers)
-            return response.status_code, response.text[:200]
+            return response.status_code, response.text[:65536]
 
     try:
         # 建连接、发请求、读完回复整体限时：Hub 一点点慢慢回，也不会一直占着补传（Codex §129 M3）
@@ -822,14 +940,15 @@ async def _post_capture_rest(cfg: dict[str, Any], base: str, headers: dict[str, 
         log.warning("[MemoryHub] 钥匙被 Hub 拒绝（%s）", status)
         return None
     if 200 <= status < 300:
-        return "ok", ""
+        # A successful HTTP exchange is not proof that the raw vault stored the turn.
+        return _capture_ack_outcome(text, receipt=receipt, expected_event_id=str(body.get("event_id") or ""))
     if 300 <= status < 400:
         # 跳转说明 Hub 地址配得不对：没送到，留着稍后重发（Codex §129 M1）
         return "not_sent", f"Hub 地址跳转了（{status}），请检查 Hub 地址"
     if status in (408, 429) or status >= 500:
         # 超时、限流、Hub 出错都是暂时的：用同一个 event_id 退避重发（Codex §129 M2）
         return "uncertain", f"Hub {status}"
-    return "rejected", f"Hub 拒收 {status}：{text}"
+    return "rejected", f"Hub 拒收 {status}：{text[:200]}"
 
 
 MOMENTS_PLATFORM = "aionshome-moments"
@@ -885,7 +1004,8 @@ async def _send_moment(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str]
     return result
 
 
-async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str]:
+async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
+                        receipt: dict | None = None) -> tuple[str, str]:
     """只用入队时的快照发送。返回 ("ok"|"not_sent"|"uncertain", 错误说明)。"""
     if row["kind"] == "remember":
         return await _send_remember(cfg, row)
@@ -893,7 +1013,7 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str
         return await _send_moment(cfg, row)
     if (row["sender_type"] == "owner" and row["chat_type"] != "private" and row["platform"] in OWNER_PLATFORMS
             and row["event_id"] and row["chat_id"]):
-        result = await _send_owner_capture(cfg, row)
+        result = await _send_owner_capture(cfg, row, receipt=receipt)
         if result is not None:
             return result
     arguments = {
@@ -911,11 +1031,12 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str
         arguments["chat_id"] = row["chat_id"]  # 群里几位 AI 的回合进同一个缓冲区，只提取一次（Hub #131）
     sent: list = []
     try:
-        await asyncio.wait_for(
+        raw = await asyncio.wait_for(
             _call_tool(cfg, "capture", arguments, sent),
             timeout=float(cfg.get("capture_timeout_seconds") or 20.0),
         )
-        return "ok", ""
+        # Transport success is not a storage acknowledgement.
+        return _capture_ack_outcome(raw, receipt=receipt, expected_event_id=str(row["event_id"] or ""))
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -978,8 +1099,11 @@ async def drain_outbox() -> int:
                     continue
                 with conn:
                     conn.execute("UPDATE outbox SET state='sending' WHERE id=?", (row["id"],))
-                outcome, error = await _send_capture(cfg, row)
+                receipt = {}
+                outcome, error = await _send_capture(cfg, row, receipt=receipt)
                 with conn:
+                    if outcome == "ok" and receipt and not _record_capture_receipt(conn, row, receipt):
+                        outcome, error = "uncertain", "Hub capture receipt conflicts with saved receipt"
                     if outcome == "ok":
                         conn.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
                         sent_count += 1
