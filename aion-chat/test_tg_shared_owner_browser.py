@@ -24,7 +24,7 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         window.fetch=async (url,options)=>{
           window.calls.push({url,method:options.method||"GET",header:options.headers["X-AH-Request"]});
           if(options.method==="POST"){
-            const d=JSON.parse(options.body);window.posts.push(d);const s=window.stores[d.actor];const m=s.models[0];
+            const d=JSON.parse(options.body);window.posts.push(d);const s=window.stores[d.actor];const m=s.models.find(x=>x.model_key===d.model_key);
             if(d.action==="grant"){m.status="granted";m.revision="grant-rev";}
             if(d.action==="policy"){s.policy={...d,revision:"policy-rev",enabled:1};s.policy_valid=true;}
             if(d.action==="pause"){s.policy.enabled=0;s.policy.revision="paused-rev";}
@@ -39,7 +39,7 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_text("SDK 尚未接入").wait_for()
         assert page.locator("#models img").count()==0
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        assert page.get_by_role("button",name="保存固定线路与限额").is_disabled()
+        assert page.get_by_role("button",name="确认换粮").is_disabled()
         page.once("dialog",lambda d:d.dismiss())
         page.get_by_role("button",name="允许共享").click()
         assert page.evaluate("window.posts.length")==0
@@ -47,13 +47,50 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_role("button",name="允许共享").click()
         page.get_by_text("已授权",exact=True).wait_for()
         page.locator("#selected-model").select_option("1")
+        assert not page.locator("#hourly").is_visible()
+        # First use: choose and confirm, no need to open advanced settings.
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="确认换粮").click()
+        page.get_by_text("已保存固定线路准备策略").wait_for()
+        assert page.evaluate("window.posts[1].hourly")==20
+        assert page.evaluate("window.posts[1].daily")==100
+        assert page.evaluate("window.posts[1].input_bytes")==131072
+        assert page.evaluate("window.posts[1].output_tokens")==4096
+        assert not page.locator("#hourly").is_visible()
+        page.get_by_text("高级调用设置",exact=True).click()
+        assert page.locator("#hourly").is_visible()
         page.locator("#hourly").fill("4")
         page.locator("#daily").fill("20")
         page.once("dialog",lambda d:d.accept())
-        page.get_by_role("button",name="保存固定线路与限额").click()
+        page.get_by_role("button",name="确认换粮").click()
         page.get_by_text("已保存固定线路准备策略").wait_for()
-        assert page.evaluate("window.posts[1].grant_revision")== "grant-rev"
-        assert page.evaluate("window.posts[1].actor")=="connor"
+        assert not page.locator("#hourly").is_visible()
+        assert page.locator("#hourly").input_value()=="4"
+        assert page.locator("#daily").input_value()=="20"
+        assert page.evaluate("window.posts[2].grant_revision")== "grant-rev"
+        assert page.evaluate("window.posts[2].actor")=="connor"
+        # Switching to a second already-granted route preserves custom limits.
+        page.evaluate("""window.stores.connor.models.push({model_key:"Second-fixture",model:"gpt-second",route_name:"Second",protocol:"openai",kind:"relay",status:"granted",revision:"second-grant",ticket:"second-ticket"})""")
+        page.get_by_role("button",name="刷新").click()
+        page.locator("#selected-model option").nth(2).wait_for(state="attached")
+        page.locator("#selected-model").select_option("2")
+        assert not page.locator("#hourly").is_visible()
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="确认换粮").click()
+        page.get_by_text("已保存模型：Second-fixture").wait_for()
+        assert page.evaluate("window.posts[3].model_key")=="Second-fixture"
+        assert page.evaluate("window.posts[3].grant_revision")=="second-grant"
+        assert page.evaluate("window.posts[3].hourly")==4
+        assert page.evaluate("window.posts[3].daily")==20
+        assert not page.locator("#hourly").is_visible()
+        # Invalid custom limits reveal advanced settings, no write.
+        page.get_by_text("高级调用设置",exact=True).click()
+        page.locator("#hourly").fill("21")
+        page.get_by_text("高级调用设置",exact=True).click()
+        page.get_by_role("button",name="确认换粮").click()
+        assert page.locator("#hourly").is_visible()
+        assert page.evaluate("window.posts.length")==4
+        assert "不能小于" in page.locator("#status").inner_text()
         page.once("dialog",lambda d:d.accept())
         page.get_by_role("button",name="暂停共享策略").click()
         page.get_by_text("已暂停共享策略").wait_for()
@@ -64,9 +101,13 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_role("button",name="🦊 狐狸").click()
         page.get_by_text("已暂停共享策略").wait_for()
         page.once("dialog",lambda d:d.accept())
-        page.get_by_role("button",name="撤销授权").click()
+        page.get_by_role("button",name="撤销授权").first.click()
         page.get_by_role("button",name="允许共享").wait_for()
-        assert page.get_by_role("button",name="保存固定线路与限额").is_disabled()
+        assert not page.get_by_role("button",name="确认换粮").is_disabled()
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="撤销授权").click()
+        page.get_by_role("button",name="确认换粮").wait_for()
+        assert page.get_by_role("button",name="确认换粮").is_disabled()
         assert page.evaluate("window.calls.every(x=>x.header==='1' && x.url.startsWith('/api/tg-shared-library'))")
         assert not errors,errors
         browser.close()

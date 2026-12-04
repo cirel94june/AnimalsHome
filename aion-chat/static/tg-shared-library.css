@@ -25,3 +25,7 @@ label{display:block;font-size:13px;color:var(--soft);margin-top:8px}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 #status{min-height:24px;color:var(--accent)}
 .usage{font-size:13px;overflow-wrap:anywhere;border-bottom:1px solid var(--line);padding:8px 0}
+
+.protection{font-size:13px;color:var(--soft);padding:10px 0}
+.advanced{border-top:1px solid var(--line);padding-top:10px;margin-top:8px}
+.advanced summary{cursor:pointer;color:var(--soft);font-size:14px;padding:8px 0}

@@ -90,7 +90,11 @@
     const empty=el("option","请选择已授权口粮");empty.value="";select.append(empty);
     rows.forEach((m,i)=>{const option=el("option",m.model_key+" · "+m.route_name);option.value=String(i+1);select.append(option);});
     if(p&&state.policy_valid){const i=rows.findIndex(m=>m.model_key===p.model_key);if(i>=0)select.value=String(i+1);}
-    area.append(el("label","固定共享模型"));area.append(select);
+    const modelLabel=el("label","TG 口粮");modelLabel.htmlFor=select.id;
+    area.append(modelLabel,select);
+    area.append(el("p","防止异常消耗 · 防重复请求、不自动重发、不自动换粮","protection"));
+    const advanced=el("details",undefined,"advanced");
+    advanced.append(el("summary","高级调用设置"));
     const fields=el("div",undefined,"fields"), inputs={};
     const specs=[["hourly","每小时次数",limits.hourly,20],["daily","每24小时次数",limits.daily,100],
       ["input_bytes","单次输入字节上限",limits.input_bytes,Math.min(limits.input_bytes,128*1024)],
@@ -100,19 +104,21 @@
       input.type="number";input.min="1";input.max=String(max);input.step="1";input.id=key;
       input.value=String(p?p[key]:Math.min(def,max));lab.htmlFor=key;box.append(lab,input);fields.append(box);inputs[key]=input;
     });
-    area.append(fields,el("p","默认值仅供准备配置；失败和取消也计次数。实际费用取决于供应商计费。","muted"));
+    advanced.append(el("p","一般不需要调整。换粮会沿用已保存的限制；首次选择使用建议值。","muted"),fields,
+      el("p","达到限制时会停止新请求；失败和取消也计次数。输入字节限制不是 Token 数，实际费用取决于供应商。","muted"));
+    area.append(advanced);
     const buttons=el("div",undefined,"actions");
-    buttons.append(action("保存固定线路与限额",()=>{
+    buttons.append(action("确认换粮",()=>{
       const m=rows[Number(select.value)-1];
       if(!m){status("请先选择已授权口粮。");return;}
       const data={action:"policy",actor,model_key:m.model_key,grant_revision:m.revision,revision:p?p.revision:""};
       for(const [key,input] of Object.entries(inputs)){
         const n=Number(input.value);
-        if(!Number.isInteger(n)||n<1||n>Number(input.max)){status("请检查限额范围。");return;}
+        if(!Number.isInteger(n)||n<1||n>Number(input.max)){advanced.open=true;input.focus();status("请检查高级设置中的限额范围。");return;}
         data[key]=n;
       }
-      if(data.daily<data.hourly){status("每24小时次数不能小于每小时次数。");return;}
-      save(data,"为 "+names[actor]+" 保存 "+m.model_key+" 的固定线路准备策略？不会发送推理请求。");
+      if(data.daily<data.hourly){advanced.open=true;inputs.daily.focus();status("每24小时次数不能小于每小时次数。");return;}
+      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+" 目前仅保存准备配置，不会发送推理请求。");
     },true,!rows.length));
     if(p&&p.enabled)buttons.append(action("暂停共享策略",()=>save({action:"pause",actor,revision:p.revision},"暂停 "+names[actor]+" 的共享策略？不会切换家庭模型。")));
     area.append(buttons);
