@@ -112,3 +112,11 @@ def test_group_prompt_does_not_require_performing_interaction():
     assert "不必逐个接话、安排别人做事、推进情节或总结" in prompt
     assert "普通点名直接叫名字" in prompt
     assert "也可以只发表情" in prompt
+
+
+def test_family_chat_is_independent_not_default_agent_collaboration():
+    from group_post import GROUP_TURN_STYLE as prompt
+    assert "各自独立回应小猫" in prompt
+    assert "不是多人协作任务" in prompt
+    assert "只有小猫明确请大家共同完成某件事时，才讨论分工" in prompt
+    assert "可以接别人的梗或有不同意见" in prompt
