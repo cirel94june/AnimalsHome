@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TG 共享口粮管理</title>
+<link rel="stylesheet" href="/static/tg-shared-library.css">
+</head>
+<body>
+<main>
+<header><a href="/model-market">‹ 口粮超市</a><button type="button" id="refresh">刷新</button></header>
+<h1>TG 共享口粮管理</h1>
+<p class="intro">一份家庭粮仓，三只动物各自选粮。不会更改家里聊天模型。</p>
+<p class="notice" id="runtime-notice">正在读取共享状态。保存配置不会发送推理请求。首版仅支持主人 TG 私聊文字。</p>
+<nav aria-label="动物" id="actors">
+<button type="button" data-actor="connor" aria-pressed="true">🦊 狐狸</button>
+<button type="button" data-actor="aion" aria-pressed="false">🐦 小克</button>
+<button type="button" data-actor="ai3" aria-pressed="false">🦜 狗蛋</button>
+</nav>
+<p id="status" role="status" aria-live="polite"></p>
+<section><h2>选口粮</h2><div id="policy"></div></section>
+<section><h2>可共享的家庭口粮</h2>
+<p class="muted">只展示符合共享条件的普通 HTTPS 线路；专属座位线路不在此列。授权不等于选择，也不自动启用调用。</p>
+<label for="search">搜模型或分组</label><input id="search" type="search" placeholder="例如 Gemini、Opus、GPT">
+<div id="models"></div></section>
+<section><h2>近期准入记录</h2><p class="muted">这里只记录共享执行器的请求状态，不包含聊天正文、真实账单或 Key。</p><div id="usage"></div></section>
+</main>
+<script src="/static/tg-shared-library.js" defer></script>
+</body></html>
