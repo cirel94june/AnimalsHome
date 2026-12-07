@@ -37,11 +37,13 @@ jobs:
         run: |
           node --check static/chatroom.js
           node --check static/model-market.js
+          node --check static/tg-shared-library.js
+          node --check static/tg-model-control.js
       - name: Run group frontend regression
         run: node --test test_chatroom_voice_message_actions.js test_chatroom_markdown_messages.js test_chatroom_refresh_order.js
       - name: Run isolated browser regression
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: python -m pytest -q test_group_reaction_browser.py test_group_edit_resend_browser.py test_model_market_browser.py test_provider_group_browser.py
+        run: python -m pytest -q test_group_reaction_browser.py test_group_edit_resend_browser.py test_model_market_browser.py test_provider_group_browser.py test_tg_shared_owner_browser.py test_tg_model_control_browser.py
       - name: Run isolated backend regression
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python scripts/ci_group_regression.py
