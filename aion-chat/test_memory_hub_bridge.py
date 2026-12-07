@@ -35,7 +35,8 @@ def fake_hub():
 
     @hub.tool()
     def context(source_ai: str = "claude", message: str = "", mode: str = "full", max_chars: int = 3000,
-                chat_id: str = "", chat_type: str = "", include_objective: bool = True) -> str:
+                chat_id: str = "", chat_type: str = "", include_objective: bool = True,
+                platform: str = "", background: bool = False) -> str:
         args = {"source_ai": source_ai, "message": message, "mode": mode, "max_chars": max_chars}
         if chat_id:
             args["chat_id"] = chat_id
@@ -43,6 +44,10 @@ def fake_hub():
             args["chat_type"] = chat_type
         if not include_objective:
             args["include_objective"] = False
+        if platform:
+            args["platform"] = platform
+        if background:
+            args["background"] = True
         CALLS.append(("context", args))
         if message in ("slow", "很慢"):
             time.sleep(2)
@@ -61,6 +66,10 @@ def fake_hub():
         if chat_id:
             args["chat_id"] = chat_id
         CALLS.append(("capture", args))
+        if HUB_STATE.get("raw_fail"):
+            return json.dumps({"status": "error", "error": "raw_vault_write_failed"})
+        if HUB_STATE.get("bad_ack"):
+            return json.dumps({"status": "unexpected"})
         # 和真 Hub 一样：同一位 AI + 同一个 event_id 只记一次
         if event_id and (source_ai, event_id) in STORED_IDS:
             return json.dumps({"status": "duplicate", "raw_event_id": 1})
@@ -134,14 +143,14 @@ def test_context_block_injects_hub_text_for_mapped_actor(fake_hub, isolated_conf
     assert "[跨端记忆]" in block  # 第一次聊也算新对话，前面还会附交接卡
     assert "lucien 在 TG 上陪小猫聊了蜡烛" in block
     assert ("context", {"source_ai": "lucien", "message": "今天怎么样", "mode": "incremental", "max_chars": 2500,
-                        "chat_type": "private"}) in CALLS
+                        "chat_type": "private", "platform": "aionshome"}) in CALLS
 
 
 def test_context_block_passes_chat_id_to_incremental_only(fake_hub, isolated_config):
     _write(isolated_config, enabled=True, url=fake_hub, actors={"aion": "claude"})
     asyncio.run(bridge.context_block("aion", "后来呢", "conv_123"))
     modes = {c[1]["mode"]: c[1] for c in CALLS if c[0] == "context"}
-    assert modes["incremental"]["chat_id"] == "conv_123"
+    assert modes["incremental_receipt"]["chat_id"] == "conv_123"
     assert "chat_id" not in modes["handoff"]  # 交接卡跨对话读，不带对话编号
 
 
@@ -150,7 +159,7 @@ def test_handoff_block_reads_own_card_and_hides_empty(fake_hub, isolated_config)
     block = asyncio.run(bridge.handoff_block("aion"))
     assert block.startswith("[交接卡]") and "claude 说到一半" in block
     assert CALLS[-1] == ("context", {"source_ai": "claude", "message": "", "mode": "handoff", "max_chars": 1500,
-                                     "chat_type": "private", "include_objective": False})
+                                     "chat_type": "private", "include_objective": False, "platform": "aionshome"})
     assert asyncio.run(bridge.handoff_block("ai3")) == ""
 
 
@@ -323,6 +332,36 @@ def test_capture_survives_hub_outage_and_is_resent_later(fake_hub, isolated_conf
     assert _rows() == []
 
 
+def test_raw_vault_failure_ack_keeps_outbox_pending_and_retries(fake_hub, isolated_config):
+    _write(isolated_config, enabled=True, url=fake_hub)
+    HUB_STATE["raw_fail"] = True
+    assert asyncio.run(bridge.capture_turn("aion", "原文暂时写不进去", "嗯")) is False
+    assert _rows() == [("原文暂时写不进去", "pending", 1)]
+    assert STORED == []
+
+    HUB_STATE["raw_fail"] = False
+    bridge._cooldown_until["write"] = 0.0
+    _make_due()
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    assert _rows() == []
+    assert STORED == ["原文暂时写不进去"]
+
+
+def test_unknown_capture_ack_is_not_treated_as_delivery(fake_hub, isolated_config):
+    _write(isolated_config, enabled=True, url=fake_hub)
+    HUB_STATE["bad_ack"] = True
+    assert asyncio.run(bridge.capture_turn("aion", "回执不认识", "嗯")) is False
+    assert _rows() == [("回执不认识", "pending", 1)]
+    assert STORED == []
+
+    HUB_STATE["bad_ack"] = False
+    bridge._cooldown_until["write"] = 0.0
+    _make_due()
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    assert _rows() == []
+    assert STORED == ["回执不认识"]
+
+
 def test_capture_that_may_have_arrived_is_resent_and_hub_dedupes(fake_hub, isolated_config):
     # 超时要长于握手（Windows 上本机握手可能超过 0.5s）、短于服务端的 2s 卡顿
     _write(isolated_config, enabled=True, url=fake_hub, capture_timeout_seconds=1.5)
@@ -416,7 +455,7 @@ def test_hub_switch_during_a_drain_never_sends_to_the_wrong_hub(isolated_config,
     bridge._enqueue("aion", "for hub A", "b", "private")
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((cfg["url"], row["user_message"]))
         if len(sent) == 1:  # 发第一条的过程中：配置换成 Hub B，并且又来了一轮（记的是 B）
             _write(isolated_config, enabled=True, url=hub_b, actors={"aion": "claude"})
@@ -437,7 +476,7 @@ def test_held_rows_go_back_when_their_hub_is_configured_again(isolated_config, m
     bridge._enqueue("aion", "A 的", "b", "private")
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((cfg["url"], row["user_message"]))
         return "ok", ""
 
@@ -480,7 +519,7 @@ def test_old_fingerprint_rows_are_held_until_confirmed(isolated_config, monkeypa
         (event_id,) = conn.execute("SELECT event_id FROM outbox").fetchone()
     sent = []
 
-    async def fake_send(cfg, row):
+    async def fake_send(cfg, row, *, receipt=None):
         sent.append((row["source_ai"], row["event_id"], row["user_message"]))
         return "ok", ""
 
@@ -585,12 +624,12 @@ def test_continuity_chat_type_is_sent_and_groups_never_read_handoff(fake_hub, is
     CALLS.clear()
     group = asyncio.run(bridge.context_block("aion", "大家好", "room_1", "private_group"))
     assert "[交接卡]" not in group and "[跨端记忆]" in group
-    assert [c[1]["mode"] for c in CALLS] == ["incremental"] and CALLS[0][1]["chat_type"] == "private_group"
+    assert [c[1]["mode"] for c in CALLS] == ["incremental_receipt"] and CALLS[0][1]["chat_type"] == "private_group"
     CALLS.clear()
     private = asyncio.run(bridge.context_block("aion", "我回来了", "conv_1"))
     assert private.startswith("[交接卡]")
     modes = {c[1]["mode"]: c[1] for c in CALLS}
-    assert modes["incremental"]["chat_type"] == "private"
+    assert modes["incremental_receipt"]["chat_type"] == "private"
     assert modes["handoff"]["chat_type"] == "private" and modes["handoff"]["include_objective"] is False
     CALLS.clear()
     asyncio.run(bridge.context_block("aion", "x", "conv_1", "weird"))  # 不认识的按私聊
