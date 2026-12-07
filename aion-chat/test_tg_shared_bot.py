@@ -1,0 +1,120 @@
+"""Synthetic owner-private gateway integration, including actual relay executor."""
+import json
+import pytest
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import cf_access
+import test_cf_access as cf
+import tg_shared_budget as b
+import tg_shared_library as lib
+import tg_shared_execute as e
+from routes import tg_shared_bot as gateway
+from test_tg_shared_library import fixture
+from test_tg_shared_budget import budget,setup
+from test_tg_shared_execute import Raw,answer
+
+URL="https://"+cf.HOST
+API="/api/outing/tg-shared-execute"
+KEY="dedicated-fixture-"+"x"*32
+OUTING="outing-fixture-"+"y"*32
+OWNER="1234"
+def payload(**changes):
+    return {"chat_kind":"private","chat_id":OWNER,"sender_id":OWNER,
+            "message_id":"5678","messages":[{"role":"user","content":"hello"}],**changes}
+
+def headers(**changes):
+    h={"Cf-Access-Jwt-Assertion":cf.token(email="",common_name="fixture-service",aud=["outing-fixture"]),
+       "Authorization":"Bearer "+OUTING,"X-AH-Shared-Key":KEY}
+    h.update(changes)
+    return h
+
+@pytest.fixture
+def client(budget,monkeypatch):
+    for k,v in {"AIONSHOME_CF_ACCESS_TEAM":cf.TEAM,"AIONSHOME_CF_ACCESS_AUD":cf.AUD,
+                "AIONSHOME_CF_ACCESS_OUTING_AUD":"outing-fixture","AIONSHOME_PUBLIC_HOST":cf.HOST,
+                "AIONSHOME_OUTING_KEY_AION":OUTING,"AIONSHOME_TG_SHARED_KEY_AION":KEY,
+                "AIONSHOME_TG_SHARED_OWNER_ID":OWNER}.items():
+        monkeypatch.setenv(k,v)
+    for actor in lib.ACTORS:
+        monkeypatch.delenv("AIONSHOME_TG_SHARED_ENABLE_"+actor.upper(),raising=False)
+    async def certs(issuer):return cf._jwks()
+    monkeypatch.setattr(cf_access,"_fetch_certs",certs)
+    monkeypatch.setattr(cf_access,"_CERTS",cf_access._Certs())
+    app=FastAPI();app.include_router(gateway.router);app.add_middleware(cf_access.CloudflareAccessMiddleware)
+    return TestClient(app,base_url=URL)
+
+def post(client,data=None,h=None):
+    return client.post(API,json=payload() if data is None else data,headers=headers() if h is None else h)
+
+def mock_relay(monkeypatch,fixture):
+    calls=[]
+    async def address(url,*,public_only):
+        assert public_only and url.host=="relay.invalid"
+        return "8.8.8.8"
+    async def handler(req):
+        calls.append(req)
+        assert req.headers["x-api-key"]==fixture[0]["api_key"]
+        assert req.headers["Host"]=="relay.invalid"
+        assert json.loads(req.content)["model"]=="[ais]fixture"
+        return httpx.Response(200,stream=Raw(json.dumps(answer("anthropic")).encode()))
+    monkeypatch.setattr(e.relay_models,"_pick_address",address)
+    monkeypatch.setattr(e,"_client",lambda:httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return calls
+
+def test_default_disabled_and_explicit_shared_policy(client,monkeypatch,fixture):
+    calls=mock_relay(monkeypatch,fixture)
+    assert post(client).status_code==403
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    assert post(client).status_code==409
+    assert not b.DB.exists()
+    setup()
+    result=post(client)
+    assert result.status_code==200,result.text
+    assert result.json()["text"]=="Reply"
+    assert result.json()["model_key"]=="model-a"
+    assert len(calls)==1
+    assert "test-key-never-expose" not in result.text
+    assert post(client).status_code==409
+    assert len(calls)==1
+    assert b.recent("aion")[0]["request_id"]=="tg-private:1234:5678"
+
+def test_no_owner_or_service_key_bypass(client,monkeypatch):
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    for h in ({},headers(**{"X-AH-Shared-Key":""}),headers(Authorization="Bearer invalid"),
+              headers(**{"Cf-Access-Jwt-Assertion":cf.token()}),headers(Host="localhost"),
+              headers(**{"Cf-Access-Jwt-Assertion":cf.token(email="",common_name="fixture-service",aud=["outing-fixture"],exp=1)})):
+        assert post(client,h=h).status_code==403
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_KEY_CONNOR",KEY)
+    assert post(client).status_code==403
+    monkeypatch.delenv("AIONSHOME_TG_SHARED_KEY_CONNOR")
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_KEY_AION",OUTING)
+    assert post(client,h=headers(**{"X-AH-Shared-Key":OUTING})).status_code==403
+    assert not b.DB.exists()
+
+@pytest.mark.parametrize("changes,code",[
+    ({"chat_kind":"public_group"},403),({"chat_id":"9999"},403),
+    ({"sender_id":"9999"},403),({"message_id":"0"},403),
+    ({"message_id":5678},403),({"actor":"connor"},400),
+    ({"model_key":"model-b"},400),({"output_tokens":9000},400),
+    ({"api_key":"arbitrary"},400)])
+def test_wrong_scope_and_client_selected_route_refused(client,monkeypatch,changes,code):
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    assert post(client,payload(**changes)).status_code==code
+    assert not b.DB.exists()
+
+def test_pause_revocation_and_disable_during_dns(client,monkeypatch,fixture):
+    calls=mock_relay(monkeypatch,fixture)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    grant,rev=setup()
+    async def address(url,*,public_only):
+        monkeypatch.delenv("AIONSHOME_TG_SHARED_ENABLE_AION")
+        return "8.8.8.8"
+    monkeypatch.setattr(e.relay_models,"_pick_address",address)
+    assert post(client).json()["detail"]=="dispatch_disabled"
+    assert not calls and b.recent("aion")[0]["status"]=="not_sent"
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    b.pause("aion",rev)
+    assert post(client,payload(message_id="5679")).json()["detail"]=="policy_disabled"
+    assert not calls

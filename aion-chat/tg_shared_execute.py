@@ -151,7 +151,7 @@ def _result(data,protocol):
     return {"text":text,"truncated":truncated,"reported_usage":safe}
 
 
-async def execute(actor,request_id,model_key,grant_revision,policy_revision,messages,*,output_tokens):
+async def execute(actor,request_id,model_key,grant_revision,policy_revision,messages,*,output_tokens,dispatch_allowed=None):
     """No automatic retries, alternate models, extra tools or implicit calls.
     Never accept URL/key/protocol or user-supplied token counts from clients.
     A future authenticated handler must own request IDs and selection checks.
@@ -175,6 +175,8 @@ async def execute(actor,request_id,model_key,grant_revision,policy_revision,mess
             async with _client() as client:
                 request=client.build_request("POST",target,headers=headers,content=wire,
                                              extensions={"sni_hostname":url.host})
+                if dispatch_allowed is not None and dispatch_allowed() is not True:
+                    raise ExecutionError("dispatch_disabled")
                 budget.begin(admission)
                 started=True
                 outcome="failed"
