@@ -1,0 +1,122 @@
+"""Opt-in, private owner-chat shared relay gateway.
+
+A bot is trusted to attest the Telegram update it received. The server checks
+the configured owner ID, actor-specific dedicated inference key AND existing
+outing key and service Access JWT. No caller-chosen model, URL, key, revision
+or budget. Disabled unless deliberately provisioned on the server.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import sqlite3
+import time
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+import cf_access
+import outing_tools
+import tg_shared_budget as budget
+import tg_shared_library as library
+import tg_shared_execute as executor
+from request_limits import read_body_limited
+
+router=APIRouter()
+HEADERS={"Cache-Control":"no-store"}
+MAX_BODY=512*1024
+ID=re.compile(r"[1-9][0-9]{0,18}",re.ASCII)
+
+
+def enabled(actor):
+    return actor in library.ACTORS and os.getenv("AIONSHOME_TG_SHARED_ENABLE_"+actor.upper(),"")=="1"
+
+
+def _id(value):
+    return isinstance(value,str) and ID.fullmatch(value) is not None and int(value)<2**63
+
+
+def _match(a,b):
+    return hmac.compare_digest(hashlib.sha256(a.encode()).digest(),hashlib.sha256(b.encode()).digest())
+
+
+async def _bot(request):
+    cfg=cf_access.settings()
+    token=request.headers.get("cf-access-jwt-assertion","")
+    if (not cfg or not cfg["outing_aud"] or request.headers.get("host","").lower()!=cfg["host"]
+            or not token or len(token)>16384):
+        raise HTTPException(403,"service_auth_required")
+    claims=await cf_access.verify_claims(token,cfg,aud=cfg["outing_aud"])
+    if not claims or not cf_access.is_service_token(claims) or claims["exp"]<=time.time():
+        raise HTTPException(403,"service_auth_required")
+    actor=outing_tools.actor_for_key(outing_tools._bearer(request))
+    presented=request.headers.get("x-ah-shared-key","")
+    if actor not in library.ACTORS or len(presented)>256:
+        raise HTTPException(403,"bot_auth_required")
+    outing=outing_tools._bearer(request)
+    if sum(bool(v) and _match(outing,v) for v in (os.getenv("AIONSHOME_OUTING_KEY_"+a.upper(),"").strip() for a in library.ACTORS))!=1:
+        raise HTTPException(403,"bot_auth_required")
+    key=os.getenv("AIONSHOME_TG_SHARED_KEY_"+actor.upper(),"")
+    # Refuse reused dedicated inference credentials between actors or with
+    # any existing outing key. Provisioning is a separate owner operation.
+    if len(key)<32 or not _match(key,presented):
+        raise HTTPException(403,"bot_auth_required")
+    others=[os.getenv("AIONSHOME_TG_SHARED_KEY_"+a.upper(),"") for a in library.ACTORS if a!=actor]
+    others += [os.getenv("AIONSHOME_OUTING_KEY_"+a.upper(),"").strip() for a in library.ACTORS]
+    if any(v and _match(key,v) for v in others):
+        raise HTTPException(403,"bot_auth_required")
+    if not enabled(actor):
+        raise HTTPException(403,"shared_disabled")
+    return actor
+
+
+def _policy(actor):
+    policy=budget.policy(actor)
+    if not policy or not policy["enabled"]:
+        raise HTTPException(409,"policy_disabled")
+    try:
+        auth=library.resolve(actor,policy["model_key"])
+    except library.Refused:
+        raise HTTPException(409,"grant_missing_or_changed") from None
+    if auth.revision!=policy["grant_revision"]:
+        raise HTTPException(409,"grant_missing_or_changed")
+    return policy
+
+
+def _check_owner(data):
+    owner=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID","")
+    if (not _id(owner) or data["chat_kind"]!="private"
+            or not _id(data["chat_id"]) or not _id(data["sender_id"])
+            or not _id(data["message_id"])
+            or not owner==data["chat_id"]==data["sender_id"]):
+        raise HTTPException(403,"owner_private_required")
+
+
+@router.post("/api/outing/tg-shared-execute")
+async def execute(request:Request):
+    actor=await _bot(request)
+    if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
+        raise HTTPException(400,"invalid_payload")
+    try:
+        data=json.loads(await read_body_limited(request,MAX_BODY))
+    except (ValueError,UnicodeError):
+        raise HTTPException(400,"invalid_payload") from None
+    if not isinstance(data,dict) or set(data)!={"chat_kind","chat_id","sender_id","message_id","messages"}:
+        raise HTTPException(400,"invalid_payload")
+    _check_owner(data)
+    # Stable ID across network retries, route changes and restarts. Not a
+    # caller-selected request UUID. One attempt per private Telegram update.
+    request_id="tg-private:"+data["chat_id"]+":"+data["message_id"]
+    try:
+        p=_policy(actor)
+        result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],
+                    p["revision"],data["messages"],output_tokens=p["output_tokens"],
+                    dispatch_allowed=lambda:enabled(actor))
+    except budget.Refused as error:
+        raise HTTPException(429 if error.code in ("rate_limit","actor_busy","global_busy") else 409,error.code) from None
+    except executor.ExecutionError as error:
+        raise HTTPException(502,error.code) from None
+    except (sqlite3.Error,library.Refused):
+        raise HTTPException(503,"shared_state_unavailable") from None
+    return JSONResponse({"ok":True,"model_key":p["model_key"],**result},headers=HEADERS)

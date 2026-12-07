@@ -326,3 +326,39 @@ async def api_bring_home(request: Request):
     except (TypeError, ValueError):
         raise HTTPException(400, "格式不正确") from None
     return {"ok": True, "count": count}
+
+
+# The bot's authenticated identity is derived from its key, not the body.
+@router.post("/api/outing/tg-group/model-control")
+async def api_bot_model_control(request: Request):
+    import tg_model_control as control
+    actor = _actor(request)
+    body = await _json(request)
+    return await asyncio.to_thread(control.poll, actor, body.get("inventory"), body.get("applied_revision", -1))
+
+
+@router.get("/api/tg-group/model-control")
+async def api_model_control_list():
+    from fastapi.responses import JSONResponse
+    import tg_model_control as control
+    return JSONResponse({"bots": await asyncio.to_thread(control.list_bots)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/tg-group/model-control")
+async def api_model_control_select(request: Request):
+    import tg_model_control as control
+    # The outer owner/service doors remain unchanged. Require a same-origin
+    # explicit UI request as well; do not accept cross-site submissions.
+    if request.headers.get("x-ah-request") != "1" or request.headers.get("sec-fetch-site") not in (None, "same-origin"):
+        raise HTTPException(403, "请从 TG 模型调度页面发起请求")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, "需要 JSON")
+    from urllib.parse import urlsplit
+    origin = request.headers.get("origin")
+    if origin and (urlsplit(origin).scheme not in ("http", "https") or
+                   urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()):
+        raise HTTPException(403, "请求来源不正确")
+    body = await _json(request)
+    return await asyncio.to_thread(control.select, body.get("actor"), body.get("route"),
+                                   body.get("model"), body.get("revision"))
