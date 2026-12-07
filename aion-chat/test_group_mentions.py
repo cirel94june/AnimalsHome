@@ -179,3 +179,11 @@ def test_page_wired():
     # Keep cache busting, without pinning an unrelated historical release number.
     import re
     assert re.search(r'/static/chatroom\.js\?v=[^"\s]+', html)
+
+
+def test_mention_hint_distinguishes_address_from_actual_turn_request():
+    hint = gm.mention_hint(["角色甲"])
+    assert "普通聊天直接叫家人的名字" in hint
+    assert "实际触发一次接力" in hint
+    assert "@角色甲" in hint
+    assert "不必安排别人做事" in hint

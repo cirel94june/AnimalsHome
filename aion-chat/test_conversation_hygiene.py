@@ -105,3 +105,10 @@ def test_old_handoff_prompt_only_filters_ai_artifact(monkeypatch):
     assert "你：这段对话已锁定" not in text
     assert "你：这超出了内容政策，我不能继续。" in text
     assert "你：早上好" in text
+
+
+def test_group_prompt_does_not_require_performing_interaction():
+    from group_post import GROUP_TURN_STYLE as prompt
+    assert "不必逐个接话、安排别人做事、推进情节或总结" in prompt
+    assert "普通点名直接叫名字" in prompt
+    assert "也可以只发表情" in prompt
