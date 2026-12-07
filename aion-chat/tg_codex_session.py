@@ -95,6 +95,7 @@ class Plan:
     previous_usage: dict | None = field(default=None,repr=False)
     turns: int = 1
     accumulated_bytes: int = 0
+    model: str = field(default="",repr=False)
 
 
 @dataclass(frozen=True)
@@ -157,8 +158,8 @@ class Sessions:
                 delta_size=_size(delta)
                 if delta_size<=MAX_DELTA_BYTES and old.accumulated_bytes+delta_size<=MAX_PROMPT_BYTES:
                     return Plan(scope,generation,fingerprint,hashes,delta,old.thread_id,
-                                dict(old.usage),old.turns+1,old.accumulated_bytes+delta_size)
-        return Plan(scope,generation,fingerprint,hashes,prompt,accumulated_bytes=size)
+                                dict(old.usage),old.turns+1,old.accumulated_bytes+delta_size,model)
+        return Plan(scope,generation,fingerprint,hashes,prompt,accumulated_bytes=size,model=model)
 
     def confirm(self, plan, *, scope, completed, thread_id, usage, reply, committed_reply):
         """Called only after trusted SDK completion AND authoritative TG save.
