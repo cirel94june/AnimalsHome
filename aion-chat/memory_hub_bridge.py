@@ -596,7 +596,10 @@ def _record_capture_receipt(conn, row, receipt: dict) -> bool:
         return False
     key = tuple(row[name] for name in
                 ("hub", "source_ai", "platform", "chat_type", "chat_id", "event_id"))
-    values = (row["actor"], receipt["raw_event_id"], int(receipt["complete"]))
+    # A user-only capture can be delivered successfully, but is not proof
+    # that the complete original dialogue has been migrated to Hub.
+    complete = bool(receipt["complete"]) and bool(row["ai_response"])
+    values = (row["actor"], receipt["raw_event_id"], int(complete))
     conn.execute(
         "INSERT OR IGNORE INTO capture_receipts "
         "(hub,source_ai,platform,chat_type,chat_id,event_id,actor,raw_event_id,complete,confirmed_at)"

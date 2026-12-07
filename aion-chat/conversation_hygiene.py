@@ -20,10 +20,15 @@ def is_false_session_lock(text):
     if not isinstance(text, str) or not text:
         return False
     for clause in _CLAUSES.findall(_QUOTED.sub("", text)):
-        match = _CN.search(clause)
+        # A hypothetical, quoted or technical discussion is not a claim
+        # that the speaker's current conversation is actually locked.
+        clause = clause.strip()
+        if re.match(r"^(?:假设|如果|若|当|例如|比如|测试|检查|日志|服务器|系统|文档|代码|if\b|suppose\b|the logs?\b)", clause, re.I):
+            continue
+        match = _CN.match(clause)
         if match and not _NEGATION.search(clause[:match.end()]):
             return True
-        match = _EN.search(clause)
+        match = _EN.match(clause)
         if match and not re.search(r"\b(?:not|never|no)\b", clause[:match.end()], re.I):
             return True
     return False

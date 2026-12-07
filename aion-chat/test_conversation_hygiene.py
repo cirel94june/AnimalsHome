@@ -21,6 +21,10 @@ def test_explicit_lock(text):
     "你刚才说过「这段对话已锁定」，这个说法不准确。",
     "This conversation is not locked.",
     "The account is locked.",
+    "如果这段对话已锁定，应该查看日志。",
+    "检查发现这段会话已锁定。",
+    "The logs say this conversation is locked.",
+    "If this conversation is locked, contact support.",
     "我听到了，来聊别的吧。",
 ])
 def test_normal_dialogue_preserved(text):

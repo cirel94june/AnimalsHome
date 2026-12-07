@@ -313,3 +313,25 @@ def test_lost_ack_keeps_received_text(monkeypatch):
         return '{"text":"received context","metadata":{"continuity":{"delivery_token":"opaque"}}}'
     monkeypatch.setattr(bridge,"_call_tool",direct)
     assert "received context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+
+
+def test_user_only_capture_receipt_is_not_full_dialogue_coverage(monkeypatch, tmp_path):
+    cfg = {"enabled": True, "url": "https://hub.invalid", "capture_enabled": True}
+    monkeypatch.setattr(bridge, "OUTBOX_PATH", tmp_path / "outbox.sqlite3")
+    monkeypatch.setattr(bridge, "load_config", lambda: cfg)
+    monkeypatch.setattr(bridge, "_in_cooldown", lambda kind="read": False)
+    with bridge.closing(bridge._outbox()) as conn, conn:
+        conn.execute(
+            "INSERT INTO outbox (actor,user_message,ai_response,chat_type,created_at,next_at,"
+            "event_id,source_ai,platform,hub,chat_id,sender_type,kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("connor", "synthetic input", "", "private", 1.0, 0.0,
+             "stable-receipt", "lucien", "aionshome", bridge.hub_id(cfg), "synthetic-chat", "", "capture"))
+    async def fake_call(cfg, tool, args, sent):
+        sent.append(True)
+        assert args["user_message"] == "synthetic input" and args["ai_response"] == ""
+        return _proof()
+    monkeypatch.setattr(bridge, "_call_tool", fake_call)
+    assert asyncio.run(bridge.drain_outbox()) == 1
+    with bridge.closing(bridge._outbox()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
+        assert conn.execute("SELECT raw_event_id,complete FROM capture_receipts").fetchall() == [(42,0)]
