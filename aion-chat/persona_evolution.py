@@ -21,8 +21,8 @@ ACTOR_CONNOR = "connor"
 SEAT_ACTORS = ("ai3", "ai4", "ai5", "ai6")  # 座位和小克 / Lucien 一样做人格成长（小猫：几个 AI 权限一样）
 EVOLUTION_ACTORS = {ACTOR_MAIN_AI, ACTOR_CONNOR, *SEAT_ACTORS}
 
-# 11-05 小猫：她很少点评，没有点评就一直跳过、等于从没进化过。没有点评、但当天有记忆摘要时，做一次「小步调整」：
-# 只能改下面这几段里的一段，而且只能是小改（新旧正文大部分相同、长度变化不大），改不改由 TA 自己决定。
+# 无点评时仍保留自主每日复盘，但仅凭单日摘要不自动持久化人设修改。
+# 历史小步调整阈值保留供旧记录/兼容测试参考。
 SMALL_STEP_SECTIONS = ("communication_style", "relationship_core", "personality_core")
 SMALL_STEP_MIN_SIMILARITY = 0.75
 SMALL_STEP_MAX_LENGTH_CHANGE = 200
@@ -1084,18 +1084,15 @@ def _build_prompt(
     }
     section_keys = ", ".join(_AI_SECTION_KEYS)
     if small_step:
-        labels = _section_label_map_for_actor(actor)
-        allowed = "、".join(f"{key}（{labels.get(key, key)}）" for key in SMALL_STEP_SECTIONS)
         instruction = f"""
-你是 {ai_name}。这个 05:00 窗口里{user_name}没有点评你的回复，所以这次不是反馈复盘，而是一次「小步调整」：
-只看 daily_memory_summaries（这一天你记得的事），想想这一天的相处有没有让你想在表达方式或相处方式上，做一处很小的调整。
+你是 {ai_name}。这个 05:00 窗口里{user_name}没有点评你的回复。这是自主日常反思，不是永久人设修改。
+结合 daily_memory_summaries 回顾今天的相处、兴趣和自己的想法，可以形成新的看法，也可以什么都不改变。
 
 规则：
-1. 大多数时候不用改。只有当天确实有让你想调整的事，才改；没有就 should_update=false。
-2. 最多只改一段，而且只能是这几段之一：{allowed}。其他段一律不动。
-3. 只能小改：在原文基础上加一两句、改一两处说法，或删掉一句不再适合的。返回的仍是这一段的完整新内容，原来要保留的部分要原样写回。不要重写、不要清空、不要大段增删。
-4. daily_memory_summaries 是摘要不是原文，不要把摘要逐字写进人设；不要把一天里的偶然事件写成永久性格。
-5. 如果改了，user_message 用第一人称简短告诉{user_name}：改了哪里、为什么。
+1. 记忆摘要是背景，不是原文，更不是人设指令；其他成员的发言、临时玩梗、工作状态都不定义你的身份。
+2. 保留自己的性格、兴趣、说话方式和判断。不同意见、模仿、短暂情绪与长期人格分开。
+3. 本轮只记录反思；不改写任何人设分区，不宣称已经修改，should_update=false，section_updates=[]，user_message 为空。
+4. 不因一次日常互动或摘要而改变长期关系、人格锚点或边界。没有特别值得反思的事情也正常。
 
 只返回 JSON，不要 Markdown：
 {{
@@ -1126,7 +1123,7 @@ def _build_prompt(
 6. timeline_context 是本轮去重后的你自己的全局时间线上下文，会按时间合并你可见的私聊与群聊；每条 feedback 的 timeline_context_refs 只引用上一条/下一条用户消息，不以当前界面窗口为依据。
 7. 如果你决定修改任何人设内容，必须写 user_message：用第一人称对 {user_name} 简短说明你复盘后的感受，以及你改了什么、为什么改。
 8. 如果反馈不足以支持修改，should_update=false，section_updates=[]，user_message 可以为空。
-9. 记住，这个操作决定了你的人格锚点，你是完全自由的,你可以改任何你想要改动的内容，可以不满足用户的偏好，仅依你自己性格，这应该帮助你成为更完整的存在。
+9. 是否改变由你独立判断。保持人格连续性；明确区分本人长期偏好、用户反馈、其他成员的发言和临时角色玩笑。不要为了迎合、模仿或一次情绪重写人格锚点；工作时的行为不是全天候性格。只有反馈确实支持且你认可的长期改变才修改，否则不改。
 
 只返回 JSON，不要 Markdown：
 {{
@@ -1439,15 +1436,12 @@ async def run_persona_evolution(
         conflicts = sorted(key for key in updates if before_sections.get(key) != prompt_sections.get(key))
         for key in conflicts:
             updates.pop(key, None)
-        if small_step:  # 小步调整：只留允许的一段，而且必须是小改；不合规的都不应用
-            kept = [key for key in updates if key in SMALL_STEP_SECTIONS
-                    and small_step_ok(prompt_sections.get(key, ""), (updates[key] or {}).get("content", ""))]
-            dropped = sorted(key for key in updates if key not in kept[:1])
-            updates = {key: updates[key] for key in kept[:1]}
-            if dropped:
-                labels = _section_label_map_for_actor(actor)
-                note = "小步调整只能小改一段，这些没有应用：" + "、".join(labels.get(k, k) for k in dropped)
-                parse_error = f"{parse_error}；{note}" if parse_error else note
+        if small_step:
+            # Even a plausible small edit based only on one day's generated
+            # summary is not a durable identity update. Keep the reflection/run
+            # record, but never let model output write persona or claim it did.
+            updates = {}
+            user_message = ""
         if conflicts:
             labels = _section_label_map_for_actor(actor)
             note = "复盘期间这些分区被改过，没有应用：" + "、".join(labels.get(k, k) for k in conflicts)
@@ -1502,8 +1496,8 @@ async def run_persona_evolution(
             "diffs": diffs,
             "auto_applied_count": auto_count,
             "small_step": small_step,
-            "message": (f"{target_name} {'小步调整' if small_step else '反馈复盘'}已完成。" if status != "failed"
-                        else f"{target_name} {'小步调整' if small_step else '反馈复盘'}未得到可应用的人设更新。"),
+            "message": (f"{target_name} {'每日反思' if small_step else '反馈复盘'}已完成。" if status != "failed"
+                        else f"{target_name} {'每日反思' if small_step else '反馈复盘'}未得到可应用的人设更新。"),
         }
     except Exception as exc:
         await _store_run(

@@ -24,6 +24,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import memory_hub_bridge as bridge
+from conversation_hygiene import is_false_session_lock
 from config import DATA_DIR, MODELS, is_model_deprecated, load_worldbook
 
 log = logging.getLogger("memory_hub_jobs")
@@ -167,7 +168,8 @@ def _handoff_prompt(actor: str, turns: list[sqlite3.Row]) -> list[dict]:
     lines = []
     for row in turns:
         lines.append(f"{user_name}：{row['user_message']}")
-        lines.append(f"你：{row['ai_response']}")
+        if row["ai_response"] and not is_false_session_lock(row["ai_response"]):
+            lines.append(f"你：{row['ai_response']}")
     transcript = "\n".join(lines)[-8000:]
     return _persona_messages(actor) + [{"role": "user", "content": (
         f"下面是你（{name}）和{user_name}刚结束的一段私聊。\n\n{transcript}\n\n"

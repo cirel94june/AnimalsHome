@@ -213,8 +213,8 @@ def test_small_step_rule():
     assert not pe.small_step_ok(old, old)
 
 
-def test_no_feedback_but_memories_does_one_small_step(env, monkeypatch):
-    """11-05 小猫：很少点评，没点评就跳过等于从不进化。没点评但有当天记忆时，最多小改一段。"""
+def test_no_feedback_but_memories_reflects_without_persona_write(env, monkeypatch):
+    """Daily reflection remains active, but summary-only proposed changes are not persisted."""
     import time
     monkeypatch.setattr(pe, "fetch_actor_daily_memory_summaries",
                         AsyncMock(return_value=[{"id": "d1", "summary": "今天一起看了电影", "source_start_ts": 0}]))
@@ -231,11 +231,13 @@ def test_no_feedback_but_memories_does_one_small_step(env, monkeypatch):
             ]}, ensure_ascii=False)
     monkeypatch.setattr(pe, "simple_ai_call", model)
     result = asyncio.run(pe.run_persona_evolution("ai3", trigger="manual", window_mode="current"))
-    assert "小步调整" in json.dumps(prompts[0], ensure_ascii=False)
+    assert "自主日常反思" in json.dumps(prompts[0], ensure_ascii=False)
     sections = actors.persona_sections("ai3")
-    assert sections["communication_style"] == "说话很冲，但对小猫会软一点"  # 只改了一段
+    assert sections["communication_style"] == "说话很冲"
     assert sections["relationship_core"] == "小猫的家人" and sections["identity_core"] == "我是狗蛋"
-    assert result["small_step"] is True and result["status"] == "applied"
+    assert result["small_step"] is True and result["status"] == "reviewed"
+    assert result["auto_applied_count"] == 0 and result["user_message"] == ""
+    assert result["summary"] == "今天挺开心" and result["diffs"] == []
 
 
 def test_small_step_refuses_big_rewrites(env, monkeypatch):
