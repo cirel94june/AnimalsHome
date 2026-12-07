@@ -23,8 +23,6 @@ def is_false_session_lock(text):
         # A hypothetical, quoted or technical discussion is not a claim
         # that the speaker's current conversation is actually locked.
         clause = clause.strip()
-        if re.match(r"^(?:假设|如果|若|当|例如|比如|测试|检查|日志|服务器|系统|文档|代码|if\b|suppose\b|the logs?\b)", clause, re.I):
-            continue
         match = _CN.match(clause)
         if match and not _NEGATION.search(clause[:match.end()]):
             return True
