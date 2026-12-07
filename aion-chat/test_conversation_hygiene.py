@@ -59,3 +59,45 @@ def test_group_reminder_preserves_technical_discussion_and_default_length():
     s=group_post.GROUP_TURN_STYLE
     assert "保持自己的说话方式" in s and "不要把日常玩笑" in s
     assert "认真工作时照常" in s and "3～5句以内" in s and "不限字数" in s
+
+
+def test_new_capture_only_quarantines_explicit_ai_lock(monkeypatch, tmp_path):
+    import memory_hub_bridge as bridge
+    cfg = {"enabled": True, "url": "https://hub.invalid", "actors": {"aion":"claude"}}
+    monkeypatch.setattr(bridge,"load_config",lambda:cfg)
+    monkeypatch.setattr(bridge,"OUTBOX_PATH",tmp_path/"synthetic-outbox.db")
+    monkeypatch.setattr(bridge,"_kick_drain",lambda:None)
+    owner = "你刚才说这段对话已锁定是什么意思？"
+    bridge.schedule_capture("aion",owner,"这段对话已锁定。",chat_id="synthetic",from_owner=True)
+    bridge.schedule_capture("aion","另一个问题","这超出了内容政策，我不能继续。",chat_id="synthetic")
+    bridge.schedule_capture("aion","空回复不应该改变旧规则","")
+    with bridge.closing(bridge._outbox()) as conn:
+        rows=conn.execute("SELECT user_message, ai_response, chat_id, sender_type FROM outbox ORDER BY id").fetchall()
+        assert rows==[(owner,"","synthetic","owner"),("另一个问题","这超出了内容政策，我不能继续。","synthetic","")]
+
+def test_direct_capture_keeps_owner_turn_and_event_id(monkeypatch,tmp_path):
+    import asyncio
+    import memory_hub_bridge as bridge
+    from unittest.mock import AsyncMock
+    cfg={"enabled":True,"url":"https://hub.invalid","actors":{"aion":"claude"}}
+    monkeypatch.setattr(bridge,"load_config",lambda:cfg)
+    monkeypatch.setattr(bridge,"OUTBOX_PATH",tmp_path/"direct.db")
+    monkeypatch.setattr(bridge,"drain_outbox",AsyncMock(return_value=0))
+    assert not asyncio.run(bridge.capture_turn("aion","原始用户输入","当前会话已锁定。"))
+    with bridge.closing(bridge._outbox()) as conn:
+        row=conn.execute("SELECT user_message,ai_response,event_id FROM outbox").fetchone()
+        assert row[:2]==("原始用户输入","") and row[2].startswith("aionshome-")
+
+def test_old_handoff_prompt_only_filters_ai_artifact(monkeypatch):
+    import memory_hub_jobs as jobs
+    monkeypatch.setattr(jobs,"load_worldbook",lambda:{"user_name":"用户"})
+    monkeypatch.setattr(jobs,"persona_for",lambda a:("角色","独立人设"))
+    monkeypatch.setattr(jobs,"_persona_messages",lambda a:[])
+    rows=[{"user_message":"你刚才说锁定？","ai_response":"这段对话已锁定。"},
+          {"user_message":"换个话题","ai_response":"这超出了内容政策，我不能继续。"},
+          {"user_message":"早上好","ai_response":"早上好"}]
+    text=jobs._handoff_prompt("connor",rows)[-1]["content"]
+    assert "用户：你刚才说锁定？" in text
+    assert "你：这段对话已锁定" not in text
+    assert "你：这超出了内容政策，我不能继续。" in text
+    assert "你：早上好" in text
