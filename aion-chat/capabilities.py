@@ -527,7 +527,7 @@ _COMPACT_ABILITY_TEXT = {
     "image_gen": "[SELFIE:英文提示词] / [DRAW:英文提示词] — 自拍或生图。",
     "activity": "[查看动态:n] — 查看过去 n×10 分钟设备动态（n=1~12）。",
     "poi": "[POI_SEARCH:类型或关键词] — 搜当前位置附近真实地点。",
-    "outing": "[出门:地方名:想做什么] — 去已接好的 MCP 游戏、论坛等；用户请你用自己的工具时优先选自己的专属入口，填写目录中的准确名称，不要改成网页搜索或自编结果。实际出门才说去过，外部发帖公开。详细规则：[ABILITY_HELP:outing]。",
+    "outing": "[出门:地方名:想做什么] — 去已接好的 MCP 游戏、论坛等；填写目录中的服务名称，系统按你的身份选择账号；用户要用已接工具时不要改成网页搜索或自编结果。实际出门才说去过，外部发帖公开。详细规则：[ABILITY_HELP:outing]。",
     "desk_note": "[NOTE:内容] — 在桌面便笺留一句话。",
     "memory_search": "[MEMORY_SEARCH:查询|选项] — 记忆不足时搜自己的历史；最多5条互补查询，选项可省（relevant/latest/earliest/date=日期/range=开始..结束/detail/history/open=来源ID）。等证据再答，可自然先应一句，勿在闲聊中滥搜。",
     "app_supervision": "[APP_LOCK/APP_TEMP_UNLOCK/APP_UNLOCK/COME_HOME/LOOK_AT_ME/DEVICE_*] — 手机应用监管与唤回；使用前拉开抽屉看完整参数。",
@@ -777,7 +777,7 @@ def mcp_chat_ability_text(user_name: str, actor: str) -> str:
     """这位 AI 能去的地方。没有地方、线路不支持就是空串，不注入。"""
     import mcp_outings
     try:
-        places = mcp_outings.places_for(actor, autonomy_only=False)
+        places = mcp_outings.service_places_for(actor)
         if not places or not mcp_outings.tool_model_for(actor):
             return ""
     except Exception:

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 
 import mcp_outings
 import mcp_policy
+import mcp_service_catalog as service_catalog
 from config import BASE_DIR
 
 router = APIRouter()
@@ -166,7 +167,7 @@ def start_outing(actor: str, name: str, purpose: str, source: str, reply_room: s
     async def run():
         try:
             result = await go_out(actor, name, purpose, source=source, reply_room=reply_room)
-            if source == "chat" and not result.get("ok"):
+            if source in ("chat", "page") and not result.get("ok"):
                 await _tell_she_did_not_make_it(actor, name, result.get("error") or "", reply_room)
         finally:
             _running.discard(key)
@@ -209,16 +210,20 @@ async def process_outing_commands(text: str, actor: str, *, allowed: bool = True
 def _begin_outing(actor: str, wanted: str, purpose: str, reply_room: str = "") -> str:
     import autonomy
     label = autonomy._actor_label(actor)
-    def same(name) -> str:
-        return " ".join(str(name or "").split()).lower()
-    place = next((p["name"] for p in mcp_outings.places_for(actor, autonomy_only=False) if same(p["name"]) == same(wanted)), "")
-    if not place:
+    server, state = mcp_outings.resolve_service(actor, wanted)
+    if not server:
+        if state == "ambiguous":
+            return f"{label}想去「{wanted[:40]}」，但有多个可用账号，需要先在工具管理中确认"
+        if state == "disabled":
+            return f"{label}想去「{wanted[:40]}」，但自己的可用账号未启用"
         return f"{label}想出门，但不认识「{wanted[:40]}」这个地方"
+    place = server["name"]
+    display = service_catalog.service_name(server)
     if not mcp_outings.tool_model_for(actor):
         return f"{label}想去「{place}」，但还没有能出门的模型"
     if not start_outing(actor, place, purpose[:200], "chat", reply_room):
         return f"{label}已经在外面了，这次没去「{place}」"
-    return f"🚪 {label}去「{place}」了，回来会在{'这里' if reply_room else '私聊里'}讲"
+    return f"🚪 {label}去「{display}」了，回来会在{'这里' if reply_room else '私聊里'}讲"
 
 
 @router.post("/api/mcp-tools/{name}/outing")
@@ -232,5 +237,43 @@ async def api_outing(name: str, request: Request):
     if not mcp_outings.tool_model_for(actor):
         raise HTTPException(400, "这位 AI 还没有能出门的模型（相遇卡里选一条线路）")
     if not start_outing(actor, name, str(data.get("purpose") or "")[:200], "page"):
+        raise HTTPException(409, "TA 已经在外面了")
+    return {"started": True}
+
+
+@router.get("/api/mcp-services")
+async def api_services():
+    """Owner-facing service directory; never returns URLs, credentials or other account secrets."""
+    actors = _actors_info()
+    servers = mcp_outings._cfg()["servers"]
+    services = []
+    for label, rows in service_catalog.groups(servers).values():
+        members = []
+        for actor in actors:
+            aid = actor["id"]
+            server, state = service_catalog.select(rows, aid)
+            if state == "ready" and not actor["tool_model"]:
+                state = "no_model"
+            busy = aid in _out_now or any(k[0] == aid for k in _running)
+            members.append({"id": aid, "name": actor["name"], "state": state,
+                            "scope": ("personal" if set(server.get("actors") or []) == {aid} else "shared") if server else None,
+                            "busy": busy,
+                            "playing_here": any(k[0] == aid and any(r["name"] == k[1] for r in rows) for k in _running)})
+        services.append({"name": label, "members": members})
+    return {"services": services}
+
+
+@router.post("/api/mcp-services/{service}/outing")
+async def api_service_outing(service: str, request: Request):
+    data = await _body(request)
+    actor = str(data.get("actor") or "")
+    if actor not in {a["id"] for a in _actors_info()}:
+        raise HTTPException(400, "没有这位 AI")
+    server, state = mcp_outings.resolve_service(actor, service, legacy=False)
+    if not server:
+        raise HTTPException(400, {"missing":"没有可用账号","disabled":"账号未启用","ambiguous":"多个账号，需要先确认"}.get(state,"服务不可用"))
+    if not mcp_outings.tool_model_for(actor):
+        raise HTTPException(400, "这位 AI 还没有能出门的模型")
+    if not start_outing(actor, server["name"], str(data.get("purpose") or "")[:200], "page"):
         raise HTTPException(409, "TA 已经在外面了")
     return {"started": True}
