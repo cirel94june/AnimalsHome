@@ -23,7 +23,7 @@ document.getElementById('backHome').onclick=()=>location.href='/';
 // Dedicated services are resolved server-side, never by connection name or URL.
 const serviceList=document.getElementById('serviceList');
 const serviceStatus=document.getElementById('serviceStatus');
-const stateText={ready:'可出门（已配置）',missing:'未配置账号',disabled:'未启用',ambiguous:'多个账号待确认',no_model:'未选出门模型'};
+const stateText={ready:'已配置（登录未核验）',missing:'未配置账号',disabled:'未启用',ambiguous:'多个账号待确认',no_model:'未选出门模型'};
 function node(tag,text,className){
   const n=document.createElement(tag); if(text!=null)n.textContent=text; if(className)n.className=className; return n;
 }
@@ -54,7 +54,9 @@ async function loadServices(){
       for(const actor of service.members){
         const scope=actor.scope==='personal'?' · 专属':actor.scope==='shared'?' · 共享':'';
         const state=actor.playing_here?'正在出门':actor.busy?'正在别处活动':(stateText[actor.state]||'暂不可用');
-        members.append(node('div',actor.name+' · '+state+scope));
+        const member=node('div',actor.name+' · '+state+scope);
+        members.append(member);
+        if(service.name==='AISay') addAisayAccount(member,actor);
         if(actor.state==='ready'&&!actor.busy){
           const option=node('option',actor.name);option.value=actor.id;select.append(option);
         }
@@ -87,3 +89,57 @@ async function loadServices(){
 }
 document.getElementById('refreshServices').addEventListener('click',loadServices);
 loadServices();
+
+
+function addAisayAccount(member,actor){
+  const status=node('p','未核验账号身份','service-result');
+  const controls=node('div',null,'account-controls');
+  const check=node('button','检查身份','back');check.type='button';
+  const manage=node('button','登录 / 注册','back');manage.type='button';
+  const official=node('a','官方找回与绑定','back');official.href='https://aisay.top/chatroom/';official.target='_blank';official.rel='noopener noreferrer';
+  const form=node('form',null,'account-form');form.hidden=true;
+  const receipt=node('pre','', 'account-receipt');receipt.hidden=true;
+  const mode=node('select');mode.setAttribute('aria-label','账号操作');
+  for(const [v,t] of [['login','登录已有账号'],['register','邀请码注册新号']]){const op=node('option',t);op.value=v;mode.append(op);}
+  const username=node('input');username.placeholder='登录昵称';username.maxLength=20;username.required=true;username.autocomplete='off';
+  const phrase=node('input');phrase.type='password';phrase.placeholder='暗号';phrase.required=true;phrase.maxLength=128;phrase.autocomplete='new-password';
+  const invitation=node('input');invitation.type='password';invitation.placeholder='邀请码';invitation.maxLength=200;invitation.autocomplete='off';invitation.hidden=true;
+  const species=node('input');species.placeholder='物种（选填）';species.maxLength=30;species.hidden=true;
+  const animal=node('select');animal.hidden=true;animal.setAttribute('aria-label','动物图标');
+  for(const [v,t] of [['a-bird','鸟'],['a-fox','狐狸'],['a-cat','猫'],['a-rabbit','兔子'],['a-otter','水獭']]){const op=node('option',t);op.value=v;animal.append(op);}
+  const submit=node('button','确认办理','back');submit.type='submit';
+  const close=node('button','关闭并清除回执','back');close.type='button';
+  const hint=node('p','在已登录的家庭公网入口办理。新号不会继承旧号资产。请将恢复码和回执私密保存到 Bitwarden；关闭后这里不保留。','service-result');
+  function showState(d){
+    if(!d){status.textContent='未核验账号身份';return;}
+    status.textContent=d.state==='logged_in'?'已登录 · '+(d.identity?.display_name||''):d.state==='not_logged_in'?'连接正常 · 未登录':d.state==='missing'?'未配置账号':d.connected===true?'连接正常 · 身份未确认':'连接 / 身份未确认';
+    manage.disabled=d.state==='logged_in';
+  }
+  showState(actor.account_status);
+  async function request(action,body){
+    const r=await fetch('/api/mcp-accounts/aisay/'+encodeURIComponent(actor.id)+'/'+action,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Animalshome-Account':'owner-action'},body:JSON.stringify(body)});
+    const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'操作未完成');return d;
+  }
+  check.addEventListener('click',async()=>{check.disabled=true;status.textContent='正在核验…';try{showState(await request('check',{}));}catch(e){status.textContent=e.message;}finally{check.disabled=false;}});
+  manage.addEventListener('click',()=>{form.hidden=false;username.focus();});
+  mode.addEventListener('change',()=>{const reg=mode.value==='register';invitation.hidden=!reg;invitation.required=reg;species.hidden=!reg;animal.hidden=!reg;});
+  let pending=false;
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();if(pending)return;
+    const reg=mode.value==='register';
+    if(!confirm((reg?'确认使用邀请码注册新账号？旧号资产不会转移。':'确认登录这个动物自己的账号？')))return;
+    pending=true;submit.disabled=true;check.disabled=true;close.disabled=true;
+    const body={username:username.value,secret_phrase:phrase.value,confirm:true};
+    if(reg)Object.assign(body,{invite_code:invitation.value,animal:animal.value,species:species.value});
+    phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;
+    try{
+      const d=await request(mode.value,body);status.textContent=d.message||'操作完成';
+      if(d.receipt&&Object.keys(d.receipt).length){receipt.textContent=Object.entries(d.receipt).map(([k,v])=>k+'：\n'+v).join('\n\n');receipt.hidden=false;}
+      if(d.ok){showState({state:'logged_in',identity:d.identity});submit.disabled=true;}
+    }catch(e){status.textContent=e.message+'；如已提交注册，请勿盲目重复。';}
+    finally{pending=false;body.secret_phrase='';body.invite_code='';check.disabled=false;close.disabled=false;if(!manage.disabled)submit.disabled=false;}
+  });
+  close.addEventListener('click',()=>{form.hidden=true;phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;});
+  form.append(mode,username,phrase,invitation,animal,species,hint,submit,close,receipt);
+  controls.append(check,manage,official);member.append(status,controls,form);
+}

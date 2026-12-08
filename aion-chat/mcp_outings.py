@@ -13,6 +13,7 @@ MCP 工具：小猫自己接的外部 MCP（论坛、游戏、旅行、浏览器
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -85,6 +86,7 @@ def redact_everything(text: Any) -> str:
 
 
 _previous_record_factory = logging.getLogRecordFactory()
+_extra_log_secrets = contextvars.ContextVar("mcp_extra_log_secrets", default=())
 _log_state = threading.local()  # 每个线程自己一份：全局标记会让别的线程趁机漏过去（狐狸 527e7ca High）
 
 
@@ -95,7 +97,7 @@ def _redacting_record_factory(*args, **kwargs):
     reentered = getattr(_log_state, "busy", False)
     _log_state.busy = True
     try:
-        secrets = _secret_cache[1] if reentered else _all_secrets()
+        secrets = sorted(set(_extra_log_secrets.get()) | set(_secret_cache[1] if reentered else _all_secrets()), key=len, reverse=True)
         if secrets:
             message = record.getMessage()
             clean = mcp_policy.redact_with(secrets, message)

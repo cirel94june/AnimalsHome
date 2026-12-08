@@ -6,7 +6,7 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 import mcp_outings
 import mcp_policy
@@ -247,6 +247,7 @@ async def api_outing(name: str, request: Request):
 @router.get("/api/mcp-services")
 async def api_services():
     """Owner-facing service directory; never returns URLs, credentials or other account secrets."""
+    import aisay_accounts
     actors = _actors_info()
     servers = mcp_outings._cfg()["servers"]
     services = []
@@ -258,7 +259,9 @@ async def api_services():
             if state == "ready" and not actor["tool_model"]:
                 state = "no_model"
             busy = aid in _out_now or any(k[0] == aid for k in _running)
+            identity = aisay_accounts.cached_status(aid) if label=="AISay" else None
             members.append({"id": aid, "name": actor["name"], "state": state,
+                            "account_status": identity,
                             "scope": ("personal" if set(server.get("actors") or []) == {aid} else "shared") if server else None,
                             "busy": busy,
                             "playing_here": any(r["name"] == _active_places.get(aid) for r in rows) or any(k[0] == aid and any(r["name"] == k[1] for r in rows) for k in _running)})
@@ -281,3 +284,54 @@ async def api_service_outing(service: str, request: Request):
     if not start_outing(actor, server["name"], str(data.get("purpose") or "")[:200], "page"):
         raise HTTPException(409, "TA 已经在外面了")
     return {"started": True}
+
+
+def _account_request(request: Request):
+    # Require explicit same-origin browser action; no chat/agent or borrowed-tool route.
+    if request.headers.get("x-animalshome-account") != "owner-action":
+        raise HTTPException(403,"请从娱乐室账号页面操作")
+    origin=request.headers.get("origin","")
+    if origin and origin not in ("https://"+request.headers.get("host",""),"http://"+request.headers.get("host","")):
+        raise HTTPException(403,"请求来源不正确")
+    if request.headers.get("sec-fetch-site") not in (None,"same-origin"):
+        raise HTTPException(403,"请求来源不正确")
+
+
+async def _account_owner(request: Request):
+    # Actual credential changes require the verified owner-only Cloudflare
+    # application, not merely a localhost call or a device tracking cookie.
+    import cf_access
+    cfg=cf_access.settings()
+    headers=dict(request.headers)
+    if not cfg or headers.get("origin")!="https://"+cfg["host"] or headers.get("host","").split(":")[0].lower()!=cfg["host"]:
+        raise HTTPException(403,"请从已登录的家庭公网入口办理账号")
+    token=cf_access._token_from(headers)
+    claims=await cf_access.verify_claims(token,cfg) if token else None
+    if not claims or not claims.get("email") or cf_access.is_service_token(claims):
+        raise HTTPException(403,"请先登录家庭主人入口")
+
+
+@router.post("/api/mcp-accounts/aisay/{actor}/check")
+async def api_aisay_check(actor: str, request: Request):
+    import aisay_accounts
+    _account_request(request)
+    try:
+        result=await aisay_accounts.check(actor)
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except aisay_accounts.AccountError as error:
+        raise HTTPException(400,str(error))
+
+
+@router.post("/api/mcp-accounts/aisay/{actor}/{action}")
+async def api_aisay_authorize(actor: str, action: str, request: Request):
+    import aisay_accounts
+    _account_request(request)
+    await _account_owner(request)
+    if actor in _out_now or any(k[0]==actor for k in _running):
+        raise HTTPException(409,"TA 正在外面，回来后再办理账号")
+    data=await _body(request)
+    try:
+        result=await aisay_accounts.authorize(actor,action,data)
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except aisay_accounts.AccountError as error:
+        raise HTTPException(400,str(error))
