@@ -19,7 +19,12 @@ def known_service(url):
 
 
 def service_name(server):
-    return str(server.get("service_name") or known_service(server.get("url")) or server["name"]).strip()
+    label = str(server.get("service_name") or known_service(server.get("url")) or server["name"]).strip()
+    # Do not merge an unrelated legacy connection just because its old name
+    # collides with a known service. Owner can still manage its exact connection.
+    if normalize(label) in {normalize(v) for v in KNOWN_SERVICES.values()} and normalize(label) != normalize(known_service(server.get("url"))):
+        return label + "-独立连接"
+    return label
 
 
 def groups(servers):

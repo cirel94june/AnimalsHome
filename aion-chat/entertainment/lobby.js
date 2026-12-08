@@ -34,8 +34,16 @@ async function loadServices(){
   try{
     const r=await fetch('/api/mcp-services',{cache:'no-store'});
     if(!r.ok)throw Error('目录读取失败');
-    const {services}=await r.json();
+    const {services,recent=[]}=await r.json();
     serviceList.replaceChildren();
+    const recentList=document.getElementById('recentServiceVisits');
+    recentList.replaceChildren();
+    const names=new Map(services.flatMap(s=>s.members.map(a=>[a.id,a.name])));
+    for(const visit of recent){
+      const label=visit.status==='ok'?'已回来':visit.status==='failed'?'未成功':'已中断';
+      recentList.append(node('div',(names.get(visit.actor)||visit.actor)+' · '+visit.service+' · '+label+' · '+new Date(visit.at*1000).toLocaleString(),'saved-match'));
+    }
+    document.getElementById('recentServices').hidden=!recent.length;
     serviceStatus.textContent=services.length?'按动物自己的账号出门，连接状态以实际执行回执为准。':'还没有接入外部服务。';
     for(const service of services){
       const card=node('article',null,'service-card');
@@ -70,7 +78,9 @@ async function loadServices(){
       }
       form.addEventListener('submit',e=>{e.preventDefault();launch(purpose.value.trim());});
       resume.addEventListener('click',()=>launch('查看自己账号里上次游戏的存档；如有可继续的存档就继续，没有则如实告诉我，不新建或覆盖存档。'));
-      form.append(select,purpose,go,resume);card.append(form,result);serviceList.append(card);
+      form.append(select,purpose,go);
+      if(service.name==='4399')form.append(resume);
+      card.append(form,result);serviceList.append(card);
     }
   }catch{serviceStatus.textContent='服务目录暂时不可用，可稍后刷新或到工具管理查看。';}
   finally{loadingServices=false;}

@@ -18,6 +18,7 @@ log = logging.getLogger("mcp_tools")
 _running: set[tuple[str, str]] = set()
 _out_now: set[str] = set()  # 正在外面的 AI：页面、聊天、自主活动共用
 _tasks: set[asyncio.Task] = set()
+_active_places: dict[str, str] = {}
 
 
 def _actors_info() -> list[dict]:
@@ -109,6 +110,7 @@ async def go_out(actor: str, name: str, purpose: str = "", source: str = "auto",
     if actor in _out_now:
         return {"ok": False, "error": "TA 已经在外面了"}
     _out_now.add(actor)
+    _active_places[actor] = name
     trip = mcp_outings.trip_started(actor, name, source)
     try:
         extra = {"wake": wake} if wake else {}  # 平常出门的调用形状不变
@@ -120,6 +122,7 @@ async def go_out(actor: str, name: str, purpose: str = "", source: str = "auto",
         raise
     finally:
         _out_now.discard(actor)
+        _active_places.pop(actor, None)
 
 
 async def _say_it(actor: str, text: str, reply_room: str) -> dict | None:
@@ -258,9 +261,10 @@ async def api_services():
             members.append({"id": aid, "name": actor["name"], "state": state,
                             "scope": ("personal" if set(server.get("actors") or []) == {aid} else "shared") if server else None,
                             "busy": busy,
-                            "playing_here": any(k[0] == aid and any(r["name"] == k[1] for r in rows) for k in _running)})
+                            "playing_here": any(r["name"] == _active_places.get(aid) for r in rows) or any(k[0] == aid and any(r["name"] == k[1] for r in rows) for k in _running)})
         services.append({"name": label, "members": members})
-    return {"services": services}
+    return {"services": services,
+            "recent": mcp_outings.recent_service_trips(servers, {a["id"] for a in actors})}
 
 
 @router.post("/api/mcp-services/{service}/outing")

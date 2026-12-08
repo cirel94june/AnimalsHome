@@ -25,7 +25,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libportaudio2
           grep -Evi '^(pywin32|pyncm)([=<>!~]|$)' requirements.txt > "$RUNNER_TEMP/requirements-linux.txt"
-          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" "mcp==1.30.0" pytest
+          python -m pip install -r "$RUNNER_TEMP/requirements-linux.txt" "mcp==1.30.0" pytest playwright
+          python -m playwright install --with-deps chromium
       - name: Run synthetic MCP discovery regressions
         run: |
-          python -c 'from scripts.ci_group_regression import install_music_stub; install_music_stub(); import pytest; raise SystemExit(pytest.main(["-q", "test_mcp_discovery.py", "test_mcp_chat_outing.py", "test_mcp_outings.py", "test_seat_abilities.py"]))'
+          python -c 'from scripts.ci_group_regression import install_music_stub; install_music_stub(); import pytest; raise SystemExit(pytest.main(["-q", "test_mcp_discovery.py", "test_mcp_chat_outing.py", "test_mcp_outings.py", "test_seat_abilities.py", "test_mcp_services.py", "test_account_opening.py", "test_mcp_policy.py"]))'
+      - name: Check entertainment lobby
+        run: |
+          node --check entertainment/lobby.js
+          python -m pytest -q test_entertainment_services_browser.py

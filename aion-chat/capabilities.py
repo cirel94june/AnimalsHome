@@ -569,7 +569,7 @@ def compact_ability_texts(abilities: list[str]) -> list[str]:
                 out.append(_COMPACT_ABILITY_TEXT[key])
         else:
             out.append(text)
-    if seen_help:
+    if seen_help and not any(t.startswith("[ABILITY_HELP:能力名]") for t in out):
         out.append("[ABILITY_HELP:能力名] — 只有短目录不够执行复杂能力时才用；系统会把该能力的完整说明作为下一条内部上下文交给你。")
     return out
 

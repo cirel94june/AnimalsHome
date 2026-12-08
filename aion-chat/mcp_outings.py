@@ -154,7 +154,7 @@ def parse_headers(text: str) -> dict[str, str]:
 
 
 def save_tool(data: dict[str, Any], *, original_name: str = "") -> dict[str, Any]:
-    name = str(data.get("name") or "").strip()
+    name = str(data.get("name") or original_name or "").strip()
     url = str(data.get("url") or "").strip()
     srv_type = str(data.get("type") or "http").strip()
     if not re.fullmatch(r"https?://\S+", url):
@@ -269,6 +269,26 @@ def _trips_db():
                  " source TEXT, started_at REAL, finished_at REAL, status TEXT, calls INTEGER, writes INTEGER,"
                  " plays INTEGER, refused INTEGER, unclassified TEXT)")
     return conn
+
+
+def recent_service_trips(servers: list[dict], actor_ids: set[str]) -> list[dict]:
+    """Existing visit receipts only; no message text and no external queries."""
+    import sqlite3
+    from config import DATA_DIR
+    from contextlib import closing
+    names = {r["name"]: label for label, rows in service_catalog.groups(servers).values() for r in rows}
+    permitted = {r["name"]: r for r in servers if r["name"] in names}
+    path = DATA_DIR / "mcp_trips.db"
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+            rows = db.execute("SELECT actor,place,finished_at,status FROM trips WHERE status IN ('ok','failed','cancelled') AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 50").fetchall()
+        return [{"actor":actor,"service":names[place],"at":at,"status":status}
+                for actor,place,at,status in rows
+                if actor in actor_ids and place in names and service_catalog.allowed(permitted[place],actor)][:12]
+    except (OSError, sqlite3.Error):
+        return []
 
 
 def trip_started(actor: str, place: str, source: str) -> int | None:
