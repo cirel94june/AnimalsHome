@@ -100,7 +100,8 @@ async def _call(server, command, args):
 
 
 def _identity(d):
-    # Verified compact whoami contract: {ok:true, account:{id,display_name}}.
+    # Verified full whoami contract: account contains id/name/display_name/type;
+    # owner is a separate object when a human is bound.
     a=d.get("account")
     if d.get("ok") is not True or not isinstance(a,dict):
         return None
@@ -110,7 +111,17 @@ def _identity(d):
         return None
     if not isinstance(name,str) or not name.strip() or len(name)>80 or any(ord(c)<32 for c in name):
         return None
-    return {"id":str(aid),"display_name":name}
+    login=a.get("name")
+    if not isinstance(login,str) or not login.strip() or len(login)>80 or any(ord(c)<32 for c in login):
+        return None
+    if a.get("type") not in ("ai","human"):
+        return None
+    owner=d.get("owner")
+    owner_name=owner.get("display_name") if isinstance(owner,dict) and owner.get("type")=="human" else None
+    if not isinstance(owner_name,str) or len(owner_name)>80 or any(ord(c)<32 for c in owner_name):
+        owner_name=None
+    return {"id":str(aid),"display_name":name,"name":login,"type":a["type"],
+            "owner_display_name":owner_name,"owner_bound":bool(isinstance(owner,dict) and owner.get("id") and owner.get("type")=="human")}
 
 
 def _not_logged_in(d):
@@ -125,12 +136,12 @@ async def _inspect(server):
     if not _official_url(server.get("url")):
         return {"state":"unsupported","connected":False}
     try:
-        d,failed=await _call(server,"account.whoami",{"response_mode":"compact"})
+        d,failed=await _call(server,"account.whoami",{})
     except Exception:
         return {"state":"unverified","connected":None}
     identity=_identity(d) if not failed else None
     if identity:
-        return {"state":"logged_in","connected":True,"identity":identity}
+        return {"state":"logged_in" if identity["type"]=="ai" else "human_account","connected":True,"identity":identity}
     if _not_logged_in(d):
         return {"state":"not_logged_in","connected":True}
     return {"state":"unverified","connected":True}
@@ -247,19 +258,21 @@ async def _authorize(actor, action, data):
             return {"ok":False,"message":"AISay 已返回开户/登录回执，但专属连接地址未通过校验；请保存回执，不要重复注册。","receipt":receipt}
         candidate={"name":name,"url":url,"type":"http","headers":{}}
         verified=await _inspect(candidate)
-        if verified["state"]!="logged_in":
+        if verified["state"]!="logged_in" or verified.get("identity",{}).get("name")!=username:
             return {"ok":False,"message":"已取得回执，但新连接身份未能验证；原连接未改动，请保存回执。","receipt":receipt}
         # Prevent exact connection reuse and known account identity reuse across actors.
         # Check other AISay dedicated connections only; no models.
         for other in mcp_outings._cfg()["servers"]:
             if other["name"]==name or catalog.known_service(other.get("url"))!="AISay":
                 continue
-            if other.get("url")==url or str(other.get("aisay_account_id") or "")==verified["identity"]["id"]:
+            if other.get("url")==url:
                 return {"ok":False,"message":"该连接已归属其他入口，未替换。","receipt":receipt}
             if other.get("actors") and other.get("enabled",True):
                 other_state=await _inspect(other)
                 if other_state.get("identity",{}).get("id")==verified["identity"]["id"]:
                     return {"ok":False,"message":"该账号已归属另一个连接，未替换。","receipt":receipt}
+                if other_state["state"] not in ("logged_in","human_account","not_logged_in","missing"):
+                    return {"ok":False,"message":"其他专属账号的身份暂不能确认，为避免串号未替换；请先检查其他账号并保存回执。","receipt":receipt}
         if _snapshot(actor)!=old or (not old and mcp_outings._server(name)):
             return {"ok":False,"message":"本地连接已改变，未替换；请保存回执。","receipt":receipt}
         # Preserve original flags and connection name, never silently widen privileges.

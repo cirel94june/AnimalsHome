@@ -18,7 +18,7 @@ NEW=GUEST+"?token=synthetic_new_token"
 SECRET="SYNTHETIC_PHRASE"
 INVITE="SYNTHETIC_INVITE"
 RECOVERY="SYNTHETIC_RECOVERY"
-OK={"ok":True,"account":{"id":"new-id","display_name":"新鸟"}}
+OK={"ok":True,"account":{"id":"new-id","name":"新鸟","display_name":"新鸟","type":"ai"},"owner":{"id":"owner-id","display_name":"主人","type":"human"}}
 NOT={"error":"not_logged_in","hint":"请登录"}
 
 
@@ -51,7 +51,7 @@ def test_read_only_identity_and_cache(account):
     assert d=={"state":"not_logged_in","connected":True}
     assert aa.cached_status("aion")==d
     assert mo._cfg()==before
-    assert account==[("旧小克AISay","account.whoami",{"response_mode":"compact"})]
+    assert account==[("旧小克AISay","account.whoami",{})]
     assert asyncio.run(aa.check("connor"))["state"]=="missing"
 
 
@@ -168,3 +168,24 @@ def test_invalid_form_not_echoed(account,monkeypatch):
     with pytest.raises(aa.AccountError) as e:
         asyncio.run(aa.authorize("aion","register",form(secret_phrase=SECRET*100)))
     assert SECRET not in str(e.value) and not account
+
+
+
+def test_full_identity_shows_only_safe_owner_fields(account,monkeypatch):
+    result={**OK,"token":"DO_NOT_SHOW","owner":{"id":"owner-id","name":"OWNER_LOGIN","display_name":"主人","type":"human","token":"OWNER_TOKEN"}}
+    monkeypatch.setattr(aa,"_call",AsyncMock(return_value=(result,False)))
+    d=asyncio.run(aa.check("aion"))
+    assert d["identity"]["owner_bound"] and d["identity"]["owner_display_name"]=="主人"
+    assert d["identity"]["name"]=="新鸟"
+    assert all(x not in json.dumps(d) for x in ("DO_NOT_SHOW","OWNER_TOKEN","OWNER_LOGIN","owner-id"))
+
+
+def test_human_or_different_login_never_installed(account,monkeypatch):
+    original=aa._call
+    for changes in ({"type":"human"},{"name":"另外的账号"}):
+        async def call(s,c,a):
+            if s["url"]==NEW:return {"ok":True,"account":{**OK["account"],**changes}},False
+            return await original(s,c,a)
+        monkeypatch.setattr(aa,"_call",call)
+        assert not asyncio.run(aa.authorize("aion","register",form()))["ok"]
+        assert mo._server("旧小克AISay")["url"]==GUEST
