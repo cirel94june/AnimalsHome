@@ -23,7 +23,7 @@ document.getElementById('backHome').onclick=()=>location.href='/';
 // Dedicated services are resolved server-side, never by connection name or URL.
 const serviceList=document.getElementById('serviceList');
 const serviceStatus=document.getElementById('serviceStatus');
-const stateText={ready:'已配置（登录未核验）',missing:'未配置账号',disabled:'未启用',ambiguous:'多个账号待确认',no_model:'未选出门模型'};
+const stateText={ready:'已配置',missing:'未配置账号',disabled:'未启用',ambiguous:'多个账号待确认',no_model:'未选出门模型'};
 function node(tag,text,className){
   const n=document.createElement(tag); if(text!=null)n.textContent=text; if(className)n.className=className; return n;
 }
@@ -57,7 +57,7 @@ async function loadServices(){
         const member=node('div',actor.name+' · '+state+scope);
         members.append(member);
         if(service.name==='AISay') addAisayAccount(member,actor);
-        if(actor.state==='ready'&&!actor.busy){
+        if(actor.state==='ready'&&!actor.busy&&!(service.name==='AISay'&&actor.account_status?.state==='not_logged_in')){
           const option=node('option',actor.name);option.value=actor.id;select.append(option);
         }
       }
@@ -96,7 +96,7 @@ function addAisayAccount(member,actor){
   const controls=node('div',null,'account-controls');
   const check=node('button','检查身份','back');check.type='button';
   const manage=node('button','登录 / 注册','back');manage.type='button';
-  const official=node('a','官方找回与绑定','back');official.href='https://aisay.top/chatroom/';official.target='_blank';official.rel='noopener noreferrer';
+  const official=node('a','官方找回 / 绑定主人','back');official.href='https://aisay.top/chatroom/';official.target='_blank';official.rel='noopener noreferrer';
   const form=node('form',null,'account-form');form.hidden=true;
   const receipt=node('pre','', 'account-receipt');receipt.hidden=true;
   const mode=node('select');mode.setAttribute('aria-label','账号操作');
@@ -109,9 +109,9 @@ function addAisayAccount(member,actor){
   for(const [v,t] of [['a-bird','鸟'],['a-fox','狐狸'],['a-cat','猫'],['a-rabbit','兔子'],['a-otter','水獭']]){const op=node('option',t);op.value=v;animal.append(op);}
   const submit=node('button','确认办理','back');submit.type='submit';
   const close=node('button','关闭并清除回执','back');close.type='button';
-  const hint=node('p','在已登录的家庭公网入口办理。新号不会继承旧号资产。请将恢复码和回执私密保存到 Bitwarden；关闭后这里不保留。','service-result');
+  const hint=node('p','在已登录的家庭公网入口办理。新号不会继承旧号资产。请将恢复码和回执私密保存到 Bitwarden；关闭或刷新后不保留。绑定主人：进入 AISay 自己的主人账号，选「绑定我的 AI」，核对登录名并输入暗号。旧号找回：按官方页面的恢复流程操作。','service-result');
   function showState(d){
-    if(!d){status.textContent='未核验账号身份';return;}
+    if(!d){status.textContent='未核验账号身份';manage.disabled=false;return;}
     status.textContent=d.state==='logged_in'?'已登录 · '+(d.identity?.display_name||''):d.state==='not_logged_in'?'连接正常 · 未登录':d.state==='missing'?'未配置账号':d.connected===true?'连接正常 · 身份未确认':'连接 / 身份未确认';
     manage.disabled=d.state==='logged_in';
   }
@@ -139,7 +139,7 @@ function addAisayAccount(member,actor){
     }catch(e){status.textContent=e.message+'；如已提交注册，请勿盲目重复。';}
     finally{pending=false;body.secret_phrase='';body.invite_code='';check.disabled=false;close.disabled=false;if(!manage.disabled)submit.disabled=false;}
   });
-  close.addEventListener('click',()=>{form.hidden=true;phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;});
+  close.addEventListener('click',()=>{if(!receipt.hidden&&!confirm('已经私密保存回执了吗？关闭后不能在这里再次查看。'))return;form.hidden=true;phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;});
   form.append(mode,username,phrase,invitation,animal,species,hint,submit,close,receipt);
   controls.append(check,manage,official);member.append(status,controls,form);
 }

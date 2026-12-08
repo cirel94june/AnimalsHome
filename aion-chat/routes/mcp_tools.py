@@ -107,6 +107,9 @@ async def go_out(actor: str, name: str, purpose: str = "", source: str = "auto",
                  wake: str = "") -> dict:
     """出门逛一趟：见闻发到 TA 的私聊（群里叫去的回那个群），并记一条自主活动日志。
     页面、聊天、自主活动都走这里：同一位 AI 同时只能出门一趟，锁放在这一层。"""
+    import aisay_accounts
+    if aisay_accounts.is_managing(actor):
+        return {"ok": False, "error": "TA 正在办理账号"}
     if actor in _out_now:
         return {"ok": False, "error": "TA 已经在外面了"}
     _out_now.add(actor)
@@ -162,7 +165,8 @@ async def _go_out(actor: str, name: str, purpose: str, reply_room: str = "", *, 
 
 def start_outing(actor: str, name: str, purpose: str, source: str, reply_room: str = "") -> bool:
     """放到后台去，不占着聊天。TA 已经在外面就返回 False。"""
-    if actor in _out_now or any(key[0] == actor for key in _running):
+    import aisay_accounts
+    if aisay_accounts.is_managing(actor) or actor in _out_now or any(key[0] == actor for key in _running):
         return False
     key = (actor, name)
     _running.add(key)

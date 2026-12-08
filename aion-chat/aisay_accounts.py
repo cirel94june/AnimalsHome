@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
-from urllib.parse import urlsplit
+import hashlib
+import time
+from urllib.parse import urlsplit, quote, quote_plus
 from contextlib import contextmanager
 
 import mcp_outings
@@ -17,7 +18,10 @@ GUEST_URL = "https://aisay.top/chatroom/mcp"
 GUEST = {"name":"AISay开户","url":GUEST_URL,"type":"http","headers":{}}
 _locks: dict[str, asyncio.Lock] = {}
 # No persistent identity/secret cache. Never trust a stale check as authentication.
-_status: dict[str, tuple[dict, dict]] = {}
+_status: dict[str, tuple[str, float, dict]] = {}
+_mutation_lock = asyncio.Lock()
+_managing: set[str] = set()
+_STATUS_TTL = 300
 _MAX_RECEIPT = 16000
 
 
@@ -66,6 +70,7 @@ def _protect(*values):
     for v in values:
         if isinstance(v,str) and v:
             secrets.update(mcp_policy.known_secrets({"url":v}) if v.startswith("https://") else [v])
+            secrets.update((quote(v,safe=""),quote_plus(v),json.dumps(v,ensure_ascii=True)[1:-1],json.dumps(v,ensure_ascii=False)[1:-1]))
     token=mcp_outings._extra_log_secrets.set(tuple(sorted(secrets,key=len,reverse=True)))
     try:
         yield
@@ -131,6 +136,14 @@ async def _inspect(server):
     return {"state":"unverified","connected":True}
 
 
+def _fingerprint(server):
+    return hashlib.sha256(json.dumps(server,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def is_managing(actor):
+    return actor in _managing
+
+
 def cached_status(actor):
     record=_status.get(actor)
     if not record:
@@ -139,7 +152,11 @@ def cached_status(actor):
         current=_snapshot(actor)
     except AccountError:
         return None
-    return record[1] if current==record[0] else None
+    return record[2] if _fingerprint(current)==record[0] and time.monotonic()-record[1]<_STATUS_TTL else None
+
+
+def _remember(actor, server, result):
+    _status[actor]=(_fingerprint(server),time.monotonic(),result)
 
 
 async def check(actor):
@@ -154,7 +171,7 @@ async def check(actor):
         if _snapshot(actor)!=server:
             raise AccountError("连接已改变，请重新检查")
         if server:
-            _status[actor]=(server,result)
+            _remember(actor,server,result)
         return result
 
 
@@ -171,6 +188,19 @@ def _receipt(d):
 
 
 async def authorize(actor, action, data):
+    if not _actor_valid(actor):
+        raise AccountError("没有这位 AI")
+    if _mutation_lock.locked() or actor in _managing:
+        raise AccountError("已有账号办理任务，请勿重复提交")
+    async with _mutation_lock:
+        _managing.add(actor)
+        try:
+            return await _authorize(actor,action,data)
+        finally:
+            _managing.discard(actor)
+
+
+async def _authorize(actor, action, data):
     if not _actor_valid(actor):
         raise AccountError("没有这位 AI")
     if action not in ("login","register") or data.get("confirm") is not True:
@@ -224,7 +254,7 @@ async def authorize(actor, action, data):
         for other in mcp_outings._cfg()["servers"]:
             if other["name"]==name or catalog.known_service(other.get("url"))!="AISay":
                 continue
-            if other.get("url")==url:
+            if other.get("url")==url or str(other.get("aisay_account_id") or "")==verified["identity"]["id"]:
                 return {"ok":False,"message":"该连接已归属其他入口，未替换。","receipt":receipt}
             if other.get("actors") and other.get("enabled",True):
                 other_state=await _inspect(other)
@@ -243,5 +273,5 @@ async def authorize(actor, action, data):
             return {"ok":False,"message":"账号已验证，但本地保存失败；请保留回执，不要重复注册。","receipt":receipt}
         current=_snapshot(actor)
         if current:
-            _status[actor]=(current,verified)
+            _remember(actor,current,verified)
         return {"ok":True,"message":"专属账号已登录并接入","identity":verified["identity"],"receipt":receipt}
