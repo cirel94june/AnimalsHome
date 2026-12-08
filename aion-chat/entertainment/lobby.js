@@ -134,10 +134,13 @@ function addAisayAccount(member,actor){
     if(reg)Object.assign(body,{invite_code:invitation.value,animal:animal.value,species:species.value,display_name:displayName.value});
     phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;
     try{
-      const d=await request(mode.value,body);status.textContent=d.message||'操作完成';
+      const d=await request(mode.value,body);status.textContent=(d.message||'操作完成')+(d.diagnostic?'（'+d.diagnostic+'）':'');
+      if(reg&&!d.ok&&d.outcome==='unknown'){
+        mode.value='login';mode.dispatchEvent(new Event('change'));
+      }
       if(d.receipt&&Object.keys(d.receipt).length){receipt.textContent=Object.entries(d.receipt).map(([k,v])=>k+'：\n'+v).join('\n\n');receipt.hidden=false;}
       if(d.ok){showState({state:'logged_in',identity:d.identity});submit.disabled=true;}
-    }catch(e){status.textContent=e.message+'；如已提交注册，请勿盲目重复。';}
+    }catch(e){status.textContent=e.message+'；如已提交注册，请勿盲目重复。';if(reg){mode.value='login';mode.dispatchEvent(new Event('change'));}}
     finally{pending=false;body.secret_phrase='';body.invite_code='';check.disabled=false;close.disabled=false;if(!manage.disabled)submit.disabled=false;}
   });
   close.addEventListener('click',()=>{if(!receipt.hidden&&!confirm('已经私密保存回执了吗？关闭后不能在这里再次查看。'))return;form.hidden=true;phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;});

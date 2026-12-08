@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import hashlib
 import time
 from urllib.parse import urlsplit, quote, quote_plus
@@ -27,6 +28,98 @@ _MAX_RECEIPT = 16000
 
 class AccountError(Exception):
     pass
+
+
+class AccountCallError(AccountError):
+    """Fixed diagnostic codes only; never includes remote error text or credentials."""
+    def __init__(self, code, submitted):
+        super().__init__(code)
+        self.code=code
+        self.submitted=submitted
+
+
+_log=logging.getLogger(__name__)
+
+
+def _decode_reply(result, *, owner_receipt=False):
+    """Do not concatenate independent MCP text blocks into invalid JSON.
+    Structured output and ordinary JSON text are both supported. Never guess a
+    credential from prose or install a connection from conflicting payloads.
+    """
+    objects=[]
+    plain=[]
+    structured=getattr(result,"structuredContent",None)
+    if isinstance(structured,dict):
+        objects.append(structured)
+    for item in getattr(result,"content",None) or []:
+        raw=getattr(item,"text",None)
+        if not isinstance(raw,str) or not raw.strip():
+            continue
+        try:
+            obj=json.loads(raw)
+        except (ValueError,TypeError):
+            plain.append(raw)
+            continue
+        if isinstance(obj,dict):
+            objects.append(obj)
+        else:
+            plain.append(raw)
+    # Only the documented account fields constitute an account result. A
+    # structured wrapper can coexist with a JSON text result from MCP.
+    candidates=[obj for obj in objects if any(k in obj for k in ("ok","error","account","auto_login_url","display_text","recovery_key"))]
+    merged={}
+    conflict=False
+    for obj in candidates:
+        for key in ("ok","error","account","owner","auto_login_url","display_text","recovery_key"):
+            if key not in obj:
+                continue
+            if key in merged and merged[key]!=obj[key]:
+                conflict=True
+            else:
+                merged[key]=obj[key]
+    failed=bool(getattr(result,"isError",False))
+    if conflict or not candidates:
+        # Owner may need to recover an account whose receipt was not machine-readable.
+        # Only pass bounded private receipt text to the initiating owner, never to
+        # logs, model, identity endpoint, or connection configuration.
+        if owner_receipt:
+            if conflict:
+                # Conflicting credentials must not be used or automatically installed.
+                return {"ok":False,"_diagnostic":"AISAY_RECEIPT_CONFLICT"},True
+            if plain:
+                text="\n\n".join(plain)
+                if len(text)<=_MAX_RECEIPT:
+                    return {"ok":False,"_diagnostic":"AISAY_RECEIPT_FORMAT","unparsed_receipt":text},True
+            return {"ok":False,"_diagnostic":"AISAY_RECEIPT_FORMAT"},True
+        raise AccountCallError("AISAY_RECEIPT_CONFLICT" if conflict else "AISAY_RECEIPT_FORMAT",True)
+    # Distinct text attachments may contain the human-facing registration receipt.
+    if owner_receipt and plain and "display_text" not in merged:
+        extra="\n\n".join(plain)
+        if len(extra)<=_MAX_RECEIPT:
+            merged["display_text"]=extra
+    if owner_receipt and "ok" not in merged and "error" not in merged:
+        merged["_diagnostic"]="AISAY_RECEIPT_FORMAT"
+        return merged,True
+    return merged,failed
+
+
+def _safe_rejection(d):
+    # Only expose recognized categories, not an arbitrary remote error string.
+    error=d.get("error")
+    code=error.get("code") if isinstance(error,dict) else error
+    if not isinstance(code,str):
+        return "AISAY_REJECTED"
+    code=code.strip().casefold()
+    if code in {"invalid_invite","invalid_invite_code","invite_invalid","invite_expired","invite_used","invite_exhausted","invite_required"}:
+        return "AISAY_INVITE"
+    if code in {"name_taken","name_exists","username_taken","username_exists","already_registered","duplicate_name","name_conflict"}:
+        return "AISAY_NAME"
+    if code in {"invalid_credentials","wrong_password","invalid_password","bad_password","login_failed","invalid_secret_phrase"}:
+        return "AISAY_CREDENTIALS"
+    if code in {"rate_limited","rate_limit","too_many_requests"}:
+        return "AISAY_RATE_LIMIT"
+    return "AISAY_REJECTED"
+
 
 
 def _actor_valid(actor):
@@ -83,20 +176,28 @@ async def _call(server, command, args):
         raise AccountError("不支持的账号操作")
     if not _official_url(server.get("url")) or server.get("type","http")!="http":
         raise AccountError("仅支持 AISay 官方 HTTPS 连接")
+    submitted=False
+    result=None
+    owner_receipt=command in ("account.register","account.login")
     with _protect(server["url"], *list((server.get("headers") or {}).values()),
                   *[args.get(k) for k in ("secret_phrase","invite_code")]):
-        async with asyncio.timeout(25):
-            async with mcp_outings._Session(server) as s:
-                if not any(t["function"]["name"]=="cli" for t in s.tools):
-                    raise AccountError("AISay 未提供账号工具")
-                body, failed = await s.call_result("cli", {"command":command,"args":args})
-    try:
-        d=json.loads(body)
-    except (ValueError,TypeError):
-        raise AccountError("AISay 返回格式无法识别，未修改本地连接") from None
-    if not isinstance(d,dict):
-        raise AccountError("AISay 返回格式无法识别，未修改本地连接")
-    return d, failed
+        try:
+            async with asyncio.timeout(25):
+                async with mcp_outings._Session(server) as s:
+                    if not any(t["function"]["name"]=="cli" for t in s.tools):
+                        raise AccountCallError("AISAY_NO_CLI",False)
+                    submitted=True
+                    result=await s.call_raw_result("cli", {"command":command,"args":args})
+        except AccountCallError:
+            raise
+        except Exception as error:
+            if result is None:
+                code=("AISAY_CALL_TIMEOUT" if isinstance(error,TimeoutError) else "AISAY_CALL_TRANSPORT") if submitted else ("AISAY_CONNECT_TIMEOUT" if isinstance(error,TimeoutError) else "AISAY_CONNECT_FAILED")
+                raise AccountCallError(code,submitted) from None
+            # A received receipt remains authoritative even if closing the MCP
+            # transport fails. Do not lose it or retry registration.
+            _log.warning("AISay account result received; transport close failed")
+    return _decode_reply(result,owner_receipt=owner_receipt)
 
 
 def _identity(d):
@@ -194,7 +295,7 @@ def _text(v,maximum,minimum=1):
 
 def _receipt(d):
     # Direct owner-only response, never put in chat, storage or logs.
-    return {k:d[k] for k in ("display_text","auto_login_url","recovery_key")
+    return {k:d[k] for k in ("display_text","auto_login_url","recovery_key","unparsed_receipt")
             if isinstance(d.get(k),str) and 0<len(d[k])<=_MAX_RECEIPT}
 
 
@@ -247,12 +348,28 @@ async def _authorize(actor, action, data):
         # No replay of register/login on errors. Guest never borrows a saved connection.
         try:
             d,failed=await _call(dict(GUEST),"account."+action,args)
+        except AccountCallError as error:
+            _log.warning("AISay account action=%s actor=%s diagnostic=%s submitted=%s",action,actor,error.code,error.submitted)
+            if not error.submitted:
+                return {"ok":False,"message":"AISay 连接未就绪，本次尚未发送账号请求。","diagnostic":error.code,"receipt":{},"outcome":"not_sent"}
+            return {"ok":False,"message":"AISay 已进入账号请求阶段，未收到确定回执。不要重复注册；请先使用同一昵称和暗号登录。","diagnostic":error.code,"receipt":{},"outcome":"unknown"}
         except Exception:
+            _log.warning("AISay account action=%s actor=%s diagnostic=AISAY_UNEXPECTED",action,actor)
             raise AccountError("AISay 未返回确定结果，请勿重复注册；先到官方页面确认账号。") from None
         receipt=_receipt(d)
         if failed or d.get("ok") is not True:
             # Do not echo arbitrary remote error content, which may contain a secret.
-            return {"ok":False,"message":"AISay 未确认成功，请核对昵称、暗号或邀请码；若已开户请先尝试登录。","receipt":receipt}
+            diagnostic=d.get("_diagnostic")
+            if diagnostic not in ("AISAY_RECEIPT_CONFLICT","AISAY_RECEIPT_FORMAT"):
+                diagnostic=_safe_rejection(d)
+            _log.warning("AISay account action=%s actor=%s diagnostic=%s",action,actor,diagnostic)
+            messages={"AISAY_RECEIPT_CONFLICT":"AISay 回执字段不一致，未替换原连接。请先登录确认，不要重复注册。",
+                      "AISAY_RECEIPT_FORMAT":"AISay 回执格式未确认，请私密保存收到的回执，并先登录核对，不要重复注册。",
+                      "AISAY_INVITE":"AISay 拒绝邀请码，请在官方页面核对邀请资格。",
+                      "AISAY_NAME":"AISay 提示昵称冲突；如果刚才注册过，请改用登录。",
+                      "AISAY_CREDENTIALS":"AISay 拒绝登录凭据，请核对昵称和暗号。",
+                      "AISAY_RATE_LIMIT":"AISay 返回频率限制，请勿连续提交。"}
+            return {"ok":False,"message":messages.get(diagnostic,"AISay 未确认成功，请核对昵称、暗号或邀请码；若已开户请先尝试登录。"),"diagnostic":diagnostic,"receipt":receipt,"outcome":"unknown" if diagnostic.startswith("AISAY_RECEIPT_") else "rejected"}
         url=receipt.get("auto_login_url")
         if not _official_url(url,credential=True):
             return {"ok":False,"message":"AISay 已返回开户/登录回执，但专属连接地址未通过校验；请保存回执，不要重复注册。","receipt":receipt}

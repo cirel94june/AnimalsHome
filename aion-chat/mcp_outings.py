@@ -635,7 +635,8 @@ class _Session:
     async def call(self, name: str, arguments: dict) -> str:
         return (await self.call_result(name, arguments))[0]
 
-    async def call_result(self, name: str, arguments: dict) -> tuple[str, bool]:
+    async def call_raw_result(self, name: str, arguments: dict):
+        """Typed MCP result for owner-only account adapters; same non-replay rules."""
         if self._broken:
             await self._connect()
         for attempt in range(2):
@@ -658,6 +659,10 @@ class _Session:
                 if attempt or not _transient_connection_error(error) or mcp_policy.classify(self.server, name, arguments) != mcp_policy.SEE:
                     raise
                 await self._connect()
+        return result
+
+    async def call_result(self, name: str, arguments: dict) -> tuple[str, bool]:
+        result = await self.call_raw_result(name, arguments)
         parts = []
         for item in result.content or []:
             text = getattr(item, "text", None)

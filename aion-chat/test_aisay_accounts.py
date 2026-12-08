@@ -189,3 +189,98 @@ def test_human_or_different_login_never_installed(account,monkeypatch):
         monkeypatch.setattr(aa,"_call",call)
         assert not asyncio.run(aa.authorize("aion","register",form()))["ok"]
         assert mo._server("旧小克AISay")["url"]==GUEST
+
+
+
+def _raw(*parts,structured=None,error=False):
+    from types import SimpleNamespace
+    return SimpleNamespace(content=[SimpleNamespace(text=p,type="text") for p in parts],
+                           structuredContent=structured,isError=error)
+
+
+def test_typed_receipt_does_not_concatenate_independent_text_blocks():
+    r=_raw(json.dumps({"ok":True,"auto_login_url":NEW}),json.dumps({"recovery_key":RECOVERY}),"官方回执说明")
+    d,failed=aa._decode_reply(r,owner_receipt=True)
+    assert not failed and d["ok"] and d["auto_login_url"]==NEW
+    assert d["recovery_key"]==RECOVERY and d["display_text"]=="官方回执说明"
+
+
+def test_structured_receipt_and_plain_text_supported():
+    r=_raw("官方开户回执",structured={"ok":True,"auto_login_url":NEW,"recovery_key":RECOVERY})
+    d,failed=aa._decode_reply(r,owner_receipt=True)
+    assert not failed and d["display_text"]=="官方开户回执" and d["recovery_key"]==RECOVERY
+
+
+def test_conflicting_receipts_are_not_installed_or_echoed():
+    r=_raw(json.dumps({"ok":True,"auto_login_url":NEW}),structured={"ok":True,"auto_login_url":GUEST+"?token=other"})
+    d,failed=aa._decode_reply(r,owner_receipt=True)
+    assert failed and d=={"ok":False,"_diagnostic":"AISAY_RECEIPT_CONFLICT"}
+
+
+def test_unparsed_receipt_only_returned_to_owner():
+    r=_raw("合成的非JSON回执 "+RECOVERY)
+    d,failed=aa._decode_reply(r,owner_receipt=True)
+    assert failed and d["unparsed_receipt"].endswith(RECOVERY)
+    with pytest.raises(aa.AccountCallError) as e:
+        aa._decode_reply(r)
+    assert RECOVERY not in str(e.value)
+
+
+@pytest.mark.parametrize("submitted,code,outcome",[(False,"AISAY_CONNECT_FAILED","not_sent"),(True,"AISAY_CALL_TIMEOUT","unknown")])
+def test_phase_errors_distinguish_not_sent_from_uncertain(account,monkeypatch,caplog,submitted,code,outcome):
+    old=mo._cfg()
+    original=aa._call
+    async def call(s,c,a):
+        if c=="account.register":
+            raise aa.AccountCallError(code,submitted)
+        return await original(s,c,a)
+    monkeypatch.setattr(aa,"_call",call)
+    d=asyncio.run(aa.authorize("aion","register",form()))
+    assert not d["ok"] and d["outcome"]==outcome and d["diagnostic"]==code
+    assert mo._cfg()==old
+    assert all(x not in caplog.text for x in (SECRET,INVITE,RECOVERY))
+
+
+def test_unrecognized_receipt_preserved_no_local_write(account,monkeypatch):
+    old=mo._cfg()
+    original=aa._call
+    async def call(s,c,a):
+        if c=="account.register":
+            return aa._decode_reply(_raw("合成回执 "+RECOVERY),owner_receipt=True)
+        return await original(s,c,a)
+    monkeypatch.setattr(aa,"_call",call)
+    d=asyncio.run(aa.authorize("aion","register",form()))
+    assert d["diagnostic"]=="AISAY_RECEIPT_FORMAT" and d["outcome"]=="unknown"
+    assert d["receipt"]["unparsed_receipt"].endswith(RECOVERY) and mo._cfg()==old
+
+
+def test_actual_call_adapter_preserves_typed_result_after_close_failure(monkeypatch):
+    from types import SimpleNamespace
+    class Session:
+        tools=[{"function":{"name":"cli"}}]
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):raise OSError("close failed")
+        async def call_raw_result(self,name,args):
+            assert name=="cli" and args["command"]=="account.register"
+            return _raw(json.dumps({"ok":True,"auto_login_url":NEW,"recovery_key":RECOVERY}))
+    monkeypatch.setattr(mo,"_Session",lambda s:Session())
+    d,failed=asyncio.run(aa._call(dict(aa.GUEST),"account.register",{"name":"synthetic","secret_phrase":SECRET,"invite_code":INVITE}))
+    assert not failed and d["recovery_key"]==RECOVERY
+
+
+@pytest.mark.parametrize("connect,code",[(False,"AISAY_CONNECT_FAILED"),(True,"AISAY_CALL_TRANSPORT")])
+def test_actual_call_adapter_does_not_replay_transport_failures(monkeypatch,connect,code):
+    calls=[]
+    class Session:
+        tools=[{"function":{"name":"cli"}}]
+        async def __aenter__(self):
+            if not connect:raise OSError(SECRET)
+            return self
+        async def __aexit__(self,*args):pass
+        async def call_raw_result(self,name,args):
+            calls.append(name);raise OSError(SECRET)
+    monkeypatch.setattr(mo,"_Session",lambda s:Session())
+    with pytest.raises(aa.AccountCallError) as e:
+        asyncio.run(aa._call(dict(aa.GUEST),"account.register",{"name":"synthetic","secret_phrase":SECRET,"invite_code":INVITE}))
+    assert e.value.code==code and e.value.submitted is connect and SECRET not in str(e.value)
+    assert len(calls)==int(connect)
