@@ -158,8 +158,15 @@ async def execute(actor,request_id,model_key,grant_revision,policy_revision,mess
     """
     auth=budget._authorize(actor,model_key,grant_revision)
     url,protocol,wire=_prepare(auth,messages,output_tokens)
+    with budget.execution_lease(actor) as lease:
+        return await _execute_leased(actor,request_id,model_key,grant_revision,
+                    policy_revision,output_tokens,dispatch_allowed,auth,url,protocol,wire,lease)
+
+
+async def _execute_leased(actor,request_id,model_key,grant_revision,policy_revision,
+                          output_tokens,dispatch_allowed,auth,url,protocol,wire,lease):
     admission=budget.claim(actor,request_id,model_key,grant_revision,policy_revision,
-                           input_bytes=len(wire),output_tokens=output_tokens)
+                           input_bytes=len(wire),output_tokens=output_tokens,lease=lease)
     started=False
     outcome="not_sent"
     try:
