@@ -41,10 +41,20 @@ class AddServerRequest(BaseModel):
     url: str
 
 
+def _legacy_shared_connection(name: str) -> bool:
+    # Old explorer always loads the primary companion persona. Dedicated
+    # accounts must use actor-aware outing instead, not that legacy path.
+    import mcp_outings
+    server = mcp_outings._server(name)
+    return bool(server and not server.get("actors") and server.get("enabled", True))
+
+
 # ── API: 列出 MCP Server ──
 @router.get("/api/playground/servers")
 async def list_servers():
-    return {"servers": mcp_manager.list_servers()}
+    import mcp_outings
+    shared = {s["name"] for s in mcp_outings._cfg()["servers"] if not s.get("actors")}
+    return {"servers": [s for s in mcp_manager.list_servers() if s["name"] in shared]}
 
 
 # ── API: 添加 MCP Server ──
@@ -70,6 +80,8 @@ async def remove_server(req: ServerRequest):
 # ── API: 连接 ──
 @router.post("/api/playground/connect")
 async def connect_server(req: ServerRequest):
+    if not _legacy_shared_connection(req.server):
+        return {"ok": False, "error": "专属账号请从娱乐室服务卡片选择动物后出发；旧版只支持已启用的共享连接"}
     try:
         tools = await mcp_manager.connect(req.server)
         return {"ok": True, "tools": tools, "count": len(tools)}
@@ -324,6 +336,8 @@ def _get_model_cfg(model_key: str) -> dict:
 @router.post("/api/playground/run")
 async def run_instruction(req: RunRequest):
     server = req.server
+    if not _legacy_shared_connection(server):
+        return {"ok": False, "error": "专属账号请从娱乐室服务卡片选择动物后出发；旧版只支持已启用的共享连接"}
     instruction = req.instruction
     conv_id = req.conv_id
     model_cfg = _get_model_cfg(req.model)

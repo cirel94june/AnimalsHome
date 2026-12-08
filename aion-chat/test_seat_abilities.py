@@ -113,10 +113,15 @@ def test_seat_and_main_ais_get_the_same_instruction_text(monkeypatch):
     monkeypatch.setattr(capabilities, "is_capability_enabled", lambda name: True)
     monkeypatch.setattr(capabilities, "_is_web_search_available", lambda: True)
     texts = capabilities.seat_ability_texts("小猫")[:4]
-    assert texts == [capabilities.music_ability_text(), capabilities.web_search_ability_text(),
-                     capabilities.image_gen_ability_text("小猫"), capabilities.wish_ability_text()]
+    # Both entry points now present the shared compact capability directory.
+    expected = capabilities.compact_ability_texts([
+        capabilities.music_ability_text(), capabilities.web_search_ability_text(),
+        capabilities.image_gen_ability_text("小猫"), capabilities.wish_ability_text()])
+    assert texts == expected
+    assert texts[0].startswith("[MUSIC:") and texts[1].startswith("[WEB_SEARCH:")
+    assert texts[2].startswith("[SELFIE:") and texts[3].startswith("[许愿")
     monkeypatch.setattr(capabilities, "is_capability_enabled", lambda name: name != "image_gen")
-    assert capabilities.image_gen_ability_text("小猫") not in capabilities.seat_ability_texts("小猫")
+    assert not any(line.startswith("[SELFIE:") for line in capabilities.seat_ability_texts("小猫"))
     lines = seat_chat._ability_lines("小猫", group=False)
     assert any(line.startswith("[MUSIC") for line in lines) and any(line.startswith("[去群里") for line in lines)
 
@@ -219,17 +224,18 @@ def test_wish_and_picture_leave_a_visible_note(room, monkeypatch):
     assert ".typing-indicator" in seat_done
 
 
-def test_seat_picture_failure_is_visible_but_main_ais_unchanged(monkeypatch):
+@pytest.mark.parametrize("actor", ["ai3", "aion", "connor"])
+def test_picture_failure_is_visible_for_each_actor(monkeypatch, actor):
+    # Existing group-image failure path now reports failure for every actor.
     import image_gen
     monkeypatch.setattr(image_gen, "generate_image", AsyncMock(return_value=None))
-    monkeypatch.setattr(chatroom_routes, "_name_for_identity", lambda a: "狗蛋")
+    monkeypatch.setattr(chatroom_routes, "_name_for_identity", lambda a: a)
     notes = AsyncMock()
     monkeypatch.setattr(chatroom_routes, "_chatroom_sys_msg", notes)
-    asyncio.run(chatroom_routes._chatroom_image_gen("room", "ai3", "a cat", False))
-    assert "图没生成出来" in notes.await_args.args[1]
-    notes.reset_mock()
-    asyncio.run(chatroom_routes._chatroom_image_gen("room", "aion", "a cat", False))
-    notes.assert_not_called()
+    asyncio.run(chatroom_routes._chatroom_image_gen("room", actor, "a cat", False))
+    notes.assert_awaited_once()
+    assert notes.await_args.args[0] == "room"
+    assert actor + "的图没生成出来" in notes.await_args.args[1]
 
 
 def test_wish_http_filters_accept_seats(tmp_path, monkeypatch):

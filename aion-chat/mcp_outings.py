@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 import httpx
 
 import mcp_policy
+import mcp_service_catalog as service_catalog
 from config import MODELS, get_key, is_model_deprecated, load_worldbook
 
 log = logging.getLogger("mcp_outings")
@@ -120,6 +121,8 @@ def list_tools() -> list[dict[str, Any]]:
             continue
         out.append({
             "name": s["name"],
+            "service_name": str(s.get("service_name") or ""),
+            "service_label": service_catalog.service_name(s),
             "type": s.get("type", "http"),
             "url": s.get("url", ""),
             "enabled": s.get("enabled", True),
@@ -151,11 +154,9 @@ def parse_headers(text: str) -> dict[str, str]:
 
 
 def save_tool(data: dict[str, Any], *, original_name: str = "") -> dict[str, Any]:
-    name = str(data.get("name") or "").strip()
+    name = str(data.get("name") or original_name or "").strip()
     url = str(data.get("url") or "").strip()
     srv_type = str(data.get("type") or "http").strip()
-    if not NAME_PATTERN.fullmatch(name):
-        raise ValueError("名字只能用中文、字母、数字、空格和 - · .，最多 40 个字")
     if not re.fullmatch(r"https?://\S+", url):
         raise ValueError("地址要以 http:// 或 https:// 开头")
     try:
@@ -171,6 +172,22 @@ def save_tool(data: dict[str, Any], *, original_name: str = "") -> dict[str, Any
     cfg = _cfg()
     servers = cfg["servers"]
     old = next((s for s in servers if s["name"] == (original_name or name)), None)
+    service_name = str(data.get("service_name", (old or {}).get("service_name", "")) or "").strip()
+    if service_name and not NAME_PATTERN.fullmatch(service_name):
+        raise ValueError("服务名称最多40字，仅可用中文、字母、数字、空格和 - · .")
+    inferred = service_catalog.known_service(url)
+    if service_name and service_catalog.normalize(service_name) in {
+        service_catalog.normalize(v) for v in service_catalog.KNOWN_SERVICES.values()
+    } and service_catalog.normalize(service_name) != service_catalog.normalize(inferred):
+        raise ValueError("该服务名称与已知站点地址不匹配")
+    if not name and (service_name or inferred):
+        # Internal connection label, not a model-facing service name.
+        suffix = "-".join(sorted(set(actors))) if actors else "shared"
+        suffix = suffix[:24]
+        name = (service_name or inferred)[:39-len(suffix)] + "-" + suffix
+        old = next((s for s in servers if s["name"] == (original_name or name)), None)
+    if not NAME_PATTERN.fullmatch(name):
+        raise ValueError("名字只能用中文、字母、数字、空格和 - · .，最多 40 个字")
     if not original_name and old is not None:
         raise ValueError("已经有同名的工具了")
     if original_name and name != original_name and any(s["name"] == name for s in servers):
@@ -179,6 +196,7 @@ def save_tool(data: dict[str, Any], *, original_name: str = "") -> dict[str, Any
     entry = {
         **(old or {}),
         "name": name, "type": srv_type, "url": url, "headers": headers,
+        "service_name": service_name,
         "enabled": bool(data.get("enabled", True)),
         "description": str(data.get("description") or "").strip()[:500],
         "autonomy": bool(data.get("autonomy", False)),
@@ -211,8 +229,15 @@ def _server(name: str) -> dict[str, Any] | None:
 
 def places_for(actor: str, *, autonomy_only: bool = True) -> list[dict[str, Any]]:
     """这位 AI 能去的地方。"""
+    servers = _cfg()["servers"]
+    if autonomy_only:
+        # Keep the actual connection names for existing autonomous callers.
+        # Dedicated accounts take priority; do not switch to shared if disabled.
+        selected = [s for _, s in service_catalog.directory(servers, actor, autonomy_only=True)]
+        # Internal hidden connections keep their existing behavior.
+        servers = selected + [s for s in servers if s.get("visible", True) is False]
     out = []
-    for s in _cfg()["servers"]:
+    for s in servers:
         if not s.get("enabled", True) or s.get("type", "http") not in ("http", "sse"):
             continue
         if autonomy_only and not s.get("autonomy"):
@@ -222,6 +247,16 @@ def places_for(actor: str, *, autonomy_only: bool = True) -> list[dict[str, Any]
             continue
         out.append(s)
     return out
+
+
+def service_places_for(actor: str) -> list[dict]:
+    """Minimal model-facing directory: no connection names, URLs or keys for grouped services."""
+    return [{"name": label, "description": row.get("description", ""), "actors": row.get("actors") or []}
+            for label, row in service_catalog.directory(_cfg()["servers"], actor)]
+
+
+def resolve_service(actor: str, wanted: str, *, legacy: bool = True):
+    return service_catalog.resolve(_cfg()["servers"], actor, wanted, legacy=legacy)
 
 
 # ── 出门记录（只记次数和状态，不记内容；现在不限趟数，要限时有数据）──
@@ -234,6 +269,26 @@ def _trips_db():
                  " source TEXT, started_at REAL, finished_at REAL, status TEXT, calls INTEGER, writes INTEGER,"
                  " plays INTEGER, refused INTEGER, unclassified TEXT)")
     return conn
+
+
+def recent_service_trips(servers: list[dict], actor_ids: set[str]) -> list[dict]:
+    """Existing visit receipts only; no message text and no external queries."""
+    import sqlite3
+    from config import DATA_DIR
+    from contextlib import closing
+    names = {r["name"]: label for label, rows in service_catalog.groups(servers).values() for r in rows}
+    permitted = {r["name"]: r for r in servers if r["name"] in names}
+    path = DATA_DIR / "mcp_trips.db"
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+            rows = db.execute("SELECT actor,place,finished_at,status FROM trips WHERE status IN ('ok','failed','cancelled') AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 50").fetchall()
+        return [{"actor":actor,"service":names[place],"at":at,"status":status}
+                for actor,place,at,status in rows
+                if actor in actor_ids and place in names and service_catalog.allowed(permitted[place],actor)][:12]
+    except (OSError, sqlite3.Error):
+        return []
 
 
 def trip_started(actor: str, place: str, source: str) -> int | None:
@@ -691,8 +746,8 @@ async def run_outing(
     from memory_hub_jobs import _persona_messages
 
     server = _server(server_name)
-    if not server:
-        raise ValueError("没有这个工具")
+    if not server or not server.get("enabled", True) or not service_catalog.allowed(server, actor) or server.get("type", "http") not in ("http", "sse"):
+        raise ValueError("没有这个工具或这位 AI 无权访问")
     model_key = model_key or tool_model_for(actor)
     if not model_key:
         raise ValueError(f"{actors_registry.display_name(actor)} 还没有能出门的模型（相遇卡里选一条线路）")

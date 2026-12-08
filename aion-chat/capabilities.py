@@ -527,7 +527,7 @@ _COMPACT_ABILITY_TEXT = {
     "image_gen": "[SELFIE:英文提示词] / [DRAW:英文提示词] — 自拍或生图。",
     "activity": "[查看动态:n] — 查看过去 n×10 分钟设备动态（n=1~12）。",
     "poi": "[POI_SEARCH:类型或关键词] — 搜当前位置附近真实地点。",
-    "outing": "[出门:地方名:想做什么] — 自己想逛或用户请你去时使用；实际出门才说去过，外部发帖公开。地点/规则不清时先用[ABILITY_HELP:outing]。",
+    "outing": "[出门:地方名:想做什么] — 去已接好的 MCP 游戏、论坛等；填写目录中的服务名称，系统按你的身份选择账号；用户要用已接工具时不要改成网页搜索或自编结果。实际出门才说去过，外部发帖公开。详细规则：[ABILITY_HELP:outing]。",
     "desk_note": "[NOTE:内容] — 在桌面便笺留一句话。",
     "memory_search": "[MEMORY_SEARCH:查询|选项] — 记忆不足时搜自己的历史；最多5条互补查询，选项可省（relevant/latest/earliest/date=日期/range=开始..结束/detail/history/open=来源ID）。等证据再答，可自然先应一句，勿在闲聊中滥搜。",
     "app_supervision": "[APP_LOCK/APP_TEMP_UNLOCK/APP_UNLOCK/COME_HOME/LOOK_AT_ME/DEVICE_*] — 手机应用监管与唤回；使用前拉开抽屉看完整参数。",
@@ -540,6 +540,9 @@ def _complex_ability_key(text: str) -> str:
         if value.startswith(prefix):
             return key
     return ""
+
+
+_OUTING_DIRECTORY_MARKER = "\n能去的地方：\n"
 
 
 def compact_ability_texts(abilities: list[str]) -> list[str]:
@@ -555,13 +558,18 @@ def compact_ability_texts(abilities: list[str]) -> list[str]:
             if key == "app_supervision":
                 out.append(_COMPACT_ABILITY_TEXT[key] + " 详细规则：[ABILITY_HELP:app_supervision]")
                 seen_help = True
+            elif key == "outing":
+                # Discoverability is selection information, not execution detail.
+                # This directory was already filtered for the current actor.
+                # Preserve it even if the ability list is compacted again.
+                _, marker, directory = text.partition(_OUTING_DIRECTORY_MARKER)
+                out.append(_COMPACT_ABILITY_TEXT[key] + (marker + directory if marker else ""))
+                seen_help = True
             else:
                 out.append(_COMPACT_ABILITY_TEXT[key])
-                if key == "outing":
-                    seen_help = True
         else:
             out.append(text)
-    if seen_help:
+    if seen_help and not any(t.startswith("[ABILITY_HELP:能力名]") for t in out):
         out.append("[ABILITY_HELP:能力名] — 只有短目录不够执行复杂能力时才用；系统会把该能力的完整说明作为下一条内部上下文交给你。")
     return out
 
@@ -769,16 +777,23 @@ def mcp_chat_ability_text(user_name: str, actor: str) -> str:
     """这位 AI 能去的地方。没有地方、线路不支持就是空串，不注入。"""
     import mcp_outings
     try:
-        places = mcp_outings.places_for(actor, autonomy_only=False)
+        places = mcp_outings.service_places_for(actor)
         if not places or not mcp_outings.tool_model_for(actor):
             return ""
     except Exception:
         return ""
-    lines = [f"- {p['name']}" + (f"：{' '.join(str(p.get('description')).split())[:80]}" if p.get("description") else "") for p in places]
+    # Only list allowed names/descriptions, never URLs, headers or credentials.
+    # A dedicated entry should be chosen before the shared alternative.
+    lines = []
+    for p in sorted(places, key=lambda p: list(p.get("actors") or []) != [actor]):
+        owners = set(p.get("actors") or [])
+        scope = "专属" if owners == {actor} else "共享"
+        description = " ".join(str(p.get("description") or "").split())[:80]
+        lines.append(f"- {p['name']}：{scope}" + (f"；{description}" if description else ""))
     return (
         f"[出门:地方名:想做什么] — {user_name}叫你去，或你真的想去外面逛逛时用。写了就是真的去，不要只说不写，也不要没去说去过。"
-        "去了要一会儿才回来，不耽误聊天，回来会讲见闻（在哪儿叫的就回哪儿说，别人也看得到）。在外面发帖是公开的。不用每次都去。\n能去的地方：\n"
-        + "\n".join(lines)
+        "去了要一会儿才回来，不耽误聊天，回来会讲见闻（在哪儿叫的就回哪儿说，别人也看得到）。在外面发帖是公开的。不用每次都去。"
+        + _OUTING_DIRECTORY_MARKER + "\n".join(lines)
     )
 
 

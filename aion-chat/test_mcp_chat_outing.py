@@ -164,7 +164,8 @@ def test_no_tag_is_untouched(out):
     assert _process("我想出门走走")[0] == "我想出门走走" and out == []
 
 
-def test_failure_from_chat_tells_her_in_private(env, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("source", ["chat","page"])
+def test_failure_from_chat_or_page_tells_her_in_private(env, monkeypatch, source):  # noqa: F811
     import autonomy
     saved = AsyncMock()
     monkeypatch.setattr(autonomy, "_save_private_message", saved)
@@ -173,7 +174,7 @@ def test_failure_from_chat_tells_her_in_private(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(mcp_tools, "_out_now", set())
 
     async def run():
-        assert mcp_tools.start_outing("ai3", "甲", "", "chat")
+        assert mcp_tools.start_outing("ai3", "甲", "", source)
         await asyncio.gather(*list(mcp_tools._tasks))
     asyncio.run(run())
     assert "没去成：连不上" in saved.await_args.args[1] and saved.await_args.kwargs["force_private"] is True
@@ -191,7 +192,7 @@ def test_ability_lists_only_their_places(out, monkeypatch):
 def test_outing_only_reply_is_not_a_failure_in_source():
     """狐狸 1414d2e Medium（完整复现在他的探针里）：只写出门指令，原来会记成回复失败。"""
     room = (Path(__file__).parent / "routes" / "chatroom.py").read_text(encoding="utf-8")
-    assert "if side_effect_notice or triggered or went_out:" in room
+    assert "if side_effect_notice or triggered or went_out or liked:" in room
     assert room.count('or triggered.get("outing")) and not clean_text') >= 2
 
 
