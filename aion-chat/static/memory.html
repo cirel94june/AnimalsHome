@@ -75,20 +75,7 @@
 </button>
 </div>
 <a class="hub-memory-link" href="/hub-memory" onclick="if(window.parent!==window&&window.parent.openSubPage){window.parent.openSubPage('/hub-memory');return false;}">☁ Hub 记忆：狗蛋和每位 AI 在 Memory Hub 里记住的事 ›</a>
-<a class="hub-memory-link" id="hubReviewLink" href="/hub-review" onclick="if(window.parent!==window&&window.parent.openSubPage){window.parent.openSubPage('/hub-review');return false;}">✓ 家里的记忆 · 整理与查阅<span id="hubReviewCount"></span> ›</a>
-<script>
-fetch('/api/hub-review/summary').then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-  if (!j) return;
-  var g = j.governance, el = document.getElementById('hubReviewCount');
-  if (g && g.version === 1 && Number.isInteger(g.routine_owner_required)) {
-    var n = g.routine_owner_required;
-    el.textContent = n ? '（' + n + ' 项必要确认）' : '（无需日常审批）';
-  } else {
-    var total = (j.waiting || 0) + (j.review_after || 0);
-    el.textContent = total ? '（旧版记录 ' + total + ' 条）' : '（旧版统计）';
-  }
-}).catch(function () {});
-</script>
+<a class="hub-memory-link" id="hubReviewLink" href="/hub-review" onclick="if(window.parent!==window&&window.parent.openSubPage){window.parent.openSubPage('/hub-review');return false;}">家里的记忆 · 待办、珍藏与查阅 ›</a>
 <div class="tabs" role="tablist" aria-label="记忆视图">
 <button class="tab" role="tab" data-view="memories" aria-selected="true">记忆</button>
 <button class="tab" role="tab" data-view="atoms" aria-selected="false">原子档案</button>

@@ -71,17 +71,47 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   .task-history .content {color:var(--ib-tx2,#4a5d80);}
   .task-done .content {text-decoration:line-through;}
   [hidden] {display:none!important;}
+  .library-nav {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px;}
+  .library-nav .section-tab {display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:6px;min-height:110px;padding:15px;text-decoration:none;box-shadow:0 6px 20px rgba(70,100,150,.08);}
+  .tile-icon {font-size:23px;line-height:1.2;color:var(--ib-acc,#3d6fd8);}
+  .library-nav strong,.home-row strong {font-size:15px;font-weight:600;}
+  .library-nav small,.home-row small,.maintenance summary small {display:block;font-size:12px;line-height:1.5;color:var(--ib-tx2,#4a5d80);}
+  .home-row {display:flex;align-items:center;justify-content:space-between;text-align:left;width:calc(100% - 32px);margin:8px 16px;padding:13px 15px;gap:8px;border-radius:14px;background:rgba(255,255,255,.55);color:inherit;border:1px solid rgba(255,255,255,.85);}
+  .maintenance {margin:16px;border:1px solid rgba(120,150,200,.25);border-radius:16px;background:rgba(255,255,255,.3);overflow:hidden;}
+  .maintenance summary {padding:14px 16px;cursor:pointer;font-size:14px;font-weight:500;}
+  .maintenance summary small {margin-top:4px;}
+  .maintenance #overview {padding:10px 14px;font-size:12px;line-height:1.7;}
+  .maintenance .home-row {width:calc(100% - 20px);margin:8px 10px;}
+  .subnav {display:flex;align-items:center;gap:12px;padding:8px 16px 14px;}
+  .subnav button {padding:8px 10px;border:1px solid rgba(255,255,255,.85);border-radius:12px;background:rgba(255,255,255,.6);color:inherit;}
+  .subnav strong {font-size:16px;font-weight:500;}
 </style>
 </head>
 <body>
 <div class="page">
   <div class="top-bar"><button class="back-btn" onclick="history.length > 1 ? history.back() : (location.href='/')">⬅</button><h2>家里的记忆 · 整理与查阅</h2></div>
-  <nav class="tabs library-nav" aria-label="记忆管理">
-    <button class="section-tab" data-section="todos" aria-selected="false">待办</button>
-    <button class="section-tab" data-section="keepsakes" aria-selected="false">珍藏</button>
-    <button class="section-tab" data-section="about" aria-selected="false">关于小猫</button>
-    <button class="section-tab" data-section="review" aria-selected="true">整理记录</button>
-  </nav>
+  <section id="home-panel">
+    <p class="intro">看看动物们记住了什么。平时不需要逐条审核记忆。</p>
+    <nav class="library-nav" aria-label="记忆管理">
+      <button class="section-tab" data-section="todos"><span class="tile-icon" aria-hidden="true">☑</span><strong>待办清单</strong><small>查看、完成和改期</small></button>
+      <button class="section-tab" data-section="keepsakes"><span class="tile-icon" aria-hidden="true">♡</span><strong>动物的珍藏</strong><small>它们舍不得忘的事</small></button>
+      <button class="section-tab" data-section="about"><span class="tile-icon" aria-hidden="true">✦</span><strong>关于小猫</strong><small>它们眼中的小猫</small></button>
+      <a class="section-tab" id="all-memory-link" href="/hub-memory" onclick="if(window.parent!==window&&window.parent.openSubPage){window.parent.openSubPage('/hub-memory');return false;}"><span class="tile-icon" aria-hidden="true">▤</span><strong>记忆记录</strong><small>查看全部已保存记忆</small></a>
+    </nav>
+    <section class="overview" aria-labelledby="confirm-title">
+      <strong id="confirm-title">需要小猫确认</strong>
+      <p class="state">必要确认入口尚未启用</p>
+      <p>普通暂存证据、已保存记录和写入问题不是你必须处理的任务。</p>
+    </section>
+    <button class="home-row tab" data-status="review_after" aria-label="最近保存的记忆，自愿查阅"><span><strong>最近保存 · 自愿查阅</strong><small>查看先保存后可纠正的记录，不看也不影响使用</small></span><span aria-hidden="true">›</span></button>
+    <details class="maintenance" id="maintenance">
+      <summary>系统整理与维护 <small>平时不需要打开</small></summary>
+      <section id="overview" aria-live="polite">打开后查看系统整理状态…</section>
+      <button class="home-row tab" data-status="pending"><span><strong>暂存的记忆证据</strong><small>尚未成为正式记忆，等系统判断</small></span><span aria-hidden="true">›</span></button>
+      <button class="home-row tab" data-status="promotion_failed"><span><strong>写入异常记录</strong><small>系统维护，不是小猫的审核任务</small></span><span aria-hidden="true">›</span></button>
+    </details>
+  </section>
+  <div class="subnav" id="subnav" hidden><button type="button" id="library-home">‹ 记忆首页</button><strong id="subview-title"></strong></div>
   <section id="library-panel" hidden>
     <p class="intro" id="library-intro"></p>
     <div class="library-tools">
@@ -93,14 +123,8 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     <div class="list" id="library-list" aria-live="polite"></div>
     <div class="paging" id="library-paging" hidden><button id="library-prev">上一页</button><span id="library-page"></span><button id="library-next">下一页</button></div>
   </section>
-  <section id="review-panel">
-  <p class="intro">普通记录不需要逐条处理。保存的记忆可以自愿纠正，暂存证据不代表已经成为事实。</p>
-  <section class="overview" id="overview" aria-live="polite">正在读取记忆整理状态…</section>
-  <div class="tabs" role="tablist">
-    <button class="tab" role="tab" data-status="pending" aria-selected="true">暂存记录<b id="n-pending"></b></button>
-    <button class="tab" role="tab" data-status="review_after" aria-selected="false">已保存<b id="n-review"></b></button>
-    <button class="tab" role="tab" data-status="promotion_failed" aria-selected="false">写入检查<b id="n-failed"></b></button>
-  </div>
+  <section id="review-panel" hidden>
+  <p class="intro" id="review-intro"></p>
   <div class="list" id="list"></div>
   <div class="paging" id="paging" hidden><button id="prev">上一页</button><span id="page-number"></span><button id="next">下一页</button></div>
   </section>
@@ -127,12 +151,10 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       if (j.__status !== 200) throw Error('summary unavailable');
       // waiting mixes pending and promotion_failed. Only list totals
       // establish each tab's count.
-      document.getElementById('n-review').textContent = j.review_after || '';
       if (!overview) return;
       var g = j.governance;
       if (g && g.version === 1) {
-        overview.innerHTML = '<strong>' + (g.routine_owner_required ? esc(g.routine_owner_required) + ' 项必要确认' : '无需日常审批') +
-          '</strong>系统整理与自愿查阅是两回事。暂存和维护记录不等于你的待办。' +
+        overview.innerHTML = '系统整理与自愿查阅是两回事。以下为内部分类，不是小猫的待办。' +
           '<div class="metrics"><div class="metric"><b>' + esc(g.optional_evidence) + '</b>可自愿查阅</div>' +
           '<div class="metric"><b>' + esc(g.operational_checks) + '</b>系统维护</div>' +
           '<div class="metric"><b>' + esc(g.unclassified_pending) + '</b>待系统判断</div></div>';
@@ -150,9 +172,6 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     api('GET', '/api/hub-review/list?status=' + st + '&page=' + requested).then(function (j) {
       if (seq !== loadSeq) return;
       if (j.__status !== 200 || !Array.isArray(j.items)) throw Error(j.detail || '读不到');
-      var badge = document.getElementById(st === 'pending' ? 'n-pending' :
-        st === 'review_after' ? 'n-review' : 'n-failed');
-      if (badge && Number.isInteger(j.total)) badge.textContent = j.total || '';
       var pages = Number.isInteger(j.total) ? Math.max(1, Math.ceil(j.total / 50)) : requested;
       if (requested > pages) { page = pages; load(); return; }
       if (paging) {
@@ -258,11 +277,8 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     api('POST',url,body).then(function(j){
       if(j.__status===200 && j.ok) {
         toast(preference?(j.deferred?'已暂缓，原话保留':'已恢复查看'):'已保存');
-        var pendingCount=document.getElementById('n-pending');
-        var failedCount=document.getElementById('n-failed');
-        if(pendingCount)pendingCount.textContent='';
-        if(failedCount)failedCount.textContent='';
-        loadSummary();if(seq===loadSeq)load();return;
+        if (document.getElementById('maintenance').open) loadSummary();
+        if(seq===loadSeq && !document.getElementById('review-panel').hidden)load();return;
       }
       Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.disabled=false;});
       toast(j.detail||'没有确认保存');
@@ -276,20 +292,24 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
     tab.onclick = function () {
       status = tab.dataset.status; page = 1;
-      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) { t.setAttribute('aria-selected', t === tab ? 'true' : 'false'); });
+      var intro = document.getElementById('review-intro');
+      if (intro) intro.textContent = status === 'pending' ? '暂存的证据还不是正式记忆。可以主动查阅，不需要逐条处理。' :
+        status === 'promotion_failed' ? '写入异常由系统维护处理；不是小猫的审核任务。' :
+        '这里是先保存后可查看的那批记录，并非全部记忆。发现不对可以主动修改。';
       load();
     };
   });
   var prev=document.getElementById('prev'), next=document.getElementById('next');
   if(prev)prev.onclick=function(){if(page>1){page--;load();}};
   if(next)next.onclick=function(){page++;load();};
-  loadSummary(); load();
+  var maintenance=document.getElementById('maintenance');
+  if(maintenance)maintenance.addEventListener('toggle',function(){if(maintenance.open)loadSummary();});
 })();
 </script>
 
 <script>
 (function(){
-  var view='review', page=1, seq=0, members=[], actor='all', status='open', query='';
+  var view='home', page=1, seq=0, members=[], actor='all', status='open', query='';
   var byId=function(id){return document.getElementById(id);};
   var list=byId('library-list'), member=byId('library-member'), state=byId('library-status');
   var labels={done:'已完成',paused:'已暂停',dropped:'已取消',expired:'已过期',active:'当前记忆',archived:'历史归档',superseded:'历史版本'};
@@ -307,9 +327,13 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   }
   function selectView(v){
     ++seq;view=v;page=1;actor='all';query='';byId('library-query').value='';
-    byId('review-panel').hidden=v!=='review';byId('library-panel').hidden=v==='review';
-    document.querySelectorAll('.section-tab').forEach(function(b){b.setAttribute('aria-selected',String(b.dataset.section===v));});
+    byId('home-panel').hidden=v!=='home';
+    byId('subnav').hidden=v==='home';
+    byId('review-panel').hidden=v!=='review';
+    byId('library-panel').hidden=v==='home'||v==='review';
+    if(v==='home')return;
     if(v==='review')return;
+    byId('subview-title').textContent={todos:'待办清单',keepsakes:'动物的珍藏',about:'关于小猫'}[v];
     status=v==='about'?'current':'open';
     state.hidden=v==='keepsakes';
     state.innerHTML=v==='todos'?'<option value="open">未结束</option><option value="closed">已结束</option><option value="all">全部状态</option>':
@@ -322,7 +346,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   }
   function load(){
     var token=++seq, requested=page, current=view;
-    if(view==='review')return;
+    if(view==='review'||view==='home')return;
     list.innerHTML='<div class="empty">读取中…</div>';
     byId('library-paging').hidden=true;byId('library-quotas').hidden=true;
     var params=new URLSearchParams({view:view,actor:actor,status:status,page:String(page),query:query});
@@ -411,7 +435,13 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       notice(e.message||'没有确认保存');if(e.status===409&&seq===token)load();
     });
   }
-  document.querySelectorAll('.section-tab').forEach(function(b){b.onclick=function(){selectView(b.dataset.section);};});
+  document.querySelectorAll('[data-section]').forEach(function(b){b.onclick=function(){selectView(b.dataset.section);};});
+  document.querySelectorAll('[data-status].home-row').forEach(function(b){b.addEventListener('click',function(){
+    selectView('review');byId('subview-title').textContent={pending:'暂存的记忆证据',review_after:'最近保存 · 自愿查阅',promotion_failed:'写入异常记录'}[b.dataset.status];
+  });});
+  byId('library-home').onclick=function(){selectView('home');};
+  var back=document.querySelector('.back-btn');
+  if(back){var originalBack=back.onclick;back.onclick=function(e){if(view!=='home'){selectView('home');return;}if(originalBack)originalBack.call(back,e);};}
   member.onchange=function(){actor=member.value;page=1;load();};
   state.onchange=function(){status=state.value;page=1;load();};
   byId('library-search').onsubmit=function(e){e.preventDefault();query=byId('library-query').value;page=1;load();};
