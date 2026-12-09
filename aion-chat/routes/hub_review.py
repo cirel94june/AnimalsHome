@@ -202,6 +202,85 @@ async def review(proposal_id: str, body: Review):
         raise HTTPException(502, "Hub 不认这把主人钥匙，要在服务器上检查")
     raise HTTPException(502, f"Memory Hub 返回错误（{code}），这次不算保存")
 
+_LIBRARY_FIELDS = ("id","content","room","layer","owner_ai","source_ai","member","status",
+                   "created_at","updated_at","event_date","event_at","info_type","task_kind",
+                   "resolution","resolved","provenance_type","subject_id","version","editable",
+                   "can_reopen","available","memory_id","note","source_status","saved_at","edited_at")
+
+
+def _library_item(raw, names):
+    item = _pick(raw, _LIBRARY_FIELDS)
+    if not item:
+        return None
+    item["who"] = names.get(str(item.get("member") or "").lower(), item.get("member") or "")
+    return item
+
+
+@router.get("/library")
+async def library(view: Literal["todos","keepsakes","about"], actor: str = "all",
+                  status: Literal["open","closed","current","history","all"] = "open",
+                  page: int = 1, query: str = ""):
+    if not _ID.fullmatch(actor or "") or not 1 <= page <= 10000 or len(query) > 120:
+        raise HTTPException(400, "查询条件不对")
+    code, data = await _send("GET", "/api/memory/owner-library", owner=True,
+                            params={"view":view,"actor":actor,"status":status,"page":page,
+                                    "per_page":20,"query":query})
+    if code == 404:
+        raise HTTPException(503, "当前 Hub 尚未支持新版记忆管理")
+    if (code != 200 or not isinstance(data, dict) or data.get("version") != 1
+            or data.get("view") != view or not isinstance(data.get("items"), list)
+            or not isinstance(data.get("members"), list) or not _count(data.get("total"))
+            or data.get("page") != page or data.get("per_page") != 20):
+        raise HTTPException(502, "暂时读不到记忆管理记录")
+    names = _hub_names()
+    members = [{"id":m,"name":names.get(m.lower(),m)} for m in data["members"]
+               if isinstance(m,str) and _ID.fullmatch(m)]
+    items = [_library_item(row,names) for row in data["items"] if isinstance(row,dict)]
+    out = {"version":1,"view":view,"page":page,"per_page":20,"total":data["total"],
+           "members":members,"items":[item for item in items if item]}
+    if view == "about" and data.get("coverage") == "explicit_subject_only":
+        out["coverage"] = "explicit_subject_only"
+    if view == "keepsakes":
+        quotas = data.get("quotas")
+        if not isinstance(quotas,list):
+            raise HTTPException(502, "读不到珍藏容量")
+        out["quotas"] = [_pick(q,("member","used","limit","remaining")) for q in quotas
+                         if isinstance(q,dict) and all(_count(q.get(k)) for k in ("used","limit","remaining"))]
+        for q in out["quotas"]:
+            q["who"] = names.get(str(q.get("member") or "").lower(),q.get("member") or "")
+    return out
+
+
+class TodoChange(BaseModel):
+    action: Literal["complete","reopen","pause","cancel","edit"]
+    expected_version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content: str | None = Field(default=None,max_length=4000)
+    event_date: str | None = Field(default=None,max_length=10)
+
+
+@router.post("/todo/{memory_id}")
+async def todo_change(memory_id: str, body: TodoChange):
+    if not _ID.fullmatch(memory_id or ""):
+        raise HTTPException(400, "编号不对")
+    if body.action != "edit" and (body.content is not None or body.event_date is not None):
+        raise HTTPException(400, "只有修改操作可以改变细节")
+    code, data = await _send("POST",f"/api/memory/owner-todos/{quote(memory_id,safe='')}",
+                            owner=True,json=body.model_dump(exclude_none=True))
+    item = data.get("item") if isinstance(data,dict) else None
+    expected = {"complete":"done","pause":"paused","cancel":"dropped","reopen":""}
+    if (code == 200 and isinstance(data,dict) and data.get("status") == "saved"
+            and not data.get("error") and isinstance(item,dict) and item.get("id") == memory_id
+            and isinstance(item.get("version"),str) and re.fullmatch(r"[0-9a-f]{64}",item["version"])
+            and (body.action == "edit" or (item.get("resolution") == expected[body.action]
+                 and item.get("resolved") is (body.action != "reopen")))):
+        return {"ok":True,"item":_library_item(item,_hub_names())}
+    if code == 409:
+        raise HTTPException(409,"待办已经变化或受保护，请刷新")
+    if code in (404,503):
+        raise HTTPException(503,"当前 Hub 尚不支持此操作，或索引暂不可用")
+    raise HTTPException(502,"没有确认修改成功")
+
+
 class DecisionPreference(BaseModel):
     action: Literal["defer", "resume"]
     expected_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
