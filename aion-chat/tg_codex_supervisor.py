@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
+import tg_codex_lease as leases
+
 
 class Refused(ValueError):
     pass
@@ -20,11 +22,15 @@ class Supervisor:
     """One exclusive lease per trusted backend instance.
 
     Construct one singleton per isolated profile, on its owning event loop.
-    Cross-process exclusion and bounded start/stop are backend obligations.
+    All workers must use the same trusted persistent Lease. Bounded start/stop
+    and containment remain backend obligations.
     No automatic retry, unlock, or replacement after uncertain cleanup.
     """
 
-    def __init__(self, backend):
+    def __init__(self, backend, lease):
+        if not isinstance(lease, leases.Lease):
+            raise Refused("persistent_lease_required")
+        self._lease = lease
         self._backend = backend
         self._busy = False
         self._poisoned = False
@@ -42,6 +48,10 @@ class Supervisor:
         if not callable(check) or check() is not True:
             raise Refused("runtime_admission_refused")
         # Set before the first await. Do not queue stale admissions.
+        try:
+            held = self._lease.acquire()
+        except leases.Refused as error:
+            raise Refused(str(error)) from None
         self._busy = True
         try:
             process = await self._backend.start()
@@ -62,10 +72,17 @@ class Supervisor:
                         cancelled = True
                 if task.result() is not True:
                     raise Refused("runtime_cleanup_unconfirmed")
+                held.confirm_clean()
             except (Exception, asyncio.CancelledError):
                 self._poisoned = True
                 raise Refused("runtime_cleanup_unconfirmed") from None
             finally:
-                self._busy = False
+                try:
+                    held.close()
+                except OSError:
+                    self._poisoned = True
+                    raise Refused("runtime_cleanup_unconfirmed") from None
+                finally:
+                    self._busy = False
             if cancelled:
                 raise asyncio.CancelledError

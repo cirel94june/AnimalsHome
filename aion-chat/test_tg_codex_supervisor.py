@@ -3,6 +3,17 @@ import asyncio
 import sys
 import pytest
 from tg_codex_supervisor import Supervisor, Refused
+from tg_codex_lease import Lease
+
+
+@pytest.fixture
+def lease(tmp_path):
+    p = tmp_path / "profile"
+    p.mkdir(mode=0o700)
+    f = p / "sdk.lease"
+    f.write_bytes(b"idle\n")
+    f.chmod(0o600)
+    return Lease(p)
 
 
 class Backend:
@@ -32,10 +43,10 @@ class Backend:
         return self.confirm
 
 
-def test_denial_no_start_and_exclusive_lease():
+def test_denial_no_start_and_exclusive_lease(lease):
     async def scenario():
         b = Backend()
-        s = Supervisor(b)
+        s = Supervisor(b, lease)
         with pytest.raises(Refused, match="admission"):
             async with s.process(lambda: False):
                 pytest.fail("denied")
@@ -50,11 +61,11 @@ def test_denial_no_start_and_exclusive_lease():
     asyncio.run(scenario())
 
 
-def test_partial_start_failure_is_cleaned_up():
+def test_partial_start_failure_is_cleaned_up(lease):
     async def scenario():
         b = Backend()
         b.fail_start = True
-        s = Supervisor(b)
+        s = Supervisor(b, lease)
         with pytest.raises(RuntimeError):
             async with s.process(lambda: True):
                 pytest.fail("start failed")
@@ -66,12 +77,12 @@ def test_partial_start_failure_is_cleaned_up():
 
 
 @pytest.mark.parametrize("raises", [False, True])
-def test_uncertain_cleanup_blocks_future_launch(raises):
+def test_uncertain_cleanup_blocks_future_launch(raises, lease):
     async def scenario():
         b = Backend()
         b.confirm = False
         b.fail_stop = raises
-        s = Supervisor(b)
+        s = Supervisor(b, lease)
         with pytest.raises(Refused, match="cleanup"):
             async with s.process(lambda: True):
                 pass
@@ -83,11 +94,11 @@ def test_uncertain_cleanup_blocks_future_launch(raises):
     asyncio.run(scenario())
 
 
-def test_repeated_cancel_waits_for_cleanup():
+def test_repeated_cancel_waits_for_cleanup(lease):
     async def scenario():
         b = Backend()
         b.release.clear()
-        s = Supervisor(b)
+        s = Supervisor(b, lease)
         async def run():
             async with s.process(lambda: True):
                 await asyncio.Future()
@@ -108,7 +119,7 @@ def test_repeated_cancel_waits_for_cleanup():
     asyncio.run(scenario())
 
 
-def test_real_child_reaped_in_offline_test_sandbox():
+def test_real_child_reaped_in_offline_test_sandbox(lease):
     async def scenario():
         class Child:
             proc = None
@@ -125,8 +136,39 @@ def test_real_child_reaped_in_offline_test_sandbox():
                 await self.proc.wait()
                 return self.proc.returncode is not None
         b = Child()
-        s = Supervisor(b)
+        s = Supervisor(b, lease)
         async with s.process(lambda: True) as proc:
             assert proc.returncode is None
         assert proc.returncode is not None and not s.poisoned
+    asyncio.run(scenario())
+
+def test_new_supervisor_cannot_bypass_uncertain_cleanup(lease):
+    async def scenario():
+        b=Backend()
+        b.confirm=False
+        s=Supervisor(b,lease)
+        with pytest.raises(Refused,match="cleanup"):
+            async with s.process(lambda:True):
+                pass
+        other=Backend()
+        replacement=Supervisor(other,lease)
+        with pytest.raises(Refused,match="cleanup"):
+            async with replacement.process(lambda:True):
+                pytest.fail("stale lease")
+        assert other.starts==other.stops==0
+    asyncio.run(scenario())
+
+
+def test_two_instances_same_profile_exclude_each_other(lease):
+    async def scenario():
+        b,other=Backend(),Backend()
+        first,second=Supervisor(b,lease),Supervisor(other,lease)
+        async with first.process(lambda:True):
+            with pytest.raises(Refused,match="busy"):
+                async with second.process(lambda:True):
+                    pytest.fail("concurrent")
+            assert other.starts==other.stops==0
+        async with second.process(lambda:True):
+            pass
+        assert other.starts==other.stops==1
     asyncio.run(scenario())

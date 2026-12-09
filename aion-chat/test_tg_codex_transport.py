@@ -139,8 +139,14 @@ def test_runtime_denial_before_setup_and_revocation_before_thread():
     assert io.closed
     assert [x["method"] for x in io.writes]==["initialize","initialized"]
 
-def test_supervised_transport_cleans_before_return():
+def test_supervised_transport_cleans_before_return(tmp_path):
     from tg_codex_supervisor import Supervisor
+    from tg_codex_lease import Lease
+    profile=tmp_path/"profile"
+    profile.mkdir(mode=0o700)
+    marker=profile/"sdk.lease"
+    marker.write_bytes(b"idle\n")
+    marker.chmod(0o600)
     io=IO(events())
     class Backend:
         async def start(self):
@@ -149,9 +155,10 @@ def test_supervised_transport_cleans_before_return():
             io.closed=True
             return True
     async def scenario():
-        supervisor=Supervisor(Backend())
+        supervisor=Supervisor(Backend(),Lease(profile))
         result=await t.execute(plan(),model="gpt-fixture",cwd="/isolated",
             isolated_process=lambda:supervisor.process(lambda:True),
             check_runtime=lambda:True,authorize_turn=lambda:True)
         assert result.text=="Hello!" and io.closed
+        assert marker.read_bytes()==b"idle\n"
     asyncio.run(scenario())
