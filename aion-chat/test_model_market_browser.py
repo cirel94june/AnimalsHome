@@ -637,3 +637,63 @@ def test_reported_performance_without_sample_count_is_not_healthy():
         assert "站方报告 100%" not in page.locator(".market-card").inner_text()
         assert not errors,errors
         browser.close()
+
+def test_own_evidence_overview_distinguishes_outcomes_directory_and_stale_on_mobile():
+    html=(ROOT/"static/model-market.html").read_text()
+    css=(ROOT/"static/model-market.css").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    now=1796789000
+    cases=[
+        ("gemini-observed",18,1,1,now-30,"listed"),
+        ("gemini-small",1,0,0,now-20,"unchecked"),
+        ("gemini-failed",2,3,1,now-10,"listed"),
+        ("gemini-old",90,0,0,now-200000,"listed"),
+        ("gemini-directory",90,0,0,now-10,"not_listed"),
+        ("claude-other",12,0,0,now-5,"listed"),
+    ]
+    routes=[]
+    for name,c,f,i,t,d in cases:
+        routes.append({"route_id":name,"route_name":name,"provider":"Fixture supplier","endpoint_bucket":name,
+          "models":[{"model_name":name,"model_key":"alias-"+name,
+                     "group_status":"owner_declared","group":"Fixture group","group_price_status":"quoted",
+                     "group_quote":{"quota_type":1,"price_quote":{"cny":{"request":0.01}}},
+                     "directory_evidence":{"status":d},"recent_activity":{"requests":c+f+i+7,
+                          "completed":c,"failed":f,"interrupted":i,"last_seen":t}}]})
+    fixture={"providers":[],"models":[],"own_routes":routes,"generated_at":now}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        page=browser.new_page(viewport={"width":390,"height":844})
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
+        page.add_style_tag(content=css)
+        page.evaluate("""fixture=>{
+            window.catalog=fixture;window.requests=[];window.fail=false;
+            window.fetch=async (url,opts={})=>{
+                window.requests.push({url,method:opts.method||"GET"});
+                return window.fail?{ok:false,status:503}:{ok:true,status:200,json:async()=>structuredClone(window.catalog)};
+            };
+        }""",fixture)
+        page.add_script_tag(content=js)
+        page.locator("#ownEvidenceRows article").first.wait_for()
+        assert page.locator("#ownEvidenceRows [data-evidence=observed]").count()==2
+        page.locator("[data-own-query=gemini]").click()
+        assert page.locator("#ownEvidenceRows article").count()==5
+        assert page.locator("#ownEvidenceRows article").first.get_attribute("data-evidence")=="observed"
+        assert "完成 18 · 失败 1 · 中断 1" in page.locator("#ownEvidenceRows article").first.inner_text()
+        assert "用量账本 27 次（独立口径）" in page.locator("#ownEvidenceRows article").first.inner_text()
+        assert "¥0.01" in page.locator("#ownEvidenceRows article").first.inner_text()
+        page.locator("#ownEvidenceFilter").select_option("attention")
+        assert page.locator("#ownEvidenceRows article").count()==2
+        assert "gemini-directory" in page.locator("#ownEvidenceRows").inner_text()
+        page.locator("#ownEvidenceFilter").select_option("unknown")
+        assert page.locator("#ownEvidenceRows article").count()==2
+        assert "gemini-old" in page.locator("#ownEvidenceRows").inner_text()
+        assert page.evaluate("window.requests.length")==1
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.evaluate("window.fail=true")
+        page.locator("#refreshButton").click()
+        page.get_by_text("家庭记录尚未刷新，暂不提供近期判断。",exact=True).wait_for()
+        assert page.locator("#ownEvidenceRows article").count()==0
+        assert not errors,errors
+        browser.close()

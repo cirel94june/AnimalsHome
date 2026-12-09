@@ -27,6 +27,16 @@
         <div><strong id="updatedAt">读取中</strong><span>最近更新</span></div>
       </div>
     </section>
+    <section class="market-provider-section" id="ownFeedOverview">
+      <div class="market-results-heading"><div><h2>我的口粮速览</h2><p>先看家庭已有线路的真实调用结果，再看公开参考价。不会发送新推理请求。</p></div><a href="#ownFeedInventory" class="market-own-settings">管理分组</a></div>
+      <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
+      <div class="market-quick-search" aria-label="搜索我的口粮"><button type="button" data-own-query="gemini">🦜 Gemini</button><button type="button" data-own-query="claude">🐦 Claude</button><button type="button" data-own-query="gpt">🦊 GPT</button><button type="button" data-own-query="">全部</button></div>
+      <label class="market-filter"><span>近期记录筛选</span><select id="ownEvidenceFilter"><option value="all">全部记录</option><option value="observed">有较充分的完成证据</option><option value="attention">需要留意</option><option value="unknown">样本不足或未知</option></select></label>
+      <p class="market-own-note" id="ownEvidenceSummary" role="status">正在读取家庭线路记录…</p>
+      <div id="ownEvidenceRows" class="market-own-evidence"></div>
+      <button id="ownEvidenceMore" type="button" class="market-show-more" hidden>显示更多已保存口粮</button>
+      <p class="market-own-note">依据服务器今天及昨天的结果记录，不是主动探测或成功率保证。完成证据较充分：至少10条结果、完成占比至少90%、最近48小时有结果，且无当前目录异常；其他记录单列。账本请求次数与结果记录可能不是同一批请求，不把差额当成失败。历史不能证明当前 Key、分组、TG 或未来可用性。</p>
+    </section>
     <section class="market-search-panel">
       <label class="market-search">
         <span aria-hidden="true">⌕</span>
@@ -87,9 +97,9 @@
         <span>试试 gemini、opus、sonnet 或 gpt；也可以清除筛选，查看全部目录记录。</span>
       </div>
     </section>
-    <section class="market-provider-section">
+    <section class="market-provider-section" id="ownFeedInventory">
       <div class="market-results-heading"><div><h2>我的口粮 · 供应商与分组</h2><p>同一保存地址下管理独立分组；每组保留自己的 Key 和模型。实际分组、参考价及近期调用放在一起。</p><a href="/settings" class="market-own-settings">前往设置：新增分组／编辑模型</a></div><span class="market-result-count" id="ownFeedCount">—</span></div>
-      <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
+      <p class="market-own-note">与上方「我的口粮速览」共用搜索条件。</p>
       <button id="ownCheckBatch" class="market-declare" type="button" disabled>核验搜索命中的线路目录</button>
       <p id="ownCheckStatus" class="market-own-note" role="status"></p>
       <div id="ownFeedRoutes" class="market-own-routes"></div>

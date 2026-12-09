@@ -345,10 +345,57 @@
     }
     return html+'</div>';
   }
+  // Historical outcomes use their own denominator, separate from usage.
+  const count = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  let ownEvidenceShown=6;
+  function ownEvidence(route, model) {
+    const r=model.recent_activity;
+    const c=count(r?.completed), f=count(r?.failed), i=count(r?.interrupted);
+    const total=c+f+i;
+    const age=state.ownGeneratedAt+(performance.now()-state.ownLoadedAt)/1000-number(r?.last_seen);
+    const dated=state.ownGeneratedAt>0 && number(r?.last_seen)>0 && Number.isFinite(age) && age>=0 && age<=172800;
+    const ratio=total?c/total:0;
+    const issue=route.ambiguous || model.group_status==="identity_changed" ||
+        ["not_listed","unavailable"].includes(model.directory_evidence?.status);
+    const kind=issue || (dated && (f>0 || i>0) && ratio<0.9) ? "attention" :
+        dated && total>=10 && ratio>=0.9 ? "observed" : "unknown";
+    return {route,model,c,f,i,total,ratio,kind,dated,issue};
+  }
+  function renderOwnEvidence(routes) {
+    const area=$("ownEvidenceRows"), more=$("ownEvidenceMore");
+    if(state.ownFresh!==true){
+      area.replaceChildren();more.hidden=true;
+      $("ownEvidenceSummary").textContent="家庭记录尚未刷新，暂不提供近期判断。";
+      return;
+    }
+    const rows=routes.flatMap(route=>route.models.map(model=>ownEvidence(route,model)));
+    const totals={observed:0,attention:0,unknown:0};
+    rows.forEach(r=>totals[r.kind]++);
+    $("ownEvidenceSummary").textContent=rows.length+" 个匹配配置 · "+totals.observed+" 有较充分完成证据 · "+totals.attention+" 需留意 · "+totals.unknown+" 样本不足或未知"+(state.ownGeneratedAt?" · 快照 "+date(state.ownGeneratedAt):" · 快照时间未知");
+    const rank={observed:0,attention:1,unknown:2};
+    const filter=$("ownEvidenceFilter").value;
+    const visible=rows.filter(r=>filter==="all"||r.kind===filter).sort((a,b)=>
+      rank[a.kind]-rank[b.kind] || Number(b.dated)-Number(a.dated) ||
+      b.total-a.total || a.route.route_name.localeCompare(b.route.route_name,"zh-CN"));
+    const labels={observed:"近期完成证据较充分",attention:"需要留意",unknown:"样本不足或未知"};
+    area.innerHTML=visible.slice(0,ownEvidenceShown).map(r=>{
+      const m=r.model;
+      const countText="结果记录 "+r.total+" · 完成 "+r.c+" · 失败 "+r.f+" · 中断 "+r.i;
+      const history=r.total?countText+" · "+(r.dated?"最近 "+date(m.recent_activity.last_seen):"最近结果时间未知或过期"):"暂无明确结果记录";
+      const flags=r.issue?" · 当前目录或线路身份有待核实":"";
+      const ledger=count(m.recent_activity?.requests);
+      return '<article class="market-evidence-card" data-evidence="'+r.kind+'"><div class="market-card-head"><strong>'+esc(m.model_name)+'</strong><span class="market-pill '+(r.kind==="observed"?"good":r.kind==="attention"?"warn":"")+'">'+labels[r.kind]+'</span></div>'+
+        '<p>'+esc(r.route.provider+" · "+r.route.route_name+(m.group?" · "+m.group:" · 分组待确认")+(m.model_key&&m.model_key!==m.model_name?" · "+m.model_key:""))+'</p>'+
+        '<p>'+esc(history+flags)+'</p><p>'+esc(m.recent_activity&&Number.isSafeInteger(m.recent_activity.requests)?"用量账本 "+ledger+" 次（独立口径）":"暂无用量账本数据")+'</p>'+
+        '<p class="market-evidence-price">'+ownQuoteText(m)+'</p></article>';
+    }).join("")||'<p class="market-own-note">没有符合筛选的已保存口粮。</p>';
+    more.hidden=visible.length<=ownEvidenceShown;
+  }
   function renderOwnFeed() {
     const query=searchText($('ownFeedSearch').value.trim());
     const routes=(state.ownRoutes || []).map(route=>({...route,models:route.models.filter(model=>
-      searchText([route.route_name,route.provider,model.model_name,model.group].join(' ')).includes(query))})).filter(route=>route.models.length);
+      searchText([route.route_name,route.provider,model.model_name,model.model_key,model.group].join(' ')).includes(query))})).filter(route=>route.models.length);
+    renderOwnEvidence(routes);
     state.ownChecks=routes.filter(r=>r.directory_check).map(r=>({name:r.route_name,body:r.directory_check})).slice(0,8);
     $('ownCheckBatch').disabled=declarationBusy || state.busy || !state.ownChecks.length;
     $('ownCheckBatch').textContent='核验搜索命中的 '+state.ownChecks.length+' 条线路目录'+(routes.filter(r=>r.directory_check).length>8?'（本次最多8条）':'');
@@ -420,6 +467,9 @@
     renderProviders();
     state.publicHistory=payload.public_history||{};
     state.ownRoutes=Array.isArray(payload.own_routes) ? payload.own_routes : [];
+    state.ownGeneratedAt=number(payload.generated_at);
+    state.ownLoadedAt=performance.now();
+    state.ownFresh=true;
     renderOwnFeed();
     renderResults();
   }
@@ -440,6 +490,7 @@
       state.models = Array.isArray(payload.models) ? payload.models : [];
       render(payload);
     } catch (error) {
+      state.ownFresh=false;renderOwnEvidence([]);
       $('marketError').textContent = (error.message || '读取失败') + '。请稍后重试。';
       $('marketError').hidden = false;
       if (!state.models.length) $('marketResults').innerHTML = '<div class="market-empty"><strong>暂时没有拿到报价</strong><span>检查连接后点右上角刷新。</span></div>';
@@ -450,7 +501,12 @@
       $('ownCheckBatch').disabled = declarationBusy || !state.ownChecks?.length;
     }
   }
-  $('ownFeedSearch').addEventListener('input',renderOwnFeed);
+  $("ownFeedSearch").addEventListener("input",()=>{ownEvidenceShown=6;renderOwnFeed();});
+  document.querySelectorAll("[data-own-query]").forEach(b=>b.addEventListener("click",()=>{
+    $("ownFeedSearch").value=b.dataset.ownQuery;ownEvidenceShown=6;renderOwnFeed();
+  }));
+  $("ownEvidenceFilter").addEventListener("change",()=>{ownEvidenceShown=6;renderOwnFeed();});
+  $("ownEvidenceMore").addEventListener("click",()=>{ownEvidenceShown+=12;renderOwnFeed();});
   $('ownFeedRoutes').addEventListener('change',e=>{
     if (!e.target.matches('[data-own-group-choice]')) return;
     e.target.closest('.market-own-group-controls').querySelector('[data-own-group-save]').disabled=declarationBusy||state.busy||!e.target.value;

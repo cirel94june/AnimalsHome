@@ -163,3 +163,10 @@ html[data-theme="dark"] .market-quick-search button, html[data-theme="dark"] .ma
 
 .market-own-endpoint-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px; }
 .market-own-endpoint-heading p { margin:0; }
+
+.market-own-evidence{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:9px;margin:12px 0}
+.market-evidence-card{min-width:0;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface);overflow-wrap:anywhere}
+.market-evidence-card strong{font-size:14px;min-width:0}
+.market-evidence-card .market-pill{flex-shrink:0;max-width:48%;white-space:normal}
+.market-evidence-card p{font-size:12px;line-height:1.55;margin-top:5px;color:var(--text2)}
+.market-evidence-card .market-evidence-price{color:var(--text);font-size:12px}
