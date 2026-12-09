@@ -42,9 +42,9 @@ class IO:
         try:yield self
         finally:self.closed=True
 
-def run(io,guard=lambda:True,p=None):
+def run(io,guard=lambda:True,p=None,check=lambda:True):
     return asyncio.run(t.execute(p or plan(),model="gpt-fixture",cwd="/isolated",
-        isolated_process=io.process,authorize_turn=guard))
+        isolated_process=io.process,check_runtime=check,authorize_turn=guard))
 
 def test_exactly_one_turn_visible_text_and_usage():
     io=IO(events());calls=[]
@@ -101,7 +101,7 @@ def test_cancellation_and_timeout_cleanup(monkeypatch):
             await asyncio.sleep(10)
         io.readline=read
         task=asyncio.create_task(t.execute(plan(),model="gpt-fixture",cwd="/isolated",
-            isolated_process=io.process,authorize_turn=lambda:True))
+            isolated_process=io.process,check_runtime=lambda:True,authorize_turn=lambda:True))
         await asyncio.wait_for(entered.wait(),1)
         if cancel:
             task.cancel()
@@ -118,7 +118,7 @@ def test_plan_model_cannot_be_substituted_and_nested_completion_supported():
     io=IO(events())
     with pytest.raises(t.Refused,match="model_mismatch"):
         asyncio.run(t.execute(plan(),model="other-model",cwd="/isolated",
-            isolated_process=io.process,authorize_turn=lambda:True))
+            isolated_process=io.process,check_runtime=lambda:True,authorize_turn=lambda:True))
     assert io.writes==[]
     rows=events()
     del rows[-1]["params"]["turnId"]
@@ -126,3 +126,32 @@ def test_plan_model_cannot_be_substituted_and_nested_completion_supported():
     rows[-1]["params"]["turn"]["id"]="other"
     with pytest.raises(t.Refused,match="turn_failed"):
         run(IO(rows))
+
+def test_runtime_denial_before_setup_and_revocation_before_thread():
+    io=IO(events())
+    with pytest.raises(t.Refused,match="runtime_admission_refused"):
+        run(io,check=lambda:False)
+    assert not io.writes and not io.closed
+    io=IO(events())
+    verdicts=iter([True,False])
+    with pytest.raises(t.Refused,match="runtime_admission_refused"):
+        run(io,check=lambda:next(verdicts))
+    assert io.closed
+    assert [x["method"] for x in io.writes]==["initialize","initialized"]
+
+def test_supervised_transport_cleans_before_return():
+    from tg_codex_supervisor import Supervisor
+    io=IO(events())
+    class Backend:
+        async def start(self):
+            return io
+        async def stop(self):
+            io.closed=True
+            return True
+    async def scenario():
+        supervisor=Supervisor(Backend())
+        result=await t.execute(plan(),model="gpt-fixture",cwd="/isolated",
+            isolated_process=lambda:supervisor.process(lambda:True),
+            check_runtime=lambda:True,authorize_turn=lambda:True)
+        assert result.text=="Hello!" and io.closed
+    asyncio.run(scenario())

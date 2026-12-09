@@ -96,27 +96,33 @@ class _Protocol:
                 raise Refused("unexpected_setup_event")
 
 
-async def execute(plan, *, model, cwd, isolated_process, authorize_turn):
+async def execute(plan, *, model, cwd, isolated_process, check_runtime, authorize_turn):
     """Run one protocol turn through a trusted, already-isolated supervisor.
 
     isolated_process is an async context-manager factory, not a path or a
     caller-selected command. It MUST stop/reap the process before exiting,
     even on cancellation. authorize_turn is a synchronous, one-use admission
-    guard run immediately before turn/start. No automatic resume fallback.
+    guard run immediately before turn/start. check_runtime is a separate,
+    side-effect-free current authorization check before process and thread
+    setup. No automatic resume fallback.
     This adapter bounds visible output bytes, not upstream output tokens.
     """
     if not isinstance(plan,sessions.Plan) or not isinstance(model,str) or not model.strip() or len(model)>200:
         raise Refused("invalid_plan")
     if plan.model!=model:
         raise Refused("model_mismatch")
-    if not isinstance(cwd,str) or not cwd.startswith("/") or not callable(authorize_turn):
+    if not isinstance(cwd,str) or not cwd.startswith("/") or not callable(authorize_turn) or not callable(check_runtime):
         raise Refused("runtime_not_ready")
+    if check_runtime() is not True:
+        raise Refused("runtime_admission_refused")
     try:
         async with asyncio.timeout(TIMEOUT):
             async with isolated_process() as process:
                 rpc=_Protocol(process)
                 await rpc.request(1,"initialize",{"clientInfo":{"name":"animalshome_tg_private","version":"1.0"}})
                 await rpc.write({"method":"initialized","params":{}})
+                if check_runtime() is not True:
+                    raise Refused("runtime_admission_refused")
                 params={"model":model,"cwd":cwd,"approvalPolicy":"never","sandbox":"read-only"}
                 if plan.resume_thread_id:
                     result=await rpc.request(2,"thread/resume",{**params,"threadId":plan.resume_thread_id,"excludeTurns":True})
