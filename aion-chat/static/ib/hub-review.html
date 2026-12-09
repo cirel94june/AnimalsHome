@@ -66,7 +66,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" data-status="pending" aria-selected="true">暂存记录<b id="n-pending"></b></button>
     <button class="tab" role="tab" data-status="review_after" aria-selected="false">已保存<b id="n-review"></b></button>
-    <button class="tab" role="tab" data-status="promotion_failed" aria-selected="false">维护检查</button>
+    <button class="tab" role="tab" data-status="promotion_failed" aria-selected="false">写入检查<b id="n-failed"></b></button>
   </div>
   <div class="list" id="list"></div>
   <div class="paging" id="paging" hidden><button id="prev">上一页</button><span id="page-number"></span><button id="next">下一页</button></div>
@@ -91,7 +91,8 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     var overview = document.getElementById('overview');
     api('GET', '/api/hub-review/summary').then(function (j) {
       if (j.__status !== 200) throw Error('summary unavailable');
-      document.getElementById('n-pending').textContent = j.waiting || '';
+      // waiting mixes pending and promotion_failed. Only list totals
+      // establish each tab's count.
       document.getElementById('n-review').textContent = j.review_after || '';
       if (!overview) return;
       var g = j.governance;
@@ -115,6 +116,9 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     api('GET', '/api/hub-review/list?status=' + st + '&page=' + requested).then(function (j) {
       if (seq !== loadSeq) return;
       if (j.__status !== 200 || !Array.isArray(j.items)) throw Error(j.detail || '读不到');
+      var badge = document.getElementById(st === 'pending' ? 'n-pending' :
+        st === 'review_after' ? 'n-review' : 'n-failed');
+      if (badge && Number.isInteger(j.total)) badge.textContent = j.total || '';
       var pages = Number.isInteger(j.total) ? Math.max(1, Math.ceil(j.total / 50)) : requested;
       if (requested > pages) { page = pages; load(); return; }
       if (paging) {
@@ -220,6 +224,10 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     api('POST',url,body).then(function(j){
       if(j.__status===200 && j.ok) {
         toast(preference?(j.deferred?'已暂缓，原话保留':'已恢复查看'):'已保存');
+        var pendingCount=document.getElementById('n-pending');
+        var failedCount=document.getElementById('n-failed');
+        if(pendingCount)pendingCount.textContent='';
+        if(failedCount)failedCount.textContent='';
         loadSummary();if(seq===loadSeq)load();return;
       }
       Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.disabled=false;});
