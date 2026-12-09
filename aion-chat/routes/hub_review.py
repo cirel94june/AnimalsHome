@@ -24,7 +24,51 @@ router = APIRouter(prefix="/api/hub-review", tags=["hub-review"])
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 _ITEM_FIELDS = ("id", "content", "proposed_room", "proposer_ai_id", "owner_ai", "category", "triage_reason",
                 "evidence_excerpt", "verified_quote", "event_date", "created_at", "status", "applied_memory_id")
-_TARGET_FIELDS = ("id", "content", "room", "status", "updated_at")
+_TARGET_FIELDS = ("id", "content", "room", "status", "updated_at", "same_scope")
+_GOV_COUNTS = ("saved_optional", "saved_conflict_evidence", "saved_needs_check",
+               "pending_existing_auto_route", "pending_evidence", "held_evidence",
+               "promotion_failed", "legacy_or_unknown_protocol")
+_GUIDANCE_ACTIONS = {"approve", "reject", "approve_edit", "approve_retire_selected",
+                     "seen", "seen_edit", "seen_retire", "seen_retire_selected",
+                     "defer", "resume"}
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def _governance(raw):
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        return None
+    counts = raw.get("counts")
+    keys = ("total", "optional_evidence", "operational_checks", "unclassified_pending",
+            "routine_owner_required")
+    if (not isinstance(counts, dict) or any(not _count(counts.get(k)) for k in _GOV_COUNTS)
+            or any(not _count(raw.get(k)) for k in keys)):
+        return None
+    if raw["total"] != sum(counts[k] for k in _GOV_COUNTS):
+        return None
+    return {"version": 1, "counts": {k: counts[k] for k in _GOV_COUNTS},
+            **{k: raw[k] for k in keys}}
+
+
+def _guidance(raw):
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        return None
+    if not isinstance(raw.get("actions"), list):
+        return None
+    out = _pick(raw, ("version", "request_state", "verified_quote", "saved_state",
+                      "reason", "question", "if_deferred", "edit_limitation"))
+    out["actions"] = [_pick(a, ("id", "label", "effect")) for a in raw["actions"]
+                      if isinstance(a, dict) and a.get("id") in _GUIDANCE_ACTIONS]
+    pref = raw.get("decision_preference")
+    if (isinstance(pref, dict) and isinstance(pref.get("revision"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", pref["revision"])
+            and type(pref.get("deferred")) is bool
+            and pref.get("action") == ("resume" if pref["deferred"] else "defer")):
+        out["decision_preference"] = _pick(pref, ("revision", "deferred", "scope", "action",
+                                                  "label", "effect"))
+    return out
 
 
 def _hub(owner: bool) -> tuple[str, dict[str, str]]:
@@ -80,11 +124,15 @@ async def summary():
     status, data = await _send("GET", "/api/proposals/summary", owner=False)
     if status != 200 or not isinstance(data, dict):
         raise HTTPException(502, "读不到待确认的数量")
-    return {key: data.get(key) for key in ("waiting", "review_after", "oldest_at")}
+    result = {key: data.get(key) for key in ("waiting", "review_after", "oldest_at")}
+    governance = _governance(data.get("governance"))
+    if governance is not None:
+        result["governance"] = governance
+    return result
 
 
 @router.get("/list")
-async def list_items(status: Literal["pending", "review_after"] = "pending", page: int = 1):
+async def list_items(status: Literal["pending", "review_after", "promotion_failed"] = "pending", page: int = 1):
     code, data = await _send("GET", "/api/proposals", owner=True,
                              params={"status": status, "page": max(1, int(page)), "per_page": 50})
     if code == 403:
@@ -99,6 +147,9 @@ async def list_items(status: Literal["pending", "review_after"] = "pending", pag
         item["who"] = names.get(hub_id.lower(), hub_id)  # 页面上显示名字，不显示 Hub 编号
         targets = raw.get("conflict_targets") if isinstance(raw, dict) else None
         item["conflict_targets"] = [_pick(t, _TARGET_FIELDS) for t in targets or [] if isinstance(t, dict)]
+        guidance = _guidance(raw.get("review_guidance")) if isinstance(raw, dict) else None
+        if guidance is not None:
+            item["review_guidance"] = guidance
         items.append(item)
     return {"total": data.get("total"), "page": data.get("page"), "items": items}
 
@@ -150,3 +201,25 @@ async def review(proposal_id: str, body: Review):
     if code == 403:
         raise HTTPException(502, "Hub 不认这把主人钥匙，要在服务器上检查")
     raise HTTPException(502, f"Memory Hub 返回错误（{code}），这次不算保存")
+
+class DecisionPreference(BaseModel):
+    action: Literal["defer", "resume"]
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/{proposal_id}/decision-preference")
+async def decision_preference(proposal_id: str, body: DecisionPreference):
+    if not _ID.fullmatch(proposal_id or ""):
+        raise HTTPException(400, "编号不对")
+    code, data = await _send(
+        "POST", f"/api/proposals/{quote(proposal_id, safe='')}/decision-preference",
+        owner=True, json=body.model_dump())
+    if (code == 200 and isinstance(data, dict) and not data.get("error")
+            and data.get("status") in ("saved", "unchanged")
+            and data.get("deferred") is (body.action == "defer")):
+        return {"ok": True, "deferred": data["deferred"]}
+    if code == 409:
+        raise HTTPException(409, "问题或旧版本已经变化，请刷新")
+    if code == 404:
+        raise HTTPException(503, "当前 Hub 尚不支持暂缓，或记录已变化；请刷新")
+    raise HTTPException(502, "暂缓偏好没有确认保存")

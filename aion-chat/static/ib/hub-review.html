@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#dfe9f6">
-<title>家里的记忆 · 待确认</title>
+<title>家里的记忆 · 整理与查阅</title>
 <link rel="stylesheet" href="/static/ib/desk.css">
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -42,17 +42,34 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
 .empty { text-align: center; padding: 48px 20px; color: var(--ib-tx3, #7b8aa6); font-size: 14px; line-height: 1.7; }
 .toast { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 88%;
   background: rgba(20,30,50,.86); color: #fff; padding: 10px 16px; border-radius: 14px; font-size: 14px; z-index: 50; }
+  .overview { margin: 8px 16px 12px; padding: 16px; border-radius: 18px; background: rgba(255,255,255,.58); border: 1px solid rgba(255,255,255,.85); font-size: 14px; line-height: 1.65; }
+  .overview strong { display: block; font-size: 18px; font-weight: 500; margin-bottom: 5px; }
+  .metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:12px; }
+  .metric { border-top:1px solid rgba(120,150,200,.25); padding-top:8px; font-size:12px; }
+  .metric b { display:block; font-size:19px; font-weight:500; }
+  .state { font-size:12px; font-weight:600; color:var(--ib-tx2,#4a5d80); margin:0 0 8px; }
+  .explain { margin-top:12px; padding:10px 12px; background:rgba(255,255,255,.5); border-radius:12px; font-size:13px; line-height:1.6; white-space:pre-wrap; }
+  .paging { display:flex; align-items:center; justify-content:center; gap:14px; padding:20px 16px; font-size:13px; }
+  .paging[hidden] { display:none; }
+  .paging button { padding:8px 12px; border:1px solid rgba(120,150,200,.25); background:rgba(255,255,255,.7); border-radius:12px; color:inherit; }
+  .paging button:disabled {opacity:.45;}
+  .old span {overflow-wrap:anywhere;}
+  .btns button {min-width: 38%; }
+  @media(min-width:720px) { .page {max-width:760px;margin:auto;} }
 </style>
 </head>
 <body>
 <div class="page">
-  <div class="top-bar"><button class="back-btn" onclick="history.length > 1 ? history.back() : (location.href='/')">⬅</button><h2>家里的记忆 · 待确认</h2></div>
-  <p class="intro">「要你点头」的，你点了才会记下。「看一眼」的已经按你的原话记下了，没问题就点一下，不看也不影响。收起都不是删除，可以找回。</p>
+  <div class="top-bar"><button class="back-btn" onclick="history.length > 1 ? history.back() : (location.href='/')">⬅</button><h2>家里的记忆 · 整理与查阅</h2></div>
+  <p class="intro">普通记录不需要逐条处理。保存的记忆可以自愿纠正，暂存证据不代表已经成为事实。</p>
+  <section class="overview" id="overview" aria-live="polite">正在读取记忆整理状态…</section>
   <div class="tabs" role="tablist">
-    <button class="tab" role="tab" data-status="pending" aria-selected="true">要你点头<b id="n-pending"></b></button>
-    <button class="tab" role="tab" data-status="review_after" aria-selected="false">看一眼<b id="n-review"></b></button>
+    <button class="tab" role="tab" data-status="pending" aria-selected="true">暂存记录<b id="n-pending"></b></button>
+    <button class="tab" role="tab" data-status="review_after" aria-selected="false">已保存<b id="n-review"></b></button>
+    <button class="tab" role="tab" data-status="promotion_failed" aria-selected="false">维护检查</button>
   </div>
   <div class="list" id="list"></div>
+  <div class="paging" id="paging" hidden><button id="prev">上一页</button><span id="page-number"></span><button id="next">下一页</button></div>
 </div>
 <script>
 (function () {
@@ -69,104 +86,161 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { j.__status = r.status; return j; }); });
   }
 
+  var page = 1;
   function loadSummary() {
+    var overview = document.getElementById('overview');
     api('GET', '/api/hub-review/summary').then(function (j) {
-      if (j.__status !== 200) return;
-      document.getElementById('n-pending').textContent = j.waiting ? j.waiting : '';
-      document.getElementById('n-review').textContent = j.review_after ? j.review_after : '';
-    });
+      if (j.__status !== 200) throw Error('summary unavailable');
+      document.getElementById('n-pending').textContent = j.waiting || '';
+      document.getElementById('n-review').textContent = j.review_after || '';
+      if (!overview) return;
+      var g = j.governance;
+      if (g && g.version === 1) {
+        overview.innerHTML = '<strong>' + (g.routine_owner_required ? esc(g.routine_owner_required) + ' 项必要确认' : '无需日常审批') +
+          '</strong>系统整理与自愿查阅是两回事。暂存和维护记录不等于你的待办。' +
+          '<div class="metrics"><div class="metric"><b>' + esc(g.optional_evidence) + '</b>可自愿查阅</div>' +
+          '<div class="metric"><b>' + esc(g.operational_checks) + '</b>系统维护</div>' +
+          '<div class="metric"><b>' + esc(g.unclassified_pending) + '</b>待系统判断</div></div>';
+      } else {
+        overview.innerHTML = '<strong>旧版 Hub · 兼容模式</strong>尚未提供新版整理分类。以下是旧版记录数量，不是必须处理的任务。';
+      }
+    }).catch(function () { if (overview) overview.textContent = '暂时读不到整理状态，不能判断待确认数量。'; });
   }
 
   function load() {
-    var seq = ++loadSeq, st = status;
+    var seq = ++loadSeq, st = status, requested = page;
     list.innerHTML = '<div class="empty">读取中…</div>';
-    api('GET', '/api/hub-review/list?status=' + st).then(function (j) {
+    var paging = document.getElementById('paging');
+    if (paging) paging.hidden = true;
+    api('GET', '/api/hub-review/list?status=' + st + '&page=' + requested).then(function (j) {
       if (seq !== loadSeq) return;
-      if (j.__status !== 200) { list.innerHTML = '<div class="empty">' + esc(j.detail || '读不到') + '</div>'; return; }
-      if (!j.items.length) { list.innerHTML = '<div class="empty">' + (st === 'pending' ? '没有要你点头的记忆了 ✨' : '没有要看的了 ✨') + '</div>'; return; }
+      if (j.__status !== 200 || !Array.isArray(j.items)) throw Error(j.detail || '读不到');
+      var pages = Number.isInteger(j.total) ? Math.max(1, Math.ceil(j.total / 50)) : requested;
+      if (requested > pages) { page = pages; load(); return; }
+      if (paging) {
+        paging.hidden = pages <= 1;
+        document.getElementById('page-number').textContent = requested + ' / ' + pages + ' 页';
+        document.getElementById('prev').disabled = requested <= 1;
+        document.getElementById('next').disabled = requested >= pages;
+      }
+      if (!j.items.length) { list.innerHTML = '<div class="empty">这一页没有记录。</div>'; return; }
       list.innerHTML = '';
       j.items.forEach(function (item) { list.appendChild(card(item, st)); });
+    }).catch(function(e) {
+      if (seq === loadSeq) list.innerHTML = '<div class="empty">' + esc(e.message || '网络暂时不可用') + '</div>';
     });
   }
 
   function card(item, st) {
     var el = document.createElement('div'); el.className = 'card';
+    var g = item.review_guidance && item.review_guidance.version === 1 ? item.review_guidance : null;
+    var pending = st === 'pending';
+    var choices = g ? (g.actions || []) : st === 'promotion_failed' ? [] :
+      pending ? [{id:'approve',label:'保存候选'},{id:'approve_edit',label:'修改后保存'},{id:'reject',label:'不采用'}] :
+      [{id:'seen',label:'标为已看'},{id:'seen_edit',label:'修改内容'},{id:'seen_retire',label:'收起这条'}];
+    var pref = g && g.decision_preference;
+    choices = choices.filter(function(a) {
+      if (a.id === 'defer' || a.id === 'resume') return pref && a.id === pref.action;
+      return ['approve','reject','approve_edit','approve_retire_selected','seen','seen_edit','seen_retire','seen_retire_selected'].indexOf(a.id) >= 0;
+    });
+    var selectable = choices.some(function(a){return a.id === 'approve_retire_selected' || a.id === 'seen_retire_selected';});
+    // On legacy cards retain explicit old-target retirement separately, never
+    // silently attach selections to reject, edit, seen, or ordinary approve.
+    if (!g && st !== 'promotion_failed' && (item.conflict_targets || []).some(function(t){return t.status==='active' && t.updated_at;})) {
+      selectable=true;
+      choices.push({id:pending?'approve_retire_selected':'seen_retire_selected',label:'保存并收起选中的旧条目'});
+    }
+    var olds = (item.conflict_targets || []).map(function(t,i){
+      var allowed = selectable && t.status === 'active' && t.updated_at && (!g || t.same_scope === true);
+      return '<label class="old">' + (allowed ? '<input type="checkbox" data-i="' + i + '">' : '') +
+        '<span>' + esc(t.content) + '</span></label>';
+    }).join('');
+    var state = g && g.request_state === 'deferred' ? '已暂缓 · 原话仍可查阅' :
+      st === 'promotion_failed' ? '系统写入待检查' : pending ? '暂存 · 尚未成为正式记忆' : '已保存 · 可自愿纠正';
+    if (g && g.saved_state === 'saved_version_needs_check') state = '旧卡片版本已变化';
+    if (g && g.saved_state === 'saved_link_needs_check') state = '关联版本待核查';
     var room = ROOMS[item.proposed_room] || item.proposed_room || '';
     var who = item.who || item.proposer_ai_id || item.owner_ai || '';
-    var olds = (item.conflict_targets || []).map(function (t, i) {
-      return '<label class="old"><input type="checkbox" data-i="' + i + '"><span>' + esc(t.content) + '</span></label>';
-    }).join('');
-    var pending = st === 'pending';
-    el.innerHTML =
-      '<div class="meta">' + (room ? '<span>' + esc(room) + '</span>' : '') + (who ? '<span>' + esc(who) + ' 记的</span>' : '') +
+    el.innerHTML = '<div class="state">' + esc(state) + '</div><div class="meta">' +
+      (room ? '<span>' + esc(room) + '</span>' : '') + (who ? '<span>' + esc(who) + ' 记的</span>' : '') +
       (item.created_at ? '<span>' + esc(when(item.created_at)) + '</span>' : '') + '</div>' +
       '<div class="content">' + esc(item.content) + '</div>' +
-      (item.verified_quote ? '<div class="quote">你说的：' + esc(item.verified_quote) + '</div>' :
-        item.evidence_excerpt ? '<div class="quote">来自：' + esc(item.evidence_excerpt) + '</div>' : '') +
-      (item.triage_reason ? '<div class="why">为什么要你看：' + esc(item.triage_reason) + '</div>' : '') +
-      (olds ? '<div class="olds"><h4>和这些旧的对不上，勾上的会收起：</h4>' + olds + '</div>' : '') +
-      '<div class="btns">' + (pending
-        ? '<button class="yes" data-a="approve">要</button><button data-a="edit">改一下再要</button><button class="no" data-a="reject">不要</button>'
-        : '<button class="yes" data-a="seen">没问题</button><button data-a="edit">改一下</button><button class="no" data-a="retire">不对</button>') +
-      '</div>';
-    el.addEventListener('click', function (e) {
-      var btn = e.target.closest('button[data-a]'); if (!btn) return;
+      (item.verified_quote && item.verified_quote !== item.content ? '<div class="quote">原话：' + esc(item.verified_quote) + '</div>' :
+       !item.verified_quote && item.evidence_excerpt ? '<div class="quote">来源片段：' + esc(item.evidence_excerpt) + '</div>' : '') +
+      (g ? '<div class="explain">' + esc(g.reason || '') + (g.question ? '\n' + esc(g.question) : '') +
+       (g.if_deferred ? '\n' + esc(g.if_deferred) : '') + (g.edit_limitation ? '\n' + esc(g.edit_limitation) : '') + '</div>' :
+       '<div class="why">旧版记录，尚无新版核验说明。' + (item.triage_reason ? ' 类型：' + esc(item.triage_reason) : '') + '</div>') +
+      (olds ? '<div class="olds"><h4>关联旧记忆（不代表一定矛盾）' + (selectable ? ' · 只有明确选择并提交收起操作才会改变旧条目' : '') + '</h4>' + olds + '</div>' : '') +
+      '<div class="btns">' + choices.map(function(a) {
+        return '<button data-a="' + esc(a.id) + '" title="' + esc(a.effect || '') + '">' + esc(a.label || a.id) + '</button>';
+      }).join('') + '</div>';
+    el.addEventListener('click', function(e) {
+      var btn = e.target.closest('button[data-a]'); if (!btn || btn.disabled) return;
       var action = btn.dataset.a;
-      if (action === 'edit') { openEdit(el, item, pending); return; }
-      var body = { action: pending ? (action === 'reject' ? 'reject' : 'approve') : 'seen' };
-      if (action === 'retire') {
-        if (!confirm('这条记忆收起来？以后还能找回。')) return;
+      if (!choices.some(function(a){return a.id===action;})) return;
+      if (action === 'defer' || action === 'resume') {
+        send(el,item,{action:action,expected_revision:pref.revision},true); return;
+      }
+      if (action === 'approve_edit' || action === 'seen_edit') { openEdit(el,item,action==='approve_edit'); return; }
+      var body = {action:action.indexOf('seen')===0?'seen':action==='reject'?'reject':'approve'};
+      if (action === 'seen_retire') {
+        if (!confirm('收起这条记忆？保留历史。')) return;
         body.retire = true;
       }
-      send(el, item, body);
+      if (action.indexOf('retire_selected')>=0) {
+        var picked = retireIds(el,item);
+        if (!picked.length) {toast('先明确选择需要收起的旧条目');return;}
+        if (!confirm('保存这次决定，并收起选中的 ' + picked.length + ' 条旧记忆？')) return;
+        body.retire_ids=picked;
+      }
+      send(el,item,body,false);
     });
     return el;
   }
-
-  function retireIds(el, item) {
-    return Array.prototype.filter.call(el.querySelectorAll('.old input'), function (box) { return box.checked; })
-      .map(function (box) { var t = item.conflict_targets[+box.dataset.i]; return { id: t.id, updated_at: t.updated_at }; });
+  function retireIds(el,item) {
+    return Array.prototype.filter.call(el.querySelectorAll('.old input'),function(box){return box.checked;})
+      .map(function(box){var t=item.conflict_targets[+box.dataset.i];return {id:t.id,updated_at:t.updated_at};});
   }
-
-  function openEdit(el, item, pending) {
-    if (el.querySelector('.edit')) return;
-    var area = document.createElement('textarea'); area.className = 'edit'; area.value = item.content || '';
-    var row = document.createElement('div'); row.className = 'btns';
-    row.innerHTML = '<button class="yes" data-save>就这样记</button><button data-cancel>算了</button>';
-    el.querySelector('.btns').before(area, row);
-    row.querySelector('[data-cancel]').onclick = function () { area.remove(); row.remove(); };
-    row.querySelector('[data-save]').onclick = function () {
-      var text = area.value.trim(); if (!text) { toast('写点什么再保存'); return; }
-      send(el, item, { action: pending ? 'approve' : 'seen', content: text });
+  function openEdit(el,item,pending) {
+    if(el.querySelector('.edit')) return;
+    var area=document.createElement('textarea');area.className='edit';area.value=item.content||'';area.maxLength=2000;
+    var row=document.createElement('div');row.className='btns';
+    row.innerHTML='<button class="yes" data-save>保存我的修改</button><button data-cancel>算了</button>';
+    el.querySelector('.btns').before(area,row);
+    row.querySelector('[data-cancel]').onclick=function(){area.remove();row.remove();};
+    row.querySelector('[data-save]').onclick=function(){
+      var text=area.value.trim();if(!text){toast('写点什么再保存');return;}
+      send(el,item,{action:pending?'approve':'seen',content:text},false);
     };
   }
-
-  function send(el, item, body) {
-    var picked = retireIds(el, item);
-    if (picked.length && !body.retire) body.retire_ids = picked;
-    Array.prototype.forEach.call(el.querySelectorAll('button'), function (b) { b.disabled = true; });
-    api('POST', '/api/hub-review/' + encodeURIComponent(item.id), body).then(function (j) {
-      if (j.__status === 200 && j.ok) {
-        el.remove(); toast(j.already ? '已经处理过了' : '好了'); loadSummary();
-        if (!list.children.length) load();
-        return;
+  function send(el,item,body,preference) {
+    var seq=loadSeq;
+    Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.disabled=true;});
+    var url='/api/hub-review/'+encodeURIComponent(item.id)+(preference?'/decision-preference':'');
+    api('POST',url,body).then(function(j){
+      if(j.__status===200 && j.ok) {
+        toast(preference?(j.deferred?'已暂缓，原话保留':'已恢复查看'):'已保存');
+        loadSummary();if(seq===loadSeq)load();return;
       }
-      Array.prototype.forEach.call(el.querySelectorAll('button'), function (b) { b.disabled = false; });
-      toast(j.detail || '没保存，再试一次');
-      if (j.__status === 409 || j.__status === 404) setTimeout(load, 1200);  // 刚被改过：刷新，不当成已保存
-    }).catch(function () {
-      Array.prototype.forEach.call(el.querySelectorAll('button'), function (b) { b.disabled = false; });
-      toast('网络不太好，这次没保存');
+      Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.disabled=false;});
+      toast(j.detail||'没有确认保存');
+      if((j.__status===409||j.__status===404)&&seq===loadSeq)load();
+    }).catch(function(){
+      Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.disabled=false;});
+      toast('网络异常，未确认保存');
     });
   }
 
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
     tab.onclick = function () {
-      status = tab.dataset.status;
+      status = tab.dataset.status; page = 1;
       Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) { t.setAttribute('aria-selected', t === tab ? 'true' : 'false'); });
       load();
     };
   });
+  var prev=document.getElementById('prev'), next=document.getElementById('next');
+  if(prev)prev.onclick=function(){if(page>1){page--;load();}};
+  if(next)next.onclick=function(){page++;load();};
   loadSummary(); load();
 })();
 </script>

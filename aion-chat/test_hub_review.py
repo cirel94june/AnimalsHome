@@ -132,3 +132,57 @@ def test_bad_input_never_reaches_the_hub(hub):
     assert client.post("/api/hub-review/bad%20id", json={"action": "seen"}).status_code == 400
     assert client.post("/api/hub-review/p1", json={"action": "seen", "retire_ids": [{"id": "m"}]}).status_code == 422
     assert calls == []
+
+
+def test_governance_counts_and_guidance_are_whitelisted(hub):
+    client, calls, answers = hub
+    counts = dict.fromkeys(hub_review._GOV_COUNTS, 1)
+    answers.append(Response(200, {"waiting": 5, "review_after": 3, "governance": {
+        "version": 1, "counts": {**counts, "unknown": 55}, "total": 8,
+        "optional_evidence": 3, "operational_checks": 3, "unclassified_pending": 2,
+        "routine_owner_required": 0, "secret": OWNER}}))
+    out = client.get("/api/hub-review/summary").json()
+    assert out["governance"]["counts"] == counts and "secret" not in out["governance"]
+    answers.append(Response(200, {"items": [{"id":"p1","review_guidance":{
+        "version":1,"request_state":"deferred","actions":[{"id":"resume","label":"恢复查看","secret":OWNER},
+        {"id":"bad","label":"bad"}],"decision_preference":{"revision":"a"*64,"deferred":True,
+        "action":"resume","secret":OWNER}},"conflict_targets":[{"id":"m1","same_scope":True}]}]}))
+    r = client.get("/api/hub-review/list")
+    g = r.json()["items"][0]["review_guidance"]
+    assert g["actions"] == [{"id":"resume","label":"恢复查看"}]
+    assert g["decision_preference"]["revision"] == "a"*64
+    assert OWNER not in r.text
+    assert r.json()["items"][0]["conflict_targets"][0]["same_scope"] is True
+
+
+@pytest.mark.parametrize("raw", [{"version":2}, {"version":1,"counts":{}}, None])
+def test_incomplete_governance_remains_legacy(hub,raw):
+    client, _, answers=hub
+    answers.append(Response(200,{"waiting":4,"review_after":5,"governance":raw}))
+    assert "governance" not in client.get("/api/hub-review/summary").json()
+
+
+def test_preference_write_owner_key_and_no_leak(hub):
+    client,calls,answers=hub
+    answers.append(Response(200,{"status":"saved","deferred":True,"secret":OWNER}))
+    r=client.post("/api/hub-review/p1/decision-preference",json={"action":"defer","expected_revision":"a"*64})
+    assert r.json()=={"ok":True,"deferred":True}
+    assert calls[-1]["url"]=="https://hub.example/api/proposals/p1/decision-preference"
+    assert calls[-1]["headers"]["Authorization"]==f"Bearer {OWNER}"
+    assert calls[-1]["json"]=={"action":"defer","expected_revision":"a"*64}
+
+
+@pytest.mark.parametrize("code,data,expected",[(409,{},409),(404,{},503),(200,{"status":"saved"},502),
+    (200,{"status":"saved","deferred":False},502),(200,{"error":"bad","status":"saved","deferred":True},502)])
+def test_preference_cannot_report_false_success(hub,code,data,expected):
+    client,_,answers=hub
+    answers.append(Response(code,data))
+    assert client.post("/api/hub-review/p1/decision-preference",
+                       json={"action":"defer","expected_revision":"a"*64}).status_code==expected
+
+
+def test_invalid_preference_does_not_reach_hub(hub):
+    client,calls,_=hub
+    assert client.post("/api/hub-review/p1/decision-preference",json={"action":"delete","expected_revision":"a"*64}).status_code==422
+    assert client.post("/api/hub-review/p1/decision-preference",json={"action":"defer","expected_revision":"bad"}).status_code==422
+    assert not calls
