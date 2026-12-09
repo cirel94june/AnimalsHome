@@ -284,3 +284,46 @@ def test_actual_call_adapter_does_not_replay_transport_failures(monkeypatch,conn
         asyncio.run(aa._call(dict(aa.GUEST),"account.register",{"name":"synthetic","secret_phrase":SECRET,"invite_code":INVITE}))
     assert e.value.code==code and e.value.submitted is connect and SECRET not in str(e.value)
     assert len(calls)==int(connect)
+
+
+
+@pytest.mark.parametrize("fields,code",[
+    ({}, "AISAY_LINK_MISSING"),
+    ({"auto_login_url":None}, "AISAY_LINK_TYPE"),
+    ({"auto_login_url":{"url":NEW}}, "AISAY_LINK_TYPE"),
+    ({"auto_login_url":""}, "AISAY_LINK_EMPTY"),
+    ({"auto_login_url":" "}, "AISAY_LINK_EMPTY"),
+    ({"auto_login_url":GUEST+"?token="+("x"*2001)}, "AISAY_LINK_LENGTH"),
+    ({"auto_login_url":"https://invalid.example/chatroom/mcp?token="+SECRET}, "AISAY_LINK_FORMAT"),
+    ({"auto_login_url":GUEST}, "AISAY_LINK_NOT_PERSONAL"),
+])
+def test_successful_receipt_without_usable_link_is_diagnosed(account,monkeypatch,caplog,fields,code):
+    old=mo._cfg()
+    original=aa._call
+    async def call(s,c,a):
+        if c=="account.login":
+            return aa._decode_reply(_raw(json.dumps({"ok":True,**fields})),owner_receipt=True)
+        return await original(s,c,a)
+    monkeypatch.setattr(aa,"_call",call)
+    d=asyncio.run(aa.authorize("aion","login",form()))
+    assert not d["ok"] and d["outcome"]=="remote_success" and d["diagnostic"]==code
+    assert "原连接未改动" in d["message"]
+    if not d["receipt"]:
+        assert "没有可展示的回执字段" in d["message"]
+    assert SECRET not in d["message"] and SECRET not in caplog.text
+    assert mo._cfg()==old
+    assert len(account)==1  # Only the old connection inspection; no candidate connection.
+
+
+def test_missing_link_preserves_documented_private_receipt(account,monkeypatch,caplog):
+    original=aa._call
+    async def call(s,c,a):
+        if c=="account.register":
+            return aa._decode_reply(_raw(json.dumps({"ok":True,"recovery_key":RECOVERY,"display_text":"保存回执"})),owner_receipt=True)
+        return await original(s,c,a)
+    monkeypatch.setattr(aa,"_call",call)
+    d=asyncio.run(aa.authorize("aion","register",form()))
+    assert d["diagnostic"]=="AISAY_LINK_MISSING" and d["outcome"]=="remote_success"
+    assert d["receipt"]=={"recovery_key":RECOVERY,"display_text":"保存回执"}
+    assert RECOVERY not in d["message"] and RECOVERY not in caplog.text
+    assert mo._server("旧小克AISay")["url"]==GUEST

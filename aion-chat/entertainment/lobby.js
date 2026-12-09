@@ -135,7 +135,7 @@ function addAisayAccount(member,actor){
     phrase.value='';invitation.value='';receipt.textContent='';receipt.hidden=true;
     try{
       const d=await request(mode.value,body);status.textContent=(d.message||'操作完成')+(d.diagnostic?'（'+d.diagnostic+'）':'');
-      if(reg&&!d.ok&&d.outcome==='unknown'){
+      if(reg&&!d.ok&&(d.outcome==='unknown'||d.outcome==='remote_success')){
         mode.value='login';mode.dispatchEvent(new Event('change'));
       }
       if(d.receipt&&Object.keys(d.receipt).length){receipt.textContent=Object.entries(d.receipt).map(([k,v])=>k+'：\n'+v).join('\n\n');receipt.hidden=false;}

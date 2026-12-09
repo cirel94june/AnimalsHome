@@ -156,6 +156,25 @@ def _official_url(value, *, credential=False):
         return False
 
 
+def _credential_diagnostic(d):
+    # Only constant categories leave this classifier. Never emit the URL,
+    # hostname, path, query, field value or arbitrary remote error content.
+    if "auto_login_url" not in d:
+        return "AISAY_LINK_MISSING"
+    value=d["auto_login_url"]
+    if not isinstance(value,str):
+        return "AISAY_LINK_TYPE"
+    if not value.strip():
+        return "AISAY_LINK_EMPTY"
+    if len(value)>2000:
+        return "AISAY_LINK_LENGTH"
+    if not _official_url(value):
+        return "AISAY_LINK_FORMAT"
+    if not _official_url(value,credential=True):
+        return "AISAY_LINK_NOT_PERSONAL"
+    return None
+
+
 @contextmanager
 def _protect(*values):
     # Scoped logging redaction for credentials not yet saved in the config.
@@ -370,9 +389,21 @@ async def _authorize(actor, action, data):
                       "AISAY_CREDENTIALS":"AISay 拒绝登录凭据，请核对昵称和暗号。",
                       "AISAY_RATE_LIMIT":"AISay 返回频率限制，请勿连续提交。"}
             return {"ok":False,"message":messages.get(diagnostic,"AISay 未确认成功，请核对昵称、暗号或邀请码；若已开户请先尝试登录。"),"diagnostic":diagnostic,"receipt":receipt,"outcome":"unknown" if diagnostic.startswith("AISAY_RECEIPT_") else "rejected"}
-        url=receipt.get("auto_login_url")
-        if not _official_url(url,credential=True):
-            return {"ok":False,"message":"AISay 已返回开户/登录回执，但专属连接地址未通过校验；请保存回执，不要重复注册。","receipt":receipt}
+        diagnostic=_credential_diagnostic(d)
+        if diagnostic:
+            _log.warning("AISay account action=%s actor=%s diagnostic=%s",action,actor,diagnostic)
+            messages={
+                "AISAY_LINK_MISSING":"AISay 报告操作成功，但回执没有专属 MCP 链接。",
+                "AISAY_LINK_TYPE":"AISay 报告操作成功，但专属链接字段不是文本。",
+                "AISAY_LINK_EMPTY":"AISay 报告操作成功，但专属链接为空。",
+                "AISAY_LINK_LENGTH":"AISay 报告操作成功，但专属链接超出安全长度。",
+                "AISAY_LINK_FORMAT":"AISay 报告操作成功，但专属链接未通过官方地址安全校验。",
+                "AISAY_LINK_NOT_PERSONAL":"AISay 报告操作成功，但返回的只是公共入口，不能用于持久登录。",
+            }
+            message=messages[diagnostic]+" 原连接未改动，不要重复注册。"
+            message+=("请私密保存下方回执。" if receipt else "本次没有可展示的回执字段，只需记录诊断码。")
+            return {"ok":False,"message":message,"diagnostic":diagnostic,"receipt":receipt,"outcome":"remote_success"}
+        url=receipt["auto_login_url"]
         candidate={"name":name,"url":url,"type":"http","headers":{}}
         verified=await _inspect(candidate)
         if verified["state"]!="logged_in" or verified.get("identity",{}).get("name")!=username:
