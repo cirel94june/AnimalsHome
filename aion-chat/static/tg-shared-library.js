@@ -137,7 +137,34 @@
     if(!rows.length)area.append(el("p","还没有共享调用记录。","muted"));
     rows.forEach(r=>area.append(el("div",[new Date(r.admitted_at*1000).toLocaleString(),r.model_key,outcomes[r.status]||"未知",r.input_bytes+" bytes / "+r.output_tokens+" 请求输出上限"].join(" · "),"usage")));
   }
-  function render(){renderPolicy();renderModels();renderUsage();lock();}
+  function renderLocal(){
+    const area=$("local-control");area.replaceChildren();
+    if(!state)return;
+    const c=state.local_control;
+    area.append(el("p","管理 TG 原有线路，不改变家庭共享私聊的固定口粮；共享请求始终不自动换粮。","muted"));
+    const states={not_connected:"尚未接入，不能修改",stale:"BOT 最近没有回执，请刷新",pending:"设置已保存，等待 BOT 接收",received:"BOT 已报告接收当前设置，尚不代表调用成功",invalid_selection:"已选模型不再可用，不自动替换"};
+    area.append(el("p",states[c?.state]||"尚未接入，不能修改"));
+    if(!c||c.state==="not_connected"||!c.inventory)return;
+    const choices=[{route:"default",model:"",label:"允许原有自动主备轮换"}];
+    for(const slot of ["primary","backup"]){
+      for(const m of c.inventory[slot]||[])choices.push({route:slot,model:m,label:"固定 · "+(slot==="primary"?"主线路":"备用线路")+" · "+m});
+    }
+    const select=el("select");select.id="local-route";select.setAttribute("aria-label","TG 原有线路模式");
+    const empty=el("option","请选择模式与模型");empty.value="";select.append(empty);
+    choices.forEach((m,i)=>{const o=el("option",m.label);o.value=String(i+1);select.append(o);});
+    const current=choices.findIndex(m=>m.route===c.route&&m.model===c.model);
+    if(current>=0)select.value=String(current+1);
+    else area.append(el("p","已保存固定模型："+c.model+"（当前未报告）","muted"));
+    area.append(select,el("p","固定模式只使用一个模型，保留其他配置但不自动切换；自动模式恢复旧主备行为。","muted"));
+    if(c.state==="stale")select.dataset.disabled="1";
+    area.append(action("保存原有线路模式",()=>{
+      const m=choices[Number(select.value)-1];
+      if(!m){status("请选择原有线路模式。");return;}
+      save({action:"local_route",actor,route:m.route,model:m.model,revision:c.revision},
+           "确认 "+names[actor]+"："+m.label+"？仅保存选择，等待 BOT 回执，不发送模型请求。");
+    },true,c.state==="stale"));
+  }
+  function render(){renderPolicy();renderLocal();renderModels();renderUsage();lock();}
   $("actors").querySelectorAll("button").forEach(button=>button.onclick=()=>{
     if(busy||actor===button.dataset.actor)return;
     actor=button.dataset.actor;
