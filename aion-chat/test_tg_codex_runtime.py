@@ -154,3 +154,67 @@ def test_unit_state_not_stopped_or_wrong_group_never_empty():
     assert not r.empty_group(r.UnitState("active",123,"","a"))
     assert not r.empty_group(r.UnitState("failed",123,"","a"))
     assert not r.empty_group(r.UnitState("inactive",0,"/other","a"))
+
+# Exercise the launcher itself with a real inherited listening FD and a
+# harmless executable. Only the test process substitutes installation paths.
+def test_launcher_peer_and_fixed_exec_environment(tmp_path):
+    import os
+    import socket
+    import subprocess
+    import sys
+    runner=Path(__file__).resolve().parent/"ops/tg-codex-runtime/runner.py"
+    fake=tmp_path/"fixture-sdk"
+    fake.write_text("#!/usr/bin/python3\nimport os,sys,json\nprint(json.dumps({'argv':sys.argv[1:],'env':dict(os.environ),'cwd':os.getcwd()}),flush=True)\n")
+    fake.chmod(0o700)
+    script="""import importlib.util,os,pwd,sys,types
+spec=importlib.util.spec_from_file_location('runner',sys.argv[1])
+r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
+fd=int(sys.argv[2])
+if fd!=3:os.dup2(fd,3)
+os.environ['LISTEN_PID']=str(os.getpid())
+os.environ['LISTEN_FDS']='1'
+r.BINARY=sys.argv[3]
+r.STATE=r.WORKSPACE=sys.argv[4]
+r.pwd.getpwnam=lambda _: types.SimpleNamespace(pw_uid=os.getuid()+int(sys.argv[5]))
+sys.exit(r.main())
+"""
+    for mismatch in (0,1):
+        path=str(tmp_path/("launch-"+str(mismatch)))
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+            listener.bind(path)
+            listener.listen(1)
+            proc=subprocess.Popen([sys.executable,"-c",script,str(runner),str(listener.fileno()),str(fake),str(tmp_path),str(mismatch)],
+                pass_fds=(listener.fileno(),),env={"PATH":"/usr/bin:/bin","UNRELATED_FIXTURE":"do-not-inherit"},
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+                    client.settimeout(4)
+                    client.connect(path)
+                    with client.makefile("rb") as reader:
+                        first=reader.readline()
+                        if mismatch:
+                            assert first==b""
+                            assert proc.wait(timeout=4)==3
+                        else:
+                            assert first==r.READY
+                            payload=json.loads(reader.readline())
+                            assert payload["argv"]==["app-server","--stdio"]
+                            assert payload["cwd"]==str(tmp_path)
+                            assert payload["env"]["CODEX_HOME"]==str(tmp_path/"profile")
+                            assert "UNRELATED_FIXTURE" not in payload["env"]
+                            assert proc.wait(timeout=4)==0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+
+def test_launcher_rejects_missing_activation():
+    import importlib.util
+    from unittest.mock import patch
+    runner=Path(__file__).resolve().parent/"ops/tg-codex-runtime/runner.py"
+    spec=importlib.util.spec_from_file_location("tg_runner_fixture",runner)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with patch.dict("os.environ",{},clear=True):
+        assert module.main()==2
