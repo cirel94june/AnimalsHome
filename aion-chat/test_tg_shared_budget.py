@@ -165,3 +165,102 @@ def test_ledger_cap_fails_closed_instead_of_forgetting_old_ids(budget,monkeypatc
     budget[0]+=86401
     error("ledger_full",claim,grant,rev,"request-002")
     error("duplicate_request",claim,grant,rev)
+
+def leased_claim(lease,grant,rev,request="request-001",actor="aion"):
+    return b.claim(actor,request,"model-a",grant,rev,input_bytes=500,output_tokens=100,lease=lease)
+
+
+@pytest.mark.parametrize("started,terminal",[(False,"not_sent"),(True,"uncertain")])
+def test_stranded_slot_recovers_only_after_real_lock_release(budget,started,terminal):
+    grant,rev=setup(hour=2,day=3)
+    with b.execution_lease("aion") as lease:
+        old=leased_claim(lease,grant,rev)
+        if started:
+            b.begin(old)
+        budget[0]+=7200
+        with pytest.raises(b.Refused,match="actor_busy"):
+            with b.execution_lease("aion"):
+                pytest.fail("live lock was stolen")
+        assert b.recent("aion")[0]["status"]==("running" if started else "reserved")
+    with b.execution_lease("aion") as lease:
+        assert b.recent("aion")[0]["status"]==terminal
+        assert not b.finish(old,"failed")
+        error("duplicate_request",leased_claim,lease,grant,rev)
+        # Within the original hour the recovered request still counts.
+        budget[0]-=7200
+        second=leased_claim(lease,grant,rev,"request-002")
+        b.finish(second,"not_sent")
+        error("rate_limit",leased_claim,lease,grant,rev,"request-003")
+    assert len(b.recent("aion"))==2
+
+
+def test_legacy_and_replaced_lock_records_fail_closed(budget):
+    grant,rev=setup()
+    old=claim(grant,rev)
+    b.begin(old)
+    with b.execution_lease("aion") as lease:
+        error("actor_busy",leased_claim,lease,grant,rev,"request-002")
+    b.finish(old,"failed")
+    with b.execution_lease("aion") as lease:
+        pending=leased_claim(lease,grant,rev,"request-002")
+        b.begin(pending)
+    # A recreated inode/marker is not evidence that the old executor stopped.
+    path=b._lease_path("aion")
+    path.unlink()
+    with b.execution_lease("aion") as lease:
+        assert b.recent("aion")[0]["status"]=="running"
+        error("actor_busy",leased_claim,lease,grant,rev,"request-003")
+    b.finish(pending,"failed")
+
+
+def test_lease_isolation_invalid_actor_and_symlink(budget,tmp_path):
+    grant,rev=setup()
+    with b.execution_lease("aion") as lease:
+        with b.execution_lease("connor"):
+            error("lease_unavailable",leased_claim,lease,grant,rev,actor="connor")
+    error("lease_unavailable",leased_claim,lease,grant,rev)
+    path=b._lease_path("ai3")
+    target=tmp_path/"other"
+    target.write_text("unchanged")
+    path.symlink_to(target)
+    with pytest.raises(b.Refused,match="lease_unavailable"):
+        with b.execution_lease("ai3"):
+            pytest.fail("symlink accepted")
+    assert target.read_text()=="unchanged"
+
+
+def test_actual_worker_death_releases_lock_without_replay(budget):
+    import multiprocessing as mp
+    import os
+    grant,rev=setup()
+    ctx=mp.get_context("fork")
+    reader,writer=ctx.Pipe(duplex=False)
+    proceed=ctx.Event()
+    def worker():
+        with b.execution_lease("aion") as lease:
+            admission=leased_claim(lease,grant,rev)
+            b.begin(admission)
+            writer.send("running")
+            proceed.wait(10)
+            os._exit(17)
+    proc=ctx.Process(target=worker)
+    proc.start()
+    writer.close()
+    try:
+        assert reader.poll(5) and reader.recv()=="running"
+        with pytest.raises(b.Refused,match="actor_busy"):
+            with b.execution_lease("aion"):
+                pytest.fail("worker still alive")
+        proceed.set()
+        proc.join(5)
+        assert proc.exitcode==17
+        with b.execution_lease("aion") as lease:
+            assert b.recent("aion")[0]["status"]=="uncertain"
+            error("duplicate_request",leased_claim,lease,grant,rev)
+            next_call=leased_claim(lease,grant,rev,"request-002")
+            b.finish(next_call,"not_sent")
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(5)
+        reader.close()

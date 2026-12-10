@@ -15,6 +15,9 @@ from fastapi.responses import FileResponse, JSONResponse
 import cf_access
 import tg_shared_library as library
 import tg_shared_budget as budget
+import tg_codex_gateway as sdk_gateway
+import tg_codex_grants as sdk_grants
+import tg_codex_budget as sdk_budget
 from request_limits import read_body_limited
 from routes.tg_shared_bot import configuration_state
 
@@ -52,17 +55,28 @@ def _actor(actor):
 def _view(actor):
     _actor(actor)
     rows=library.owner_inventory(actor)
+    sdk_rows={x["model_key"]:x for x in sdk_grants.inventory(actor,sdk_gateway.get_context)}
+    rows=[sdk_rows.get(x["model_key"],x) if x["kind"]=="sdk" else x for x in rows]
     selected=budget.policy(actor)
     current=next((x for x in rows if selected and x["model_key"]==selected["model_key"]),None)
     valid=bool(current and current["status"]=="granted" and current["revision"]==selected["grant_revision"])
+    sdk_selected=bool(selected and selected["output_tokens"]==0)
     ready=configuration_state(actor)
+    sdk_ready=sdk_gateway.ready(actor)
+    usage=budget.recent(actor,30)
+    sdk_usage={x["request_id"]:x for x in sdk_budget.recent(actor,100)}
+    for item in usage:
+        if item["output_tokens"]==0:
+            item.update(kind="sdk",output_tokens=None,reported_usage=sdk_usage.get(item["request_id"],{}).get("reported_usage"))
+    if sdk_selected:
+        selected={**selected,"output_tokens":None,"kind":"sdk"}
     receipt=budget.current_receipt(actor,selected["model_key"],selected["grant_revision"],selected["revision"]) if selected and valid else None
     return {"actor":actor,"models":rows,"policy":selected,"policy_valid":valid,
             "server_state":ready,"current_receipt":receipt,
-            "usage":budget.recent(actor,30),
+            "sdk_ready":sdk_ready,"usage":usage,
             "limits":{"hourly":budget.MAX_HOUR,"daily":budget.MAX_DAY,
                       "input_bytes":budget.MAX_INPUT_BYTES,"output_tokens":budget.MAX_OUTPUT_TOKENS},
-            "live_execution":bool(ready=="ready" and valid and selected["enabled"])}
+            "live_execution":bool(ready=="ready" and valid and selected["enabled"] and (not sdk_selected or sdk_ready))}
 
 
 @router.get("/tg-shared-library")
@@ -94,6 +108,8 @@ async def write(request: Request):
             "revoke":{"action","actor","model_key","revision"},
             "policy":{"action","actor","model_key","grant_revision","revision",
                       "hourly","daily","input_bytes","output_tokens"},
+            "sdk_grant":{"action","actor","model_key","revision","ticket"},
+            "sdk_policy":{"action","actor","model_key","grant_revision","revision","hourly","daily","input_bytes"},
             "pause":{"action","actor","revision"}}
     if not isinstance(action,str) or action not in shapes or set(data)!=shapes[action]:
         raise HTTPException(400,"操作或字段不正确")
@@ -105,6 +121,10 @@ async def write(request: Request):
     try:
         if action=="grant":
             library.grant(actor,data["model_key"],data["revision"],data["ticket"])
+        elif action=="sdk_grant":
+            sdk_grants.grant(actor,data["model_key"],data["revision"],data["ticket"],sdk_gateway.get_context)
+        elif action=="sdk_policy":
+            sdk_budget.set_policy(actor,data["model_key"],data["grant_revision"],data["revision"],hourly=data["hourly"],daily=data["daily"],input_bytes=data["input_bytes"],get_context=sdk_gateway.get_context)
         elif action=="revoke":
             library.revoke(actor,data["model_key"],data["revision"])
         elif action=="policy":
