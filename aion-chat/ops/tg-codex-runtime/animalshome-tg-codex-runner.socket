@@ -1,0 +1,12 @@
+# Offline prototype. No automatic enablement.
+[Unit]
+Description=AnimalsHome private TG Codex local socket
+
+[Socket]
+ListenStream=/run/animalshome-tg-codex.sock
+SocketUser=aionshome
+SocketMode=0600
+Accept=no
+Service=animalshome-tg-codex-runner.service
+Backlog=1
+RemoveOnStop=yes

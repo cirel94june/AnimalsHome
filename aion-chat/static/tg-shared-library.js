@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const names = {connor:"狐狸",aion:"小克",ai3:"狗蛋"};
   const labels = {granted:"已授权",not_granted:"未授权",identity_changed:"线路已变更，需重新授权",unavailable:"线路已移除或不可共享",sdk_pending:"SDK 尚未接入"};
-  const outcomes = {reserved:"待发出",running:"执行中／待确认",completed:"完成",failed:"失败",cancelled:"取消",timeout:"超时",not_sent:"未发出"};
+  const outcomes = {reserved:"待发出",running:"执行中／待确认",completed:"完成",failed:"失败",cancelled:"取消",timeout:"超时",not_sent:"未发出",uncertain:"中断，结果及扣费未确认"};
   let actor="connor", state=null, busy=false, loading=false, sequence=0;
   function el(tag,text,cls){
     const node=document.createElement(tag);
