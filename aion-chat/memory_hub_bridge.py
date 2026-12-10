@@ -592,7 +592,7 @@ def _record_capture_receipt(conn, row, receipt: dict) -> bool:
     # An unscoped legacy row must not become verified migration coverage.
     if not receipt or not row["hub"] or not row["source_ai"] or not row["chat_id"]:
         return True
-    if row["kind"] != "capture" or receipt.get("event_id") != row["event_id"]:
+    if row["kind"] not in ("capture", "tg_raw") or receipt.get("event_id") != row["event_id"]:
         return False
     key = tuple(row[name] for name in
                 ("hub", "source_ai", "platform", "chat_type", "chat_id", "event_id"))
@@ -1039,6 +1039,9 @@ async def _send_recovery_capture(cfg, row, *, receipt=None):
     # Only replay a fully scoped, identified original turn. Match the normal
     # private MCP payload (no new owner mark); trusted owner group keeps its
     # existing REST identity. No retry to another key after an ambiguous send.
+    if row["kind"] == "tg_raw":
+        import tg_raw_spool
+        return await tg_raw_spool.send(cfg, row, receipt)
     if row["kind"] == "moment":
         return await _send_moment(cfg, row)
     if (row["kind"] != "capture" or not row["event_id"] or not row["chat_id"]
@@ -1078,6 +1081,9 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
     """只用入队时的快照发送。返回 ("ok"|"not_sent"|"uncertain", 错误说明)。"""
     if row["kind"] == "remember":
         return await _send_remember(cfg, row)
+    if row["kind"] == "tg_raw":
+        import tg_raw_spool
+        return await tg_raw_spool.send(cfg, row, receipt)
     if row["kind"] == "moment":
         return await _send_moment(cfg, row)
     if (row["sender_type"] == "owner" and row["chat_type"] != "private" and row["platform"] in OWNER_PLATFORMS
@@ -1129,7 +1135,7 @@ async def drain_outbox() -> int:
             with conn:
                 conn.execute(
                     "DELETE FROM outbox WHERE state='uncertain' AND created_at<? "
-                    "AND last_error NOT LIKE '恢复保护：%'",
+                    "AND kind!='tg_raw' AND last_error NOT LIKE '恢复保护：%'",
                     (time.time() - OUTBOX_UNCERTAIN_KEEP_SECONDS,),
                 )
             current_hub = hub_id(cfg)
@@ -1156,9 +1162,9 @@ async def drain_outbox() -> int:
                 moments_on = 0 if moments_paused() else 1
                 row = conn.execute(
                     "SELECT * FROM outbox o WHERE state='pending' AND next_at<=? AND (kind!='moment' OR ?) "
-                    "AND (NOT ? OR kind IN ('capture','moment')) AND id = ("
+                    "AND (NOT ? OR kind IN ('capture','moment','tg_raw')) AND id = ("
                     " SELECT MIN(id) FROM outbox o2 WHERE o2.source_ai=o.source_ai AND o2.state IN ('pending','sending')"
-                    " AND (o2.kind!='moment' OR ?) AND (NOT ? OR o2.kind IN ('capture','moment')))"
+                    " AND (o2.kind!='moment' OR ?) AND (NOT ? OR o2.kind IN ('capture','moment','tg_raw')))"
                     " ORDER BY id LIMIT 1", (time.time(), moments_on, recovery, moments_on, recovery)
                 ).fetchone()
                 if not row:
