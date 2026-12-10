@@ -148,7 +148,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   function loadSummary() {
     var overview = document.getElementById('overview');
     api('GET', '/api/hub-review/summary').then(function (j) {
-      if (j.__status !== 200) throw Error('summary unavailable');
+      if (j.__status !== 200) throw Error(j.detail || '暂时读不到整理状态，不能判断待确认数量。');
       // waiting mixes pending and promotion_failed. Only list totals
       // establish each tab's count.
       if (!overview) return;
@@ -161,7 +161,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       } else {
         overview.innerHTML = '<strong>旧版 Hub · 兼容模式</strong>尚未提供新版整理分类。以下是旧版记录数量，不是必须处理的任务。';
       }
-    }).catch(function () { if (overview) overview.textContent = '暂时读不到整理状态，不能判断待确认数量。'; });
+    }).catch(function (e) { if (overview) overview.textContent = e.message || '暂时读不到整理状态，不能判断待确认数量。'; });
   }
 
   function load() {

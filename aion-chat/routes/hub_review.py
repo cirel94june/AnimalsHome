@@ -98,6 +98,9 @@ async def _send(method: str, path: str, *, owner: bool, **kwargs) -> tuple[int, 
         data = response.json()
     except ValueError:
         data = None
+    if (response.status_code == 503 and isinstance(data, dict)
+            and data.get("mode") == "raw_capture_only"):
+        raise HTTPException(503, "记忆库处于紧急保护模式：查询和修改暂时暂停，已有记忆未被此操作删除。恢复后再试。")
     return response.status_code, data
 
 
