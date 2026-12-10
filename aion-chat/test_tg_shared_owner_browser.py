@@ -25,6 +25,7 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
           window.calls.push({url,method:options.method||"GET",header:options.headers["X-AH-Request"]});
           if(options.method==="POST"){
             const d=JSON.parse(options.body);window.posts.push(d);const s=window.stores[d.actor];const m=s.models.find(x=>x.model_key===d.model_key);
+            if(d.action==="local_route"){s.local_control={...s.local_control,route:d.route,model:d.model,revision:d.revision+1,state:"pending"};}
             if(d.action==="grant"){m.status="granted";m.revision="grant-rev";}
             if(d.action==="policy"){s.policy={...d,revision:"policy-rev",enabled:1};s.policy_valid=true;}
             if(d.action==="pause"){s.policy.enabled=0;s.policy.revision="paused-rev";}
@@ -118,5 +119,19 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_role("button",name="确认换粮").wait_for()
         assert page.get_by_role("button",name="确认换粮").is_disabled()
         assert page.evaluate("window.calls.every(x=>x.header==='1' && x.url.startsWith('/api/tg-shared-library'))")
+        assert page.get_by_text("尚未接入，不能修改").is_visible()
+        page.evaluate("""window.stores.connor.local_control={state:"received",route:"default",model:"",revision:0,inventory:{primary:["first","second"],backup:["spare"]}}""")
+        page.get_by_role("button",name="刷新").click()
+        page.get_by_text("BOT 已报告接收当前设置，尚不代表调用成功").wait_for()
+        page.locator("#local-route").select_option("3")
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="保存原有线路模式").click()
+        page.get_by_text("设置已保存，等待 BOT 接收").wait_for()
+        assert page.evaluate("window.posts.at(-1).model")=="second"
+        assert page.evaluate("window.posts.at(-1).route")=="primary"
+        page.evaluate("""window.stores.connor.local_control.state="stale" """)
+        page.get_by_role("button",name="刷新").click()
+        page.get_by_text("BOT 最近没有回执，请刷新").wait_for()
+        assert page.get_by_role("button",name="保存原有线路模式").is_disabled()
         assert not errors,errors
         browser.close()
