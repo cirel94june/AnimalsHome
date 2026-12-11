@@ -1,11 +1,12 @@
 name: TG SDK namespace pilot (disposable CI)
 on:
-  push:
-    branches: [repair/tg-codex-namespace-ci-20261211]
+  pull_request:
+    branches: [repair/tg-codex-namespace-20261211]
 permissions:
   contents: read
 jobs:
   offline-pilot:
+    if: github.head_ref == 'repair/tg-codex-namespace-ci-20261211'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
