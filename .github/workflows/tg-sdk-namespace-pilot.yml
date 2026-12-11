@@ -1,0 +1,62 @@
+name: TG SDK namespace pilot (disposable CI)
+on:
+  pull_request:
+    branches: [repair/tg-codex-namespace-20261211]
+permissions:
+  contents: read
+jobs:
+  offline-pilot:
+    if: github.head_ref == 'repair/tg-codex-namespace-ci-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise fixed fake SDK under actual systemd
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_ACTIONS}" = true
+          test "${RUNNER_ENVIRONMENT}" = github-hosted
+          systemctl --version | head -n 1
+          name=animalshome-tg-codex-pilot
+          svc="$name-runner.service"
+          sock="$name-runner.socket"
+          dest="/opt/$name"
+          tmp="$RUNNER_TEMP/tg-namespace-pilot"
+          test ! -e "$dest"
+          test ! -e "/etc/systemd/system/$svc"
+          test ! -e "/etc/systemd/system/$sock"
+          if getent passwd aionshome >/dev/null; then exit 1; fi
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin aionshome
+          cleanup() {
+            sudo systemctl stop "$sock" "$svc" || true
+            sudo journalctl -u "$svc" -u "$sock" -n 30 --no-pager || true
+            sudo systemctl reset-failed "$sock" "$svc" || true
+            sudo rm -f "/etc/systemd/system/$svc" "/etc/systemd/system/$sock"
+            sudo systemctl daemon-reload
+          }
+          trap cleanup EXIT
+          python3 aion-chat/ops/tg-codex-runtime/build_offline_pilot.py "$tmp"
+          sudo install -d -m 0755 "$dest" "$dest/bin" "$dest/workspace"
+          sudo install -m 0644 "$tmp/runner.py" "$tmp/client.py" "$dest/"
+          sudo install -m 0755 "$tmp/offline-probe" "$dest/bin/offline-probe"
+          sudo install -m 0644 "$tmp/$svc" "$tmp/$sock" /etc/systemd/system/
+          sudo systemd-analyze verify "/etc/systemd/system/$svc" "/etc/systemd/system/$sock"
+          sudo systemctl daemon-reload
+          sudo systemctl start "$sock"
+          sudo runuser -u aionshome -- /usr/bin/python3 -I -B "$dest/client.py"
+          for i in $(seq 1 30); do
+            active=$(systemctl show "$svc" -p ActiveState --value)
+            pid=$(systemctl show "$svc" -p MainPID --value)
+            if [[ "$active" == inactive && "$pid" == 0 ]]; then break; fi
+            sleep 0.2
+          done
+          test "$active" = inactive
+          test "$pid" = 0
+          test "$(systemctl show "$svc" -p Result --value)" = success
+          test "$(systemctl show "$svc" -p ExecMainStatus --value)" = 0
+          cg="/sys/fs/cgroup/system.slice/$svc"
+          if test -e "$cg/cgroup.events"; then grep -qx 'populated 0' "$cg/cgroup.events"; fi
+          echo 'ACTUAL_SYSTEMD_OFFLINE_PILOT_PASS'
