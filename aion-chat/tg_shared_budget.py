@@ -226,20 +226,29 @@ def set_policy(actor, model_key, grant_revision, expected, *, hourly, daily,
     A policy binds one exact granted model; changing it needs CAS.
     All prior admissions for this actor still count, even after switching.
     """
+    return _set_policy(actor,model_key,grant_revision,expected,hourly=hourly,
+                       daily=daily,input_bytes=input_bytes,output_tokens=output_tokens,
+                       authorize=_authorize,sdk=False)
+
+
+def _set_policy(actor,model_key,grant_revision,expected,*,hourly,daily,
+                input_bytes,output_tokens,authorize,sdk):
+    # Trusted internal adapter only. Zero is a sentinel for SDK: NOT a
+    # promised output cap, and not valid on the ordinary relay path.
     _actor(actor)
     _revision(grant_revision)
     _revision(expected, empty=True)
     hourly = _int(hourly, 1, MAX_HOUR)
     daily = _int(daily, hourly, MAX_DAY)
     input_bytes = _int(input_bytes, 1, MAX_INPUT_BYTES)
-    output_tokens = _int(output_tokens, 1, MAX_OUTPUT_TOKENS)
-    auth = _authorize(actor, model_key, grant_revision)
+    output_tokens = _int(output_tokens, 0 if sdk else 1, 0 if sdk else MAX_OUTPUT_TOKENS)
+    auth = authorize(actor, model_key, grant_revision)
     with closing(_connect(True)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         row = _policy(conn, actor)
         if (row["revision"] if row else "") != expected:
             raise Refused("policy_changed")
-        if _authorize(actor, model_key, grant_revision) != auth:
+        if authorize(actor, model_key, grant_revision) != auth:
             raise Refused("grant_missing_or_changed")
         revision = secrets.token_hex(16)
         conn.execute("INSERT OR REPLACE INTO policies VALUES (?,?,?,?,?,?,?,?,?)",
@@ -293,16 +302,23 @@ def claim(actor, request_id, model_key, grant_revision, policy_revision, *,
     output_tokens must be enforced by the actual future dispatch adapter.
     Never retry a claimed ID, even after restart or uncertain network failure.
     """
+    return _claim(actor,request_id,model_key,grant_revision,policy_revision,
+                  input_bytes=input_bytes,output_tokens=output_tokens,lease=lease,
+                  authorize=_authorize,sdk=False)
+
+
+def _claim(actor,request_id,model_key,grant_revision,policy_revision,*,
+           input_bytes,output_tokens,lease,authorize,sdk):
     _actor(actor)
-    if lease is not None:
+    if sdk or lease is not None:
         _verify_lease(lease,actor)
     if not isinstance(request_id, str) or not ID.fullmatch(request_id):
         raise Refused("invalid_request_id")
     _revision(grant_revision)
     _revision(policy_revision)
     input_bytes = _int(input_bytes, 1, MAX_INPUT_BYTES)
-    output_tokens = _int(output_tokens, 1, MAX_OUTPUT_TOKENS)
-    auth = _authorize(actor, model_key, grant_revision)
+    output_tokens = _int(output_tokens,0 if sdk else 1,0 if sdk else MAX_OUTPUT_TOKENS)
+    auth = authorize(actor, model_key, grant_revision)
     if not Path(DB).exists():
         raise Refused("policy_disabled")
     with closing(_connect(True)) as conn, conn:
@@ -312,9 +328,11 @@ def claim(actor, request_id, model_key, grant_revision, policy_revision, *,
             raise Refused("duplicate_request")
         row = _policy(conn, actor)
         _check_policy(row, model_key, grant_revision, policy_revision)
+        if (row["output_tokens"]==0)!=sdk:
+            raise Refused("execution_kind_mismatch")
         if input_bytes > row["input_bytes"] or output_tokens > row["output_tokens"]:
             raise Refused("request_limit")
-        if _authorize(actor, model_key, grant_revision) != auth:
+        if authorize(actor, model_key, grant_revision) != auth:
             raise Refused("grant_missing_or_changed")
         if conn.execute("SELECT 1 FROM calls WHERE actor=? AND status IN ('reserved','running')",
                         (actor,)).fetchone():
@@ -332,7 +350,9 @@ def claim(actor, request_id, model_key, grant_revision, policy_revision, *,
             raise Refused("ledger_full")
         if lease is not None:
             _verify_lease(lease,actor)
-        handle = (lease.prefix if lease is not None else "") + secrets.token_hex(32)
+        # Relay recovery must not reclaim a possibly live external SDK unit.
+        # Its reserved/running row remains fail closed after worker death.
+        handle = ("sdk-v1:" if sdk else "") + (lease.prefix if lease is not None else "") + secrets.token_hex(32)
         conn.execute("INSERT INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,NULL)",
                      (actor, request_id, model_key, grant_revision, policy_revision,
                       now, input_bytes, output_tokens, "reserved", handle))
@@ -352,6 +372,12 @@ def begin(admission):
     dispatch using the frozen snapshot, not resolve a default route.
     Never replay a running admission. No network is performed here.
     """
+    if admission.output_tokens==0 or admission.handle.startswith("sdk-v1:"):
+        raise Refused("execution_kind_mismatch")
+    return _check_admission(admission, recheck=library.recheck, transition=True)
+
+
+def _check_admission(admission,*,recheck,transition):
     auth = admission.authorization
     if auth.actor != admission.actor:
         raise Refused("invalid_admission")
@@ -368,11 +394,12 @@ def begin(admission):
         _check_policy(_policy(conn, admission.actor),auth.model_key,
                       auth.revision,admission.policy_revision)
         try:
-            library.recheck(auth)
+            recheck(auth)
         except library.Refused:
             raise Refused("grant_missing_or_changed") from None
-        conn.execute("UPDATE calls SET status='running' WHERE actor=? AND request_id=?",
-                     (admission.actor,admission.request_id))
+        if transition:
+            conn.execute("UPDATE calls SET status='running' WHERE actor=? AND request_id=?",
+                         (admission.actor,admission.request_id))
     return auth
 
 
@@ -380,6 +407,8 @@ def finish(admission, outcome):
     """Record a terminal state without refunding an admission. No raw error,
     prompt, response, URL or key is stored. Only the original handle can finish.
     """
+    if admission.output_tokens==0 or admission.handle.startswith("sdk-v1:"):
+        raise Refused("execution_kind_mismatch")
     if outcome not in OUTCOMES:
         raise Refused("invalid_outcome")
     with closing(_connect(True)) as conn, conn:

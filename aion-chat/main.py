@@ -162,6 +162,12 @@ async def _auto_digest_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    try:
+        import tg_codex_bootstrap
+        tg_codex_bootstrap.configure()
+    except Exception:
+        # Never prevent existing Home chat startup or print credential data.
+        print("[tg-codex] isolated runtime not configured")
     try:  # Codex 账号里的模型补进模型列表，选过它们的 AI 重启后照样认得
         import codex_models
         codex_models.sync_models()
