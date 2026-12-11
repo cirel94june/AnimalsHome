@@ -12,7 +12,7 @@ def doc(account="fixture-account"):
 @pytest.fixture
 def installed(tmp_path,monkeypatch):
     files={}
-    for name in ("binary","runner","service","socket"):
+    for name in ("binary","runner","hosts","service","socket"):
         f=tmp_path/name;f.write_text("fixture "+name)
         files[name]=f
     mpath=tmp_path/"home.json"

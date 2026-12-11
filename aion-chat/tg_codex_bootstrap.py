@@ -20,10 +20,11 @@ import tg_shared_library as library
 
 MANIFEST=Path("/etc/animalshome-tg-codex/home.json")
 INSTALL=Path("/opt/animalshome-tg-codex")
-LEASE=Path("/var/lib/aionshome/tg-codex")
+LEASE=Path("/var/lib/animalshome-tg-codex-lease")
 FILES={
     "binary":INSTALL/"bin/codex",
     "runner":INSTALL/"runner.py",
+    "hosts":INSTALL/"hosts",
     "service":Path("/etc/systemd/system/animalshome-tg-codex-runner.service"),
     "socket":Path("/etc/systemd/system/animalshome-tg-codex-runner.socket"),
 }
