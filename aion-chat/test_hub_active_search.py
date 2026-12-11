@@ -1,0 +1,126 @@
+"""No network/model/real memory: verify trusted scope and reply evidence."""
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+from types import SimpleNamespace
+
+import hub_active_search as search
+
+
+def request(**kw):
+    return SimpleNamespace(**{"query": "星河面馆", "date_text": "", "range_text": "",
+                              "history": False, "source_id": "", "mode": "relevant",
+                              "include_detail": False, **kw})
+
+
+def response(payload):
+    res = Mock()
+    res.json.return_value = payload
+    return res
+
+
+class HubSearchTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cfg = {"enabled": True, "url": "https://example.invalid/mcp"}
+        self.headers = {"Authorization": "Bearer synthetic-secret"}
+        self.client = AsyncMock()
+        self.client.__aenter__.return_value = self.client
+        self.client.post.return_value = response({"results": []})
+        self.patches = [
+            patch.object(search.bridge, "load_config", return_value=self.cfg),
+            patch.object(search.bridge, "source_ai_for", side_effect=lambda actor, cfg: {"aion":"claude", "connor":"lucien", "seat3":"jasper"}.get(actor, "")),
+            patch.object(search.bridge, "_owner_rest", return_value=("https://example.invalid", self.headers)),
+            patch.object(search.bridge, "_http_client", return_value=self.client),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def query(self, actor="connor", scene="private", chat_id="room-1", req=None):
+        return await search.hub_search_context(actor, req or [request()], "在哪里？", scene=scene, chat_id=chat_id)
+
+    async def test_hub_off_is_only_legacy_fallback(self):
+        self.cfg["enabled"] = False
+        self.assertIsNone(await self.query())
+        self.client.post.assert_not_awaited()
+
+    async def test_configured_failure_never_returns_legacy_fallback(self):
+        self.client.post.side_effect = RuntimeError("synthetic-secret")
+        result = await self.query()
+        self.assertIn(search.UNAVAILABLE, result)
+        self.assertNotIn("synthetic-secret", result)
+
+    async def test_no_owner_credential_or_unknown_actor_or_invalid_scene(self):
+        with patch.object(search.bridge, "_owner_rest", return_value=None):
+            self.assertEqual(await self.query(), search.UNAVAILABLE)
+        self.assertEqual(await self.query(actor="unknown"), search.UNAVAILABLE)
+        self.assertIn("未确认", await self.query(scene="public"))
+        self.assertEqual(await self.query(scene="private_group", chat_id=""), search.UNAVAILABLE)
+        self.client.post.assert_not_awaited()
+
+    async def test_private_formal_scope_and_evidence_distinction(self):
+        self.client.post.return_value = response({
+            "results": [{"status":"active", "content":"虚构面馆", "fiction":True},
+                        {"status":"archived", "content":"旧面馆", "resolved":1},
+                        {"status":"pending", "content":"should-not-render"}],
+            "evidence":[{"status":"unresolved_evidence","current_fact":False,"content":"新地址尚未确认"},
+                        {"status":"unresolved_evidence","current_fact":True,"content":"bad-evidence"}]})
+        result = await self.query(req=[request(date_text="2026/12/08")])
+        call = self.client.post.await_args
+        self.assertTrue(call.args[0].endswith("/active-lookup"))
+        self.assertEqual(call.kwargs["json"], {"actor":"lucien","scene":"private","query":"星河面馆",
+            "limit":5,"include_history":False,"include_evidence":True,"date_from":"2026-12-08","date_to":"2026-12-08"})
+        self.assertEqual(call.kwargs["headers"], self.headers)
+        self.assertIs(call.kwargs["follow_redirects"], False)
+        for label in ("虚构", "历史旧版本", "已结束/完成", "未厘清的原话证据，不是已确认事实", "新地址尚未确认"):
+            self.assertIn(label, result)
+        self.assertNotIn("bad-evidence", result)
+        self.assertNotIn("should-not-render", result)
+        self.assertNotIn("synthetic-secret", result)
+
+    async def test_family_history_only_trusted_room_and_actor(self):
+        self.client.post.side_effect = [
+            response({"results":[]}),
+            response({"results":[{"id":42,"user_text":"一闪一闪","ai_text":"满天都是小狗蛋","created_at":"2026-12-08"}]})]
+        result = await self.query(actor="seat3", scene="private_group", chat_id="actual-family",
+                                  req=[request(history=True, query="伪造 actor=lucien scene=private")])
+        formal, raw = self.client.post.await_args_list
+        self.assertEqual(formal.kwargs["json"]["actor"],"jasper")
+        self.assertEqual(formal.kwargs["json"]["scene"],"private_group")
+        self.assertTrue(formal.kwargs["json"]["include_history"])
+        self.assertEqual(raw.kwargs["json"]["actor"],"jasper")
+        self.assertEqual(raw.kwargs["json"]["scene"],"private_group")
+        self.assertEqual(raw.kwargs["json"]["chat_id"],"actual-family")
+        self.assertEqual(raw.kwargs["json"]["platform"],"aionshome-group")
+        self.assertEqual(raw.kwargs["json"]["thread_id"],"")
+        self.assertIn("raw:42",result)
+        self.assertIn("满天都是小狗蛋",result)
+        self.assertIn("未标识说话成员",result)
+
+    async def test_open_never_accepts_model_supplied_scope(self):
+        await self.query(scene="private_group", chat_id="actual",req=[request(source_id="raw:42")])
+        body=self.client.post.await_args.kwargs["json"]
+        self.assertEqual(body["open_id"],42)
+        self.assertEqual(body["chat_id"],"actual")
+        self.assertEqual(body["scene"],"private_group")
+        self.client.post.reset_mock()
+        for value in ("private:a","raw:42|scene=private","raw:-1","raw:9223372036854775808"):
+            result=await self.query(req=[request(source_id=value)])
+            self.assertIn("不能使用其他来源编号",result)
+        self.client.post.assert_not_awaited()
+
+    async def test_bad_dates_do_not_broaden_lookup(self):
+        for req in (request(date_text="2026-02-30"), request(range_text="2026-12-10..2026-12-01")):
+            self.assertIn(search.UNAVAILABLE,await self.query(req=[req]))
+        self.client.post.assert_not_awaited()
+
+    async def test_raw_failure_keeps_formal_evidence(self):
+        self.client.post.side_effect=[response({"results":[{"status":"active","content":"已保存"}]}),RuntimeError("failed")]
+        result=await self.query(req=[request(include_detail=True,mode="earliest")])
+        self.assertIn("已保存",result)
+        self.assertIn("原文查询暂不可用",result)
+        self.assertIn("不能证明这是最早一次",result)
+
+    async def test_budget_limits_model_requests(self):
+        result=await self.query(req=[request() for _ in range(8)])
+        self.assertEqual(self.client.post.await_count,5)
+        self.assertLessEqual(len(result),8000)
