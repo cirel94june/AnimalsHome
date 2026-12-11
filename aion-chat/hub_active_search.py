@@ -143,7 +143,7 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id=""):
                                           "include_history": bool(request.history),
                                           "include_evidence": True})
                     found = _formal_lines(packet)
-                    if request.history or request.include_detail:
+                    if request.history or request.include_detail or not packet["results"]:
                         try:
                             raw = await _post(client, base, headers, "/api/memory/active-raw-lookup",
                                               {**scope, "platform": bridge._capture_platform(cfg, scene),
@@ -151,7 +151,8 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id=""):
                                                "query": query, "limit": 5})
                             found.extend(_raw_lines(raw))
                         except Exception:
-                            found.append("原文查询暂不可用；以上正式记忆结果仍可参考。")
+                            found.append("原文查询暂不可用；已取得的记忆或证据仍可参考。" if found else
+                                         "未找到正式记忆，且原文暂时无法查询；不能确认这段经历是否存在。")
                 if request.mode == "earliest":
                     lines.append("接口按近期记录筛选，不能证明这是最早一次。")
                 if dates:
