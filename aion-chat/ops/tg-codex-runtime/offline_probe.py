@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import sys
 import tempfile
 
@@ -44,6 +45,22 @@ def writable(path):
     return True
 
 
+def private_run():
+    # The old probe only checked EACCES. Also require /run itself to be
+    # a root-owned, non-accessible tmpfs, not a merely permission-denied
+    # host directory. mountinfo contains only metadata; never list /run.
+    info=os.stat("/run")
+    if info.st_uid!=0 or stat.S_IMODE(info.st_mode)!=0o700:
+        return False
+    mounts=[line.split(" - ",1) for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+    matches=[(a,b) for a,b in mounts if a.split()[4]=="/run"]
+    if len(matches)!=1:
+        return False
+    a,b=matches[0]
+    flags=set(a.split()[5].split(","))
+    return b.split()[0]=="tmpfs" and {"nodev","nosuid","noexec"}<=flags and denied_directory("/run")
+
+
 def checks():
     status=Path("/proc/self/status").read_text()
     fields=dict(line.split(":",1) for line in status.splitlines() if ":" in line)
@@ -54,7 +71,7 @@ def checks():
         "ipv4_socket_denied":denied_socket(socket.AF_INET),
         "ipv6_socket_denied":denied_socket(socket.AF_INET6),
         "srv_hidden":denied_directory("/srv"),
-        "run_hidden":denied_directory("/run"),
+        "run_hidden":private_run(),
         "workspace_read_only":not writable(os.getcwd()),
         "isolated_home_writable":writable(os.environ["HOME"]),
         "clean_environment":set(os.environ)=={"PATH","HOME","CODEX_HOME","LANG","TMPDIR"},

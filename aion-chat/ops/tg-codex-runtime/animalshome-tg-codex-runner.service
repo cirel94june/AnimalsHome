@@ -39,4 +39,8 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
-InaccessiblePaths=-/srv -/run -/etc/aionshome.env -/etc/animalshome-runtime.env
+# systemd issue #27997: masking all of /run prevents namespace setup.
+# A private root-only writable tmpfs keeps the host /run hidden while
+# allowing PID1 to construct the namespace. No host paths bound back in.
+TemporaryFileSystem=/run:rw,mode=0700,nodev,nosuid,noexec,size=16M
+InaccessiblePaths=-/srv -/etc/aionshome.env -/etc/animalshome-runtime.env

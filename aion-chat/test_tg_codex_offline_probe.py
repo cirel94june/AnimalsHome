@@ -55,6 +55,8 @@ def test_separate_pilot_bundle_is_pinned_and_non_overwriting(tmp_path):
         assert line in service.splitlines()
     sock=(target/"animalshome-tg-codex-pilot-runner.socket").read_text()
     assert "ListenStream=/run/animalshome-tg-codex-pilot.sock" in sock
+    assert "TemporaryFileSystem=/run:rw,mode=0700,nodev,nosuid,noexec,size=16M" in service.splitlines()
+    assert "InaccessiblePaths=-/srv -/etc/aionshome.env -/etc/animalshome-runtime.env" in service.splitlines()
     with pytest.raises(FileExistsError):builder.build(target)
 
 
