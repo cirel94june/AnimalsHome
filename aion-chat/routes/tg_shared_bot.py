@@ -21,6 +21,8 @@ import outing_tools
 import tg_shared_budget as budget
 import tg_shared_library as library
 import tg_shared_execute as executor
+import tg_codex_gateway as sdk_gateway
+import tg_codex_grants as sdk_grants
 from request_limits import read_body_limited
 
 router=APIRouter()
@@ -99,7 +101,12 @@ def _policy(actor):
     if not policy or not policy["enabled"]:
         raise HTTPException(409,"policy_disabled")
     try:
-        auth=library.resolve(actor,policy["model_key"])
+        if policy["output_tokens"]==0:
+            if not sdk_gateway.ready(actor):
+                raise HTTPException(409,"sdk_disabled")
+            auth=sdk_grants.resolve(actor,policy["model_key"],sdk_gateway.get_context)
+        else:
+            auth=library.resolve(actor,policy["model_key"])
     except library.Refused:
         raise HTTPException(409,"grant_missing_or_changed") from None
     if auth.revision!=policy["grant_revision"]:
@@ -133,13 +140,19 @@ async def execute(request:Request):
     request_id="tg-private:"+data["chat_id"]+":"+data["message_id"]
     try:
         p=_policy(actor)
-        result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],
-                    p["revision"],data["messages"],output_tokens=p["output_tokens"],
+        if p["output_tokens"]==0:
+            result=await sdk_gateway.execute(actor,request_id,p,data,
                     dispatch_allowed=lambda:configuration_state(actor)=="ready")
+        else:
+            result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],
+                        p["revision"],data["messages"],output_tokens=p["output_tokens"],
+                        dispatch_allowed=lambda:configuration_state(actor)=="ready")
     except budget.Refused as error:
         raise HTTPException(429 if error.code in ("rate_limit","actor_busy","global_busy") else 409,error.code) from None
     except executor.ExecutionError as error:
         raise HTTPException(502,error.code) from None
     except (sqlite3.Error,library.Refused):
         raise HTTPException(503,"shared_state_unavailable") from None
+    except (ValueError,OSError):
+        raise HTTPException(502,"sdk_execution_unconfirmed") from None
     return JSONResponse({"ok":True,"model_key":p["model_key"],**result},headers=HEADERS)

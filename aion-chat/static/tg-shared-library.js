@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const names = {connor:"狐狸",aion:"小克",ai3:"狗蛋"};
   const labels = {granted:"已授权",not_granted:"未授权",identity_changed:"线路已变更，需重新授权",unavailable:"线路已移除或不可共享",sdk_pending:"SDK 尚未接入"};
-  const outcomes = {reserved:"待发出",running:"执行中／待确认",completed:"完成",failed:"失败",cancelled:"取消",timeout:"超时",not_sent:"未发出"};
+  const outcomes = {reserved:"待发出",running:"执行中／待确认",completed:"完成",failed:"失败",cancelled:"取消",timeout:"超时",not_sent:"未发出",uncertain:"中断，结果及扣费未确认"};
   let actor="connor", state=null, busy=false, loading=false, sequence=0;
   function el(tag,text,cls){
     const node=document.createElement(tag);
@@ -69,13 +69,14 @@
       line.append(el("span",labels[m.status]||"未知"));
       if(m.ticket&&m.status!=="granted"){
         line.append(action(m.status==="identity_changed"?"重新授权":"允许共享",()=>save(
-          {action:"grant",actor,model_key:m.model_key,revision:m.revision,ticket:m.ticket},
+          {action:m.kind==="sdk"?"sdk_grant":"grant",actor,model_key:m.model_key,revision:m.revision,ticket:m.ticket},
           "允许 "+names[actor]+" 的 TG 使用 "+m.model_key+"？仅登记授权，不启用实际调用。")));
       }
       if(m.revision&&["granted","identity_changed","unavailable","sdk_pending"].includes(m.status)){
         line.append(action("撤销授权",()=>save({action:"revoke",actor,model_key:m.model_key,revision:m.revision},
           "撤销 "+names[actor]+" 对 "+m.model_key+" 的共享授权？未发出的请求将被拒绝。")));
       }
+      if(m.kind==="sdk")card.append(el("p","Codex 订阅 · 仅狐狸私聊 · "+(state.sdk_ready?"运行环境已准备，仍需实际验收":"真实调用未启用"),"muted"));
       card.append(line);area.append(card);
     });
   }
@@ -85,17 +86,19 @@
     if(!state){notice.textContent="共享状态尚未确认。首版仅支持主人 TG 私聊文字。";return;}
     const p=state.policy, limits=state.limits;
     const ready=state.server_state==="ready";
+    const selectedReady=ready&&(!(p&&p.kind==="sdk")||state.sdk_ready===true);
     notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 首版仅支持主人 TG 私聊文字；群聊及后台任务保持原线路。";
-    area.append(el("p",p?(p.enabled?(state.policy_valid?(ready?"已保存固定线路":"已保存固定线路准备策略"):"旧授权已失效，策略不可用"):"已暂停共享策略"):"尚未设置共享策略"));
+    area.append(el("p",p?(p.enabled?(state.policy_valid?(selectedReady?"已保存固定线路":"已保存固定线路准备策略"):"旧授权已失效，策略不可用"):"已暂停共享策略"):"尚未设置共享策略"));
     if(state.live_execution===true){
       const receipt=state.current_receipt;
       area.append(el("p",receipt?"当前选择最近一次家庭执行："+(outcomes[receipt.status]||"未知")+"（不代表 Telegram 已送达）":"等待当前选择的第一条 TG 请求","muted"));
     }
     if(p)area.append(el("p","已保存模型："+p.model_key,"muted"));
-    const rows=state.models.filter(m=>m.status==="granted"&&m.kind==="relay");
+    if(p&&p.kind==="sdk"&&!state.sdk_ready)area.append(el("p","Codex 已选择，但运行环境未启用；不会自动换回普通线路。","protection"));
+    const rows=state.models.filter(m=>m.status==="granted"&&["relay","sdk"].includes(m.kind));
     const select=el("select");select.id="selected-model";select.setAttribute("aria-label","固定共享模型");
     const empty=el("option","请选择已授权口粮");empty.value="";select.append(empty);
-    rows.forEach((m,i)=>{const option=el("option",m.model_key+" · "+m.route_name);option.value=String(i+1);select.append(option);});
+    rows.forEach((m,i)=>{const option=el("option",m.model_key+" · "+(m.kind==="sdk"?"Codex 订阅":m.route_name));option.value=String(i+1);select.append(option);});
     if(p&&state.policy_valid){const i=rows.findIndex(m=>m.model_key===p.model_key);if(i>=0)select.value=String(i+1);}
     const modelLabel=el("label","TG 口粮");modelLabel.htmlFor=select.id;
     area.append(modelLabel,select);
@@ -109,23 +112,32 @@
     specs.forEach(([key,label,max,def])=>{
       const box=el("div"), lab=el("label",label), input=el("input");
       input.type="number";input.min="1";input.max=String(max);input.step="1";input.id=key;
-      input.value=String(p?p[key]:Math.min(def,max));lab.htmlFor=key;box.append(lab,input);fields.append(box);inputs[key]=input;
+      input.value=String(p&&Number.isInteger(p[key])&&p[key]>0?p[key]:Math.min(def,max));lab.htmlFor=key;box.append(lab,input);fields.append(box);inputs[key]=input;
     });
     advanced.append(el("p","一般不需要调整。换粮会沿用已保存的限制；首次选择使用建议值。","muted"),fields,
       el("p","达到限制时会停止新请求；失败和取消也计次数。输入字节限制不是 Token 数，实际费用取决于供应商。","muted"));
     area.append(advanced);
+    const sdkHint=el("p","Codex 仅限制次数、输入大小和运行时间；不承诺输出 Token 硬上限或固定费用。","muted");
+    advanced.append(sdkHint);
+    function adjustKind(){
+      const m=rows[Number(select.value)-1], sdk=m?.kind==="sdk";
+      inputs.output_tokens.parentElement.hidden=!!sdk;
+      sdkHint.hidden=!sdk;
+    }
+    select.onchange=adjustKind;adjustKind();
     const buttons=el("div",undefined,"actions");
     buttons.append(action("确认换粮",()=>{
       const m=rows[Number(select.value)-1];
       if(!m){status("请先选择已授权口粮。");return;}
-      const data={action:"policy",actor,model_key:m.model_key,grant_revision:m.revision,revision:p?p.revision:""};
+      const data={action:m.kind==="sdk"?"sdk_policy":"policy",actor,model_key:m.model_key,grant_revision:m.revision,revision:p?p.revision:""};
       for(const [key,input] of Object.entries(inputs)){
+        if(m.kind==="sdk"&&key==="output_tokens")continue;
         const n=Number(input.value);
         if(!Number.isInteger(n)||n<1||n>Number(input.max)){advanced.open=true;input.focus();status("请检查高级设置中的限额范围。");return;}
         data[key]=n;
       }
       if(data.daily<data.hourly){advanced.open=true;inputs.daily.focus();status("每24小时次数不能小于每小时次数。");return;}
-      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+(ready?" 下一条符合条件的TG私聊可使用此线路；保存本身不会发送推理请求。":" 目前仅保存准备配置，不会发送推理请求。"));
+      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+(ready&&(m.kind!=="sdk"||state.sdk_ready)?" 下一条符合条件的TG私聊可使用此线路；保存本身不会发送推理请求。":" 目前仅保存准备配置，不会发送推理请求。"));
     },true,!rows.length));
     if(p&&p.enabled)buttons.append(action("暂停共享策略",()=>save({action:"pause",actor,revision:p.revision},"暂停 "+names[actor]+" 的共享策略？未发出的共享请求会停止；TG不会自动恢复旧线路，不会切换家庭模型。")));
     area.append(buttons);
@@ -135,7 +147,7 @@
     if(!state)return;
     const rows=Array.isArray(state.usage)?state.usage:[];
     if(!rows.length)area.append(el("p","还没有共享调用记录。","muted"));
-    rows.forEach(r=>area.append(el("div",[new Date(r.admitted_at*1000).toLocaleString(),r.model_key,outcomes[r.status]||"未知",r.input_bytes+" bytes / "+r.output_tokens+" 请求输出上限"].join(" · "),"usage")));
+    rows.forEach(r=>area.append(el("div",[new Date(r.admitted_at*1000).toLocaleString(),r.model_key,outcomes[r.status]||"未知",r.kind==="sdk"?(r.input_bytes+" bytes · "+(r.reported_usage?"报告用量 "+r.reported_usage.inputTokens+" 输入 / "+r.reported_usage.outputTokens+" 输出 Token":"报告用量未知")):r.input_bytes+" bytes / "+r.output_tokens+" 请求输出上限"].join(" · "),"usage")));
   }
   function render(){renderPolicy();renderModels();renderUsage();lock();}
   $("actors").querySelectorAll("button").forEach(button=>button.onclick=()=>{
