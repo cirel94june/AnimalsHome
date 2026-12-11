@@ -784,7 +784,7 @@ def _cache_friendly_order(messages: list) -> list:
     """把每轮都会变的背景挪到聊天记录之后、最新一句之前：
     人设 / 规则 / 能力说明 / 聊天记录 → 实时状态 / 时间 / 记忆 → 最新一句。
     这样「人设到聊天记录」是每轮相同的开头，可以整体走缓存。
-    只处理构造器标了 "history" 的请求、且最后一条是用户消息；只挪标了 live / live_ack 的消息和
+    只处理构造器标了 "history" 的请求、且最后一条是用户消息；只挪标了 memory / memory_ack / live / live_ack 的消息和
     能力说明里实时状态那一段。其余原样返回；不修改原列表。"""
     # A final group style reminder is not the newest chat message. Preserve
     # the original cache boundary and append the reminder outside it.
@@ -813,7 +813,10 @@ def _cache_friendly_order(messages: list) -> list:
             kept.append(m)
     if not moved_memory and not moved_live:
         return messages
-    return kept + list(messages[header:-1]) + moved_memory + moved_live + [messages[-1]]
+    # The first live boundary is the cache breakpoint. A changing
+    # memory block before that boundary makes the longest marked prefix
+    # volatile, even though the history itself has not changed.
+    return kept + list(messages[header:-1]) + moved_live + moved_memory + [messages[-1]]
 
 
 def _without_context_tags(messages: list) -> list:
