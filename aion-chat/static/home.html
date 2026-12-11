@@ -102,7 +102,7 @@ body[data-theme="dark"] .clock-widget {
   align-items: flex-start;
   position: relative;
 }
-.app-pages.awaiting-widgets { visibility: hidden; }
+.app-pages.awaiting-widgets, .app-pages.awaiting-widgets + .page-dots { visibility: hidden; }
 .app-pages.mixed .app-page { align-content: start; }  /* 混排从上往下排，放不满的空隙留在下面，不在小组件头顶 */
 .widget-slot { display: block; padding: 0 6px; touch-action: none; }
 .widget-slot .wgt { height: 100%; }
@@ -668,7 +668,7 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
       <span class="home-feed-more">全部 ›</span>
     </button>
 
-    <div class="app-pages" id="appPages" aria-label="应用分页">
+    <div class="app-pages awaiting-widgets" id="appPages" aria-label="应用分页">
       <div class="app-pages-track" id="appPagesTrack"></div>
     </div>
     <div class="page-dots" id="pageDots" aria-label="应用分页指示"></div>
@@ -886,7 +886,10 @@ function gridItems(layout) {
 // 同一个序号就会落到别的页，所以记下行数，显示时按页/行/列换算；只有真的拖动才改存档。
 let savedLayout = { positions: null, rows: 0 };
 let widgetWaitTimer = 0;
+let startupLayoutReady = false, startupFeedReady = false, startupWidgetsReady = false;
+let startupFinished = false;
 let appLayoutRows = 0;
+let renderedTrackHTML = null, renderedDotsHTML = null, renderedDockHTML = null;
 
 function rememberSavedLayout(positions, rows) {
   const { __rows, ...cells } = positions || {};
@@ -917,8 +920,8 @@ function applyWidgets(list) {
     appLayout = normalizeLayout(savedLayoutForRows(rows) || appLayout);
     appLayoutRows = rows;
   }
-  markWidgetsReady();
   renderApps();
+  maybeFinishStartup();
 }
 
 window.HomeGrid = {
@@ -926,6 +929,7 @@ window.HomeGrid = {
     if (dragState.active) { pendingWidgets = list; return; }
     applyWidgets(list);
   },
+  initialWidgetsReady() { startupWidgetsReady = true; maybeFinishStartup(); },
   clicksSuppressed() { return Date.now() < suppressClicksUntil; },
   resizingMetrics() { return { rows: getRowsPerPage(), pitchY: PAGE_ROW_HEIGHT + PAGE_ROW_GAP, gapY: PAGE_ROW_GAP }; },
   suppressClicks() { suppressClicksUntil = Date.now() + 450; },
@@ -981,14 +985,26 @@ function attachWidgetNodes() {
     if (item) {
       item.node.dataset.gridHeight = String(Math.min(item.h, getRowsPerPage()));
       item.node.dataset.gridWidth = String(Math.min(item.w, PAGE_COLUMNS));
-      slot.appendChild(item.node);
+      const old = slot.firstElementChild;
+      if (old === item.node) return;
+      if (old && old.isEqualNode(item.node)) { item.node = old; return; }
+      slot.replaceChildren(item.node);
     }
   });
 }
 
-function markWidgetsReady() {
+function finishHomeStartup() {
+  if (startupFinished) return;
+  startupFinished = true;
   clearTimeout(widgetWaitTimer);
+  renderApps();
   document.getElementById('appPages')?.classList.remove('awaiting-widgets');
+}
+
+function maybeFinishStartup() {
+  if (startupFinished || !startupLayoutReady || !startupFeedReady) return;
+  if (document.documentElement.dataset.skin === 'ib' && !startupWidgetsReady) return;
+  finishHomeStartup();
 }
 
 function escapeAttr(value) {
@@ -1200,7 +1216,7 @@ async function syncLayoutFromServer(options = {}) {
 
 function requestLayoutSync() {
   const now = Date.now();
-  if (now - lastLayoutSyncAt < 1500) return;
+  if (!startupFinished || now - lastLayoutSyncAt < 1500) return;
   lastLayoutSyncAt = now;
   syncLayoutFromServer();
 }
@@ -1263,17 +1279,23 @@ function renderApps() {
   const cellMap = makeCellMap();
   const dockApps = APPS.filter(app => app.dock);
 
-  track.innerHTML = placement ? mixedPagesHTML(placement, rows) : Array.from({ length: pageCount }, (_, pageIndex) => `
+  const nextTrackHTML = placement ? mixedPagesHTML(placement, rows) : Array.from({ length: pageCount }, (_, pageIndex) => `
     <div class="app-page" data-page-index="${pageIndex}">
       ${Array.from({ length: pageCapacity }, (_, slot) => appCellHTML(cellMap.get(pageIndex * pageCapacity + slot), pageIndex * pageCapacity + slot)).join('')}
     </div>
   `).join('');
+  if (nextTrackHTML !== renderedTrackHTML) {
+    track.innerHTML = nextTrackHTML;
+    renderedTrackHTML = nextTrackHTML;
+  }
   document.getElementById('appPages').classList.toggle('mixed', Boolean(placement));
   if (placement) attachWidgetNodes();
-  dots.innerHTML = pageCount > 1
+  const nextDotsHTML = pageCount > 1
     ? Array.from({ length: pageCount }, (_, idx) => `<button class="page-dot ${idx === currentPage ? 'active' : ''}" type="button" data-page="${idx}" aria-label="第 ${idx + 1} 页"></button>`).join('')
     : '';
-  dock.innerHTML = dockApps.map(app => appHTML(app, { grid: false })).join('');
+  if (nextDotsHTML !== renderedDotsHTML) { dots.innerHTML = nextDotsHTML; renderedDotsHTML = nextDotsHTML; }
+  const nextDockHTML = dockApps.map(app => appHTML(app, { grid: false })).join('');
+  if (nextDockHTML !== renderedDockHTML) { dock.innerHTML = nextDockHTML; renderedDockHTML = nextDockHTML; }
   applyUnreadBadges();
   updatePager(false);
 }
@@ -1961,9 +1983,8 @@ function endIconDrag(save) {
 }
 
 function handleHomeResize() {
-  const oldCapacity = pageCapacity;
-  renderApps();
-  if (pageCapacity !== oldCapacity) updatePager(false);
+  if (PAGE_COLUMNS * getRowsPerPage() !== pageCapacity) renderApps();
+  else updatePager(false);
 }
 
 /* ── 打开应用 ── */
@@ -2103,10 +2124,7 @@ function updateClock() {
 
 /* ── 初始化 ── */
 loadLayout();
-if (Object.keys(savedLayout.positions || {}).some(id => id.startsWith('w:'))) {
-  document.getElementById('appPages').classList.add('awaiting-widgets');
-  widgetWaitTimer = setTimeout(markWidgetsReady, 2000);  // 小组件出问题也不能一直空着
-}
+widgetWaitTimer = setTimeout(finishHomeStartup, 4000); // 异常网络或脚本不能让桌面一直空着
 renderApps();
 fetch('/api/lounge-board/features').then(response => response.json()).then(features => {
   if (!features.board_enabled || features.chat_enabled) return;
@@ -2115,7 +2133,8 @@ fetch('/api/lounge-board/features').then(response => response.json()).then(featu
   Object.assign(entry, entry.board);
   renderApps();
 }).catch(() => {});
-syncLayoutFromServer();
+lastLayoutSyncAt = Date.now();
+syncLayoutFromServer().finally(() => { startupLayoutReady = true; maybeFinishStartup(); });
 updateClock();
 setInterval(updateClock, 15000);
 document.getElementById('clockWidget').addEventListener('click', toggleAionTheme);
@@ -2212,7 +2231,7 @@ async function loadHomeFeed() {
   } catch (e) {}
 }
 document.getElementById('homeFeedCard').addEventListener('click', () => openApp('/ai-feed'));
-loadHomeFeed();
+loadHomeFeed().finally(() => { startupFeedReady = true; maybeFinishStartup(); });
 setInterval(loadHomeFeed, 120000);
 </script>
 <script>if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');</script>

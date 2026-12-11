@@ -302,16 +302,22 @@
 
   function render() {
     if (!root) return;
-    root.innerHTML = '';
     root.dataset.material = desk.material;
-    var hero = el('div', 'wgt full ib-hero', heroHtml());
-    root.appendChild(hero);
+    var heroMarkup = heroHtml();
+    var hero = root.querySelector('.ib-hero');
+    if (!hero || hero.dataset.markup !== heroMarkup) {
+      var nextHero = el('div', 'wgt full ib-hero', heroMarkup);
+      nextHero.dataset.markup = heroMarkup;
+      if (hero) hero.replaceWith(nextHero); else root.prepend(nextHero);
+    }
+    var oldWarn = root.querySelector('.ib-spend');
     if (spend && spend.over) {
       var warn = el('a', 'wgt full ib-spend', '今天模型大约花了 ¥' + esc(Number(spend.cost).toFixed(2)) +
         '，超过你设的 ¥' + esc(spend.limit) + ' · 去看用量');
       warn.href = '/usage';
-      root.appendChild(warn);
-    }
+      if (!oldWarn) root.appendChild(warn);
+      else if (!oldWarn.isEqualNode(warn)) oldWarn.replaceWith(warn);
+    } else if (oldWarn) oldWarn.remove();
     var list = [];
     desk.widgets.forEach(function (key) {
       var w = BUILD[key] && BUILD[key]();
@@ -328,10 +334,11 @@
       list.push({ key: key, w: span.w, h: span.h, node: w, material: desk.material });
     });
     if (window.HomeGrid) window.HomeGrid.setWidgets(list);
-    else list.forEach(function (x) { root.appendChild(x.node); });
+    else {
+      root.querySelectorAll('.wgt[data-key]').forEach(function (n) { n.remove(); });
+      list.forEach(function (x) { root.appendChild(x.node); });
+    }
     tick();
-    // 挂件高度变化后让原桌面重新计算每页能放几行
-    window.dispatchEvent(new Event('resize'));
   }
 
   // ── Direct grid resize: preview only until the server confirms. ──
@@ -716,6 +723,7 @@
     document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && !resizeGesture) selectResizeKey(null); });
     var sizeEntry = document.getElementById('widgetSizeEntry');
     if (sizeEntry) { sizeEntry.hidden = false; sizeEntry.onclick = openSettings; }
+    window.dispatchEvent(new Event('resize'));
     setInterval(tick, 10000);
 
     fetch('/api/actors', { cache: 'no-store' })
@@ -730,7 +738,8 @@
     fetch('/api/skin', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) { if (s && !deskWritePending && initialRevision === deskRevision) { skin = s; desk = normalizeDesk(s.desk); render(); loadForWidgets(); } })
-      .catch(function () {});
+      .catch(function () {})
+      .finally(function () { if (window.HomeGrid) window.HomeGrid.initialWidgetsReady(); });
     loadForWidgets();
   }
 
