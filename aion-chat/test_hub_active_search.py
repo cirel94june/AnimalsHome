@@ -120,7 +120,23 @@ class HubSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("原文查询暂不可用",result)
         self.assertIn("不能证明这是最早一次",result)
 
+    async def test_keyword_without_summary_automatically_searches_original(self):
+        self.client.post.side_effect = [
+            response({"results": [], "evidence": []}),
+            response({"results": [{"id": 77, "user_text":"星河面馆", "ai_text":"在车站旁"}]})]
+        result = await self.query()
+        self.assertIn("raw:77", result)
+        self.assertIn("在车站旁", result)
+        self.assertEqual(self.client.post.await_count, 2)
+        self.assertFalse(self.client.post.await_args_list[0].kwargs["json"]["include_history"])
+
+    async def test_missing_summary_and_raw_error_does_not_claim_no_history(self):
+        self.client.post.side_effect = [response({"results": []}), RuntimeError("raw error")]
+        result = await self.query()
+        self.assertIn("不能确认这段经历是否存在", result)
+        self.assertNotIn("此条件未找到可见结果", result)
+
     async def test_budget_limits_model_requests(self):
         result=await self.query(req=[request() for _ in range(8)])
-        self.assertEqual(self.client.post.await_count,5)
+        self.assertEqual(self.client.post.await_count,10)
         self.assertLessEqual(len(result),8000)
