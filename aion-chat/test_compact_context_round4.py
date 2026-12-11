@@ -13,7 +13,8 @@ def test_shared_schedule_stays_executable():
 
 def test_memory_short_catalog_keeps_direct_search_options():
     text=c.format_ability_block(["[MEMORY_SEARCH:查询|选项] long original description"])
-    for x in ("latest","earliest","date=","range=","detail","history","open=","最多5条","等证据再答"):
+    for x in ("latest","earliest","date=","range=","detail","history","open=","最多5条","等证据再答",
+              "共同梗","含蓄接话","即使她没要求查记忆","普通寒暄","未确认不当现状"):
         assert x in text
 
 def test_outing_has_discoverable_full_help():
