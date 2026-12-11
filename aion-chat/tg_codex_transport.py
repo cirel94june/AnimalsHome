@@ -17,7 +17,7 @@ import tg_codex_session as sessions
 MAX_LINE = 1024*1024
 MAX_REPLY_BYTES = 128*1024
 MAX_EVENTS = 4096
-TIMEOUT = 120
+TIMEOUT = 85  # Leave time for confirmed local teardown and the TG HTTP response.
 USAGE_KEYS = ("inputTokens","outputTokens","cachedInputTokens","reasoningOutputTokens")
 
 class Refused(ValueError):

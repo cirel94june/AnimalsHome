@@ -93,3 +93,22 @@ def test_owner_sdk_policy_refuses_relay_cap_or_other_actor(wired):
     assert action(c,"sdk_policy",model_key=m["model_key"],grant_revision=m["revision"],revision="",hourly=2,daily=3,input_bytes=4096,output_tokens=100).status_code==400
     assert action(c,"policy",model_key=m["model_key"],grant_revision=m["revision"],revision="",hourly=2,daily=3,input_bytes=4096,output_tokens=100).status_code==409
     assert not budget_mod.DB.exists() and not io.writes
+
+@pytest.mark.parametrize("text",["狐"*50000,"x"*130000,"\x00"*20000,'\\'*40000])
+def test_sdk_http_body_fits_existing_bot_limit(text):
+    import json
+    result=gateway.bounded_response({"text":text,"reported_usage":{"inputTokens":10,"outputTokens":20}},"Codex-Fixture")
+    raw=json.dumps({"ok":True,"model_key":"Codex-Fixture",**result},ensure_ascii=False,separators=(",",":")).encode()
+    assert len(raw)<=60*1024
+    assert result["truncated"] and result["text"].endswith("（回复过长，已截断）")
+    assert result["reported_usage"]=={"inputTokens":10,"outputTokens":20}
+
+
+def test_short_reply_and_deadline_contract():
+    import tg_codex_transport as transport
+    import tg_codex_runtime as runtime
+    from pathlib import Path
+    assert gateway.bounded_response({"text":"你好","reported_usage":None},"Codex-Fixture")=={"text":"你好","reported_usage":None,"truncated":False}
+    assert transport.TIMEOUT+runtime.STOP_TIMEOUT+3<=110
+    unit=(Path(__file__).parent/"ops/tg-codex-runtime/animalshome-tg-codex-runner.service").read_text()
+    assert "RuntimeMaxSec=100" in unit and "TimeoutStopSec=5" in unit

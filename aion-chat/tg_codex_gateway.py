@@ -105,4 +105,34 @@ async def execute(actor,request_id,policy,data,*,dispatch_allowed):
         policy["revision"],scope=scope,fixed_context=fixed,messages=history,
         get_context=get_context,registry=sessions.Sessions(),supervisor=installed.supervisor,
         dispatch_allowed=lambda:_installation is installed and ready(actor) and dispatch_allowed() is True)
-    return {**completed.response(),"truncated":False}
+    return bounded_response(completed.response(),policy["model_key"])
+
+
+# The existing TG client's hard HTTP-body limit is 64 KiB. Budget the
+# encoded JSON envelope, not just UTF-8 text (control characters can expand).
+# This limits delivery only, NOT actual upstream generation or usage.
+MAX_TG_WIRE_BYTES=60*1024
+
+
+def bounded_response(response,model_key):
+    result={**response,"truncated":False}
+    def fits():
+        return len(json.dumps({"ok":True,"model_key":model_key,**result},
+                   ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8"))<=MAX_TG_WIRE_BYTES
+    if fits():
+        return result
+    original=result["text"]
+    marker="\n……（回复过长，已截断）"
+    result["truncated"]=True
+    lo,hi=0,len(original)
+    while lo<hi:
+        mid=(lo+hi+1)//2
+        result["text"]=original[:mid]+marker
+        if fits():
+            lo=mid
+        else:
+            hi=mid-1
+    result["text"]=original[:lo]+marker
+    if not fits():
+        raise budget.Refused("sdk_response_too_large")
+    return result

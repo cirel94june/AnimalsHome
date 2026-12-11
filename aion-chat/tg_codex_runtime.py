@@ -18,7 +18,7 @@ UNIT = "animalshome-tg-codex-runner.service"
 READY = b"TG_CODEX_RUNNER_V1\n"
 LIMIT = 1024 * 1024 + 1
 START_TIMEOUT = 8
-STOP_TIMEOUT = 150
+STOP_TIMEOUT = 20  # Unconfirmed cleanup stays occupied, never auto-released.
 
 
 class Refused(ValueError):
