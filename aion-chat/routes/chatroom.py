@@ -2126,11 +2126,22 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     if is_seat and pinned is None:
         from config import model_snapshot
         pinned = model_snapshot(model_key)  # 在任何等待之前固定线路
+    scene = "unsupported"
     try:
-        results = await asyncio.wait_for(
-            search_actor_memories(actor, requests), timeout=30.0
-        )
-        memory_context = format_memory_search_context(results, original_question)
+        room_type = await _get_room_type(room_id)
+        if room_type == "group":
+            scene = "private_group"
+        elif (room_type == "connor_1v1" and actor == "connor") or (
+                room_type == seat_chat.SEAT_ROOM_TYPE and is_seat):
+            scene = "private"
+        from hub_active_search import hub_search_context
+        memory_context = await asyncio.wait_for(hub_search_context(
+            actor, requests, original_question, scene=scene, chat_id=room_id), timeout=25)
+        if memory_context is None:
+            results = await asyncio.wait_for(
+                search_actor_memories(actor, requests), timeout=30.0
+            )
+            memory_context = format_memory_search_context(results, original_question)
     except Exception as exc:
         memory_context = (
             "[主动记忆搜索回执]\n"
@@ -2209,7 +2220,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         return full_text
 
     try:
-        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question)
+        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question, scene=scene, chat_id=room_id)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
