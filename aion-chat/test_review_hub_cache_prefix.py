@@ -107,6 +107,20 @@ def test_hub_change_and_clock_preserve_actual_sent_prefix(path,tmp_path,monkeypa
         live=next(i for i,m in enumerate(messages) if 'synthetic-time-' in provider._message_text(m))
         return messages[:live]
     assert fixed_prefix(payloads[0])==fixed_prefix(payloads[1])
+    # Verify what the provider actually marks, not just the text order:
+    # neither changing recall nor time belongs to the longest cache prefix.
+    def marked_prefix(payload):
+        messages = payload['messages']
+        indices = [i for i,m in enumerate(messages) if isinstance(m['content'],list)
+                   and any(p.get('cache_control') for p in m['content'] if isinstance(p,dict))]
+        assert indices
+        return messages[:max(indices)+1]
+    a,b = (marked_prefix(p) for p in payloads)
+    assert a==b
+    assert 'synthetic-history-0' in json.dumps(a)
+    assert 'synthetic-memory-' not in json.dumps(a)
+    assert 'synthetic-related-' not in json.dumps(a)
+    assert 'synthetic-time-' not in json.dumps(a)
     assert any('synthetic-history-0' in provider._message_text(m) for m in fixed_prefix(payloads[0]))
     assert 'synthetic-memory-A' in json.dumps(payloads[0])
     assert 'synthetic-memory-B' in json.dumps(payloads[1])
