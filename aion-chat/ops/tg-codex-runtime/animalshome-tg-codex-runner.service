@@ -1,0 +1,46 @@
+# Offline prototype. Do not enable/install without owner approval.
+[Unit]
+Description=AnimalsHome private TG Codex isolated OFFLINE runner
+Requires=animalshome-tg-codex-runner.socket
+After=animalshome-tg-codex-runner.socket
+
+[Service]
+Type=exec
+User=animalshome-tg-codex
+Group=animalshome-tg-codex
+ExecStart=/usr/bin/python3 -I /opt/animalshome-tg-codex/runner.py
+WorkingDirectory=/opt/animalshome-tg-codex/workspace
+StateDirectory=animalshome-tg-codex
+StateDirectoryMode=0700
+UMask=0077
+StandardInput=null
+StandardOutput=null
+StandardError=null
+Restart=no
+RuntimeMaxSec=135
+TimeoutStartSec=10
+TimeoutStopSec=5
+KillMode=control-group
+SendSIGKILL=yes
+MemoryMax=768M
+TasksMax=64
+CPUQuota=100%
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+# systemd issue #27997: masking all of /run prevents namespace setup.
+# A private root-only writable tmpfs keeps the host /run hidden while
+# allowing PID1 to construct the namespace. No host paths bound back in.
+TemporaryFileSystem=/run:rw,mode=0700,nodev,nosuid,noexec,size=16M
+InaccessiblePaths=-/srv -/etc/aionshome.env -/etc/animalshome-runtime.env

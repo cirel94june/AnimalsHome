@@ -215,3 +215,23 @@ def test_cancellation_releases_only_after_transport_stops(budget,monkeypatch):
         assert stopped.is_set() and len(calls)==1
         assert b.recent("aion")[0]["status"]=="cancelled"
     asyncio.run(scenario())
+
+def test_receipt_write_failure_recovers_uncertain_without_retry(budget,monkeypatch):
+    import sqlite3
+    grant,rev=setup()
+    async def handler(req):
+        return httpx.Response(200,stream=Raw(json.dumps(answer("anthropic")).encode()))
+    calls=mock_upstream(monkeypatch,handler)
+    finish=b.finish
+    def fail(*args):
+        raise sqlite3.OperationalError("synthetic receipt failure")
+    monkeypatch.setattr(b,"finish",fail)
+    with pytest.raises(sqlite3.OperationalError):
+        run(grant,rev)
+    assert b.recent("aion")[0]["status"]=="running"
+    monkeypatch.setattr(b,"finish",finish)
+    error("duplicate_request",run,grant,rev)
+    assert len(calls)==1
+    assert b.recent("aion")[0]["status"]=="uncertain"
+    assert run(grant,rev,request="request-002")["text"]=="Reply"
+    assert len(calls)==2

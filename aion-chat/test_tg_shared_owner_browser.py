@@ -25,8 +25,8 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
           window.calls.push({url,method:options.method||"GET",header:options.headers["X-AH-Request"]});
           if(options.method==="POST"){
             const d=JSON.parse(options.body);window.posts.push(d);const s=window.stores[d.actor];const m=s.models.find(x=>x.model_key===d.model_key);
-            if(d.action==="grant"){m.status="granted";m.revision="grant-rev";}
-            if(d.action==="policy"){s.policy={...d,revision:"policy-rev",enabled:1};s.policy_valid=true;}
+            if(["grant","sdk_grant"].includes(d.action)){m.status="granted";m.revision="grant-rev";}
+            if(["policy","sdk_policy"].includes(d.action)){s.policy={...d,revision:"policy-rev",enabled:1,...(d.action==="sdk_policy"?{kind:"sdk",output_tokens:null}:{})};s.policy_valid=true;}
             if(d.action==="pause"){s.policy.enabled=0;s.policy.revision="paused-rev";}
             if(d.action==="revoke"){m.status="not_granted";m.revision="revoked";s.policy_valid=false;}
             return {ok:true,json:async()=>({ok:true,live_execution:false})};
@@ -118,5 +118,25 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_role("button",name="确认换粮").wait_for()
         assert page.get_by_role("button",name="确认换粮").is_disabled()
         assert page.evaluate("window.calls.every(x=>x.header==='1' && x.url.startsWith('/api/tg-shared-library'))")
+        # Prepared Codex is selectable but never represented as a ready relay.
+        page.evaluate("""Object.assign(window.stores.connor.models.find(x=>x.kind==="sdk"),{status:"not_granted",ticket:"sdk-ticket"});Object.assign(window.stores.connor,{sdk_ready:false,live_execution:false})""")
+        page.get_by_role("button",name="刷新").click()
+        card=page.locator("#models .model").filter(has_text="Codex-Fixture")
+        card.get_by_text("未授权",exact=True).wait_for()
+        page.once("dialog",lambda d:d.accept())
+        card.get_by_role("button",name="允许共享").click()
+        card.get_by_text("已授权",exact=True).wait_for()
+        page.locator("#selected-model").select_option(label="Codex-Fixture · Codex 订阅")
+        page.get_by_text("高级调用设置",exact=True).click()
+        assert not page.locator("#output_tokens").is_visible()
+        page.get_by_text("Codex 仅限制次数、输入大小和运行时间；不承诺输出 Token 硬上限或固定费用。").wait_for()
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="确认换粮").click()
+        page.get_by_text("Codex 已选择，但运行环境未启用；不会自动换回普通线路。").wait_for()
+        assert page.evaluate("window.posts.at(-1).action")== "sdk_policy"
+        assert page.evaluate("!('output_tokens' in window.posts.at(-1))")
+        page.evaluate("""window.stores.connor.usage=[{admitted_at:1796800000,model_key:"Codex-Fixture",status:"completed",kind:"sdk",input_bytes:100,reported_usage:null}]""")
+        page.get_by_role("button",name="刷新").click()
+        page.get_by_text("报告用量未知",exact=False).wait_for()
         assert not errors,errors
         browser.close()
