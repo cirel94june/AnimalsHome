@@ -259,6 +259,7 @@ async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int =
         memory_background.append(desk_notes.fresh_from_her_text(user_name))  # 一天内稳定，别放在秒级状态后面
     live_background.append(location_line())  # 位置会变，跟当前时间一起压到最后
     memory_text = "\n\n".join(b for b in memory_background if b)
+    memory_text = memory_hub_bridge.with_delivery_receipts(memory_text, hub_block)
     if memory_text:
         messages += [
             {"role": "user", "content": memory_text, "_context": "memory"},

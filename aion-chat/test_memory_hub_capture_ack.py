@@ -281,8 +281,9 @@ def test_incremental_context_explicit_platform_matches_capture(monkeypatch, chat
     assert bridge._capture_platform(cfg, "private" if chat_type == "private" else "group") == expected
 
 
-def test_context_delivery_receipt_and_legacy_fallback(monkeypatch):
-    cfg = {"actors":{"aion":"jasper"}}
+def test_context_delivery_receipt_waits_for_model_delivery(monkeypatch):
+    cfg = {"enabled": True, "url": "https://hub.invalid", "token": "test-only",
+           "actors":{"aion":"jasper"}}
     calls = []
     async def direct(cfg,tool,args):
         calls.append(dict(args))
@@ -290,29 +291,63 @@ def test_context_delivery_receipt_and_legacy_fallback(monkeypatch):
             return json.dumps({"text":"synthetic context","metadata":{"continuity":{"delivery_token":"opaque"}}})
         assert args["mode"] == "continuity_ack"
         return '{"acknowledged":true}'
+    monkeypatch.setattr(bridge,"load_config",lambda:cfg)
     monkeypatch.setattr(bridge,"_call_tool",direct)
-    assert "synthetic context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    block = asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    assert "synthetic context" in block
+    assert isinstance(block, bridge.HubContextBlock)
+    assert len(block._memory_hub_receipts) == 1
+    assert [x["mode"] for x in calls] == ["incremental_receipt"]
+    receipt = block._memory_hub_receipts[0]
+    assert receipt["delivery_token"] == "opaque" and receipt["chat_id"] == "42"
+    assert receipt["source_ai"] == "jasper" and receipt["platform"] == "aionshome"
+    assert asyncio.run(bridge.acknowledge_model_delivery(block._memory_hub_receipts)) == 1
     assert [x["mode"] for x in calls] == ["incremental_receipt","continuity_ack"]
     assert calls[1]["message"] == "opaque" and calls[1]["chat_id"] == "42"
-    assert calls[1]["source_ai"] == "jasper" and calls[1]["platform"] == "aionshome"
-    calls.clear()
-    async def old(cfg,tool,args):
-        calls.append(dict(args))
-        return ('{"error":"unknown mode \'incremental_receipt\'"}' if args["mode"] == "incremental_receipt"
-                else '{"text":"legacy context"}')
-    monkeypatch.setattr(bridge,"_call_tool",old)
-    assert "legacy context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
-    assert [x["mode"] for x in calls] == ["incremental_receipt","incremental"]
 
 
-def test_lost_ack_keeps_received_text(monkeypatch):
-    cfg = {"actors":{"aion":"jasper"}}
+def test_context_delivery_receipt_survives_prompt_combination(monkeypatch):
+    cfg = {"enabled": True, "url": "https://hub.invalid", "token": "test-only",
+           "actors":{"aion":"jasper"}}
     async def direct(cfg,tool,args):
+        return json.dumps({"text":"synthetic context","metadata":{"continuity":{"delivery_token":"opaque"}}})
+    monkeypatch.setattr(bridge,"_call_tool",direct)
+    block = asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    combined = bridge.with_delivery_receipts("[背景记忆]\nlocal facts\n\n" + str(block), block)
+    assert isinstance(combined, bridge.HubContextBlock)
+    assert combined._memory_hub_receipts[0]["expected_text"] in combined
+
+
+def test_context_delivery_ack_failure_does_not_break_reply(monkeypatch):
+    cfg = {"enabled": True, "url": "https://hub.invalid", "token": "test-only",
+           "actors":{"aion":"jasper"}}
+    calls = []
+    async def direct(cfg,tool,args):
+        calls.append(dict(args))
         if args["mode"] == "continuity_ack":
             raise TimeoutError("synthetic loss")
         return '{"text":"received context","metadata":{"continuity":{"delivery_token":"opaque"}}}'
+    monkeypatch.setattr(bridge,"load_config",lambda:cfg)
     monkeypatch.setattr(bridge,"_call_tool",direct)
-    assert "received context" in asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    block = asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    assert "received context" in block
+    assert [x["mode"] for x in calls] == ["incremental_receipt"]
+    assert asyncio.run(bridge.acknowledge_model_delivery(block._memory_hub_receipts)) == 0
+    assert [x["mode"] for x in calls] == ["incremental_receipt","continuity_ack"]
+
+
+def test_legacy_context_mode_has_no_delivery_receipt(monkeypatch):
+    cfg = {"actors":{"aion":"jasper"}}
+    calls = []
+    async def old(cfg,tool,args):
+        calls.append(dict(args))
+        return ("{\"error\":\"unknown mode 'incremental_receipt'\"}" if args["mode"] == "incremental_receipt"
+                else '{"text":"legacy context"}')
+    monkeypatch.setattr(bridge,"_call_tool",old)
+    block = asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    assert "legacy context" in block
+    assert not getattr(block, "_memory_hub_receipts", ())
+    assert [x["mode"] for x in calls] == ["incremental_receipt","incremental"]
 
 
 def test_user_only_capture_receipt_is_not_full_dialogue_coverage(monkeypatch, tmp_path):
