@@ -13,6 +13,11 @@
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${res.status}）`);
+    if (!data || data.error || (method === 'GET'
+      ? !Array.isArray(data.items) || !Number.isInteger(data.total)
+      : data.ok !== true || !data.id || url.split('?')[0].split('/')[3] !== encodeURIComponent(data.id))) {
+      throw new Error('回应不完整，请刷新核对');
+    }
     return data;
   }
 
