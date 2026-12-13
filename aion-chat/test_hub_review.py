@@ -132,3 +132,14 @@ def test_bad_input_never_reaches_the_hub(hub):
     assert client.post("/api/hub-review/bad%20id", json={"action": "seen"}).status_code == 400
     assert client.post("/api/hub-review/p1", json={"action": "seen", "retire_ids": [{"id": "m"}]}).status_code == 422
     assert calls == []
+
+
+def test_failed_writes_are_separate_owner_only_records(hub):
+    client, calls, answers = hub
+    answers.append(Response(200, {"total": 1, "items": [{"id": "p1", "status": "promotion_failed"}]}))
+    result = client.get("/api/hub-review/list?status=promotion_failed")
+    assert result.status_code == 200
+    assert result.json()["items"] == [{"id": "p1", "status": "promotion_failed", "who": "", "conflict_targets": []}]
+    assert calls[0]["params"]["status"] == "promotion_failed"
+    assert calls[0]["headers"]["Authorization"] == f"Bearer {OWNER}"
+    assert len(calls) == 1
