@@ -37,6 +37,8 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
 .btns .yes { background: var(--ib-acc, #3d6fd8); color: #fff; border: none; }
 .btns .no { color: #b4485a; }
 .btns button:disabled { opacity: .5; }
+.choice-effect { display:block; font-size:12px; font-weight:400; line-height:1.5; margin-top:4px; overflow-wrap:anywhere; }
+.btns button:has(.choice-effect){ flex-basis:100%; text-align:left; padding:10px 12px; }
 .edit { width: 100%; margin-top: 10px; min-height: 84px; border-radius: 12px; border: 1px solid rgba(120,150,200,.4); padding: 10px;
   font: inherit; font-size: 15px; background: rgba(255,255,255,.85); color: var(--ib-tx); }
 .empty { text-align: center; padding: 48px 20px; color: var(--ib-tx3, #7b8aa6); font-size: 14px; line-height: 1.7; }
@@ -148,7 +150,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   function loadSummary() {
     var overview = document.getElementById('overview');
     api('GET', '/api/hub-review/summary').then(function (j) {
-      if (j.__status !== 200) throw Error(j.detail || '暂时读不到整理状态，不能判断待确认数量。');
+      if (j.__status !== 200 || !Number.isInteger(j.waiting) || !Number.isInteger(j.review_after)) throw Error(j.detail || '暂时读不到整理状态，不能判断待确认数量。');
       // waiting mixes pending and promotion_failed. Only list totals
       // establish each tab's count.
       if (!overview) return;
@@ -171,7 +173,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     if (paging) paging.hidden = true;
     api('GET', '/api/hub-review/list?status=' + st + '&page=' + requested).then(function (j) {
       if (seq !== loadSeq) return;
-      if (j.__status !== 200 || !Array.isArray(j.items)) throw Error(j.detail || '读不到');
+      if (j.__status !== 200 || !Number.isInteger(j.total) || !Array.isArray(j.items)) throw Error(j.detail || '读不到');
       var pages = Number.isInteger(j.total) ? Math.max(1, Math.ceil(j.total / 50)) : requested;
       if (requested > pages) { page = pages; load(); return; }
       if (paging) {
@@ -192,7 +194,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     var el = document.createElement('div'); el.className = 'card';
     var g = item.review_guidance && item.review_guidance.version === 1 ? item.review_guidance : null;
     var pending = st === 'pending';
-    var choices = g ? (g.actions || []) : st === 'promotion_failed' ? [] :
+    var choices = st === 'promotion_failed' ? [] : g ? (g.actions || []) :
       pending ? [{id:'approve',label:'保存候选'},{id:'approve_edit',label:'修改后保存'},{id:'reject',label:'不采用'}] :
       [{id:'seen',label:'标为已看'},{id:'seen_edit',label:'修改内容'},{id:'seen_retire',label:'收起这条'}];
     var pref = g && g.decision_preference;
@@ -221,7 +223,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     el.innerHTML = '<div class="state">' + esc(state) + '</div><div class="meta">' +
       (room ? '<span>' + esc(room) + '</span>' : '') + (who ? '<span>' + esc(who) + ' 记的</span>' : '') +
       (item.created_at ? '<span>' + esc(when(item.created_at)) + '</span>' : '') + '</div>' +
-      '<div class="content">' + esc(item.content) + '</div>' +
+      '<div class="content">' + (g && g.verified_quote && item.content===item.verified_quote ? '<strong>核实过的原话</strong><br>' : '') + esc(item.content) + '</div>' +
       (item.verified_quote && item.verified_quote !== item.content ? '<div class="quote">原话：' + esc(item.verified_quote) + '</div>' :
        !item.verified_quote && item.evidence_excerpt ? '<div class="quote">来源片段：' + esc(item.evidence_excerpt) + '</div>' : '') +
       (g ? '<div class="explain">' + esc(g.reason || '') + (g.question ? '\n' + esc(g.question) : '') +
@@ -229,7 +231,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
        '<div class="why">旧版记录，尚无新版核验说明。' + (item.triage_reason ? ' 类型：' + esc(item.triage_reason) : '') + '</div>') +
       (olds ? '<div class="olds"><h4>关联旧记忆（不代表一定矛盾）' + (selectable ? ' · 只有明确选择并提交收起操作才会改变旧条目' : '') + '</h4>' + olds + '</div>' : '') +
       '<div class="btns">' + choices.map(function(a) {
-        return '<button data-a="' + esc(a.id) + '" title="' + esc(a.effect || '') + '">' + esc(a.label || a.id) + '</button>';
+        return '<button data-a="' + esc(a.id) + '" title="' + esc(a.effect || '') + '">' + esc(a.label || a.id) + (a.effect ? '<small class="choice-effect">' + esc(a.effect) + '</small>' : '') + '</button>';
       }).join('') + '</div>';
     el.addEventListener('click', function(e) {
       var btn = e.target.closest('button[data-a]'); if (!btn || btn.disabled) return;
@@ -275,8 +277,8 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){b.disabled=true;});
     var url='/api/hub-review/'+encodeURIComponent(item.id)+(preference?'/decision-preference':'');
     api('POST',url,body).then(function(j){
-      if(j.__status===200 && j.ok) {
-        toast(preference?(j.deferred?'已暂缓，原话保留':'已恢复查看'):'已保存');
+      if(j.__status===200 && j.ok===true && (!preference || j.deferred===(body.action==='defer'))) {
+        toast(preference?(j.deferred?'已暂缓，原话保留':'已恢复查看'):body.action==='reject'?'已拒绝，旧记忆保留':body.retire?'已收起':'已保存');
         if (document.getElementById('maintenance').open) loadSummary();
         if(seq===loadSeq && !document.getElementById('review-panel').hidden)load();return;
       }

@@ -71,7 +71,7 @@ def test_list_uses_the_owner_key_and_never_returns_it(hub):
 def test_list_shows_names_not_hub_ids(hub, monkeypatch):
     client, _, answers = hub
     monkeypatch.setattr(hub_review, "_hub_names", lambda: {"jasper": "狗蛋"})
-    answers.append(Response(200, {"items": [{"id": "p1", "content": "x", "proposer_ai_id": "Jasper"}]}))
+    answers.append(Response(200, {"total":1,"page":1,"items": [{"id": "p1", "content": "x", "proposer_ai_id": "Jasper"}]}))
     assert client.get("/api/hub-review/list").json()["items"][0]["who"] == "狗蛋"
 
 
@@ -85,8 +85,8 @@ def test_no_owner_key_means_no_review(hub, monkeypatch):
 
 def test_each_button_sends_what_the_doc_says(hub):
     client, calls, answers = hub
-    for _ in range(5):
-        answers.append(Response(200, {"status": "ok"}))
+    for state in ("approved","approved","approved","rejected","retired"):
+        answers.append(Response(200, {"proposal_id":"p1","proposal_status":state,"id":"m1"}))
     client.post("/api/hub-review/p1", json={"action": "approve"})
     client.post("/api/hub-review/p1", json={"action": "approve", "content": " 她写的 "})
     client.post("/api/hub-review/p1", json={"action": "approve", "retire_ids": [{"id": "m1", "updated_at": "2026-11-07T01:00:00.123+00:00"}]})
@@ -122,7 +122,7 @@ def test_return_codes(hub, status, data, expect_code, expect_text):
 
 def test_already_done_counts_as_success(hub):
     client, _, answers = hub
-    answers.append(Response(200, {"already": True}))
+    answers.append(Response(200, {"already": True, "proposal_id":"p1", "proposal_status":"seen", "id":"m1"}))
     assert client.post("/api/hub-review/p1", json={"action": "seen"}).json()["already"] is True
 
 
@@ -143,7 +143,7 @@ def test_governance_counts_and_guidance_are_whitelisted(hub):
         "routine_owner_required": 0, "secret": OWNER}}))
     out = client.get("/api/hub-review/summary").json()
     assert out["governance"]["counts"] == counts and "secret" not in out["governance"]
-    answers.append(Response(200, {"items": [{"id":"p1","review_guidance":{
+    answers.append(Response(200, {"total":1,"page":1,"items": [{"id":"p1","content":"test","review_guidance":{
         "version":1,"request_state":"deferred","actions":[{"id":"resume","label":"恢复查看","secret":OWNER},
         {"id":"bad","label":"bad"}],"decision_preference":{"revision":"a"*64,"deferred":True,
         "action":"resume","secret":OWNER}},"conflict_targets":[{"id":"m1","same_scope":True}]}]}))
@@ -225,3 +225,31 @@ def test_todo_complete_cannot_smuggle_edit(hub):
     client,calls,_=hub
     assert client.post("/api/hub-review/todo/m1",json={"action":"complete","expected_version":"a"*64,"content":"bad"}).status_code==400
     assert not calls
+
+
+@pytest.mark.parametrize("receipt", [{}, {"already":True}, {"status":"ok"},
+    {"id":"m","proposal_id":"p2","proposal_status":"approved"},
+    {"id":"m","proposal_id":"p1","proposal_status":"seen"}])
+def test_mismatched_review_receipt(hub,receipt):
+    client, _, answers = hub
+    answers.append(Response(200, receipt))
+    assert client.post("/api/hub-review/p1",json={"action":"approve"}).status_code == 502
+
+
+@pytest.mark.parametrize("path,data", [
+    ("summary",{}), ("list",{"items":[],"owner_only":True,"total":1,"page":1}),
+    ("list",{"items":[None],"total":1,"page":1}),
+    ("library?view=todos",{"version":1,"view":"todos","members":["claude"],"total":1,
+                          "page":1,"per_page":20,"items":[{}]})])
+def test_bad_page_never_looks_empty(hub,path,data):
+    client, _, answers = hub
+    answers.append(Response(200, data))
+    assert client.get("/api/hub-review/"+path).status_code == 502
+
+
+def test_edit_requires_requested_value(hub):
+    client, _, answers = hub
+    body={"action":"edit","expected_version":"a"*64,"event_date":"2027-01-10"}
+    for day,code in [("2027-01-09",502),("2027-01-10",200)]:
+        answers.append(Response(200,{"status":"saved","item":{"id":"m1","version":"b"*64,"event_date":day}}))
+        assert client.post("/api/hub-review/todo/m1",json=body).status_code == code

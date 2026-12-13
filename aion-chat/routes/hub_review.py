@@ -125,7 +125,8 @@ def _pick(item: Any, fields: tuple[str, ...]) -> dict[str, Any]:
 @router.get("/summary")
 async def summary():
     status, data = await _send("GET", "/api/proposals/summary", owner=False)
-    if status != 200 or not isinstance(data, dict):
+    if (status != 200 or not isinstance(data, dict) or data.get("error")
+            or not _count(data.get("waiting")) or not _count(data.get("review_after"))):
         raise HTTPException(502, "读不到待确认的数量")
     result = {key: data.get(key) for key in ("waiting", "review_after", "oldest_at")}
     governance = _governance(data.get("governance"))
@@ -142,6 +143,10 @@ async def list_items(status: Literal["pending", "review_after", "promotion_faile
         raise HTTPException(502, "Hub 不认这把主人钥匙，要在服务器上检查")
     if code != 200 or not isinstance(data, dict) or not isinstance(data.get("items"), list):
         raise HTTPException(502, "读不到待确认的记忆")
+    if (data.get("error") or data.get("owner_only") or not _count(data.get("total"))
+            or data.get("page") != max(1, page) or (not data["items"] and data["total"] > (max(1,page)-1)*50)
+            or any(not isinstance(row,dict) or not row.get("id") or not row.get("content") for row in data["items"])):
+        raise HTTPException(502, "记录不完整，请稍后刷新")
     names = _hub_names()
     items = []
     for raw in data["items"]:
@@ -192,7 +197,16 @@ async def review(proposal_id: str, body: Review):
             if error == "legacy_operator_only":
                 raise HTTPException(422, "这条要在服务器上处理")
             raise HTTPException(422, f"没保存：{str(error)[:120]}")
-        return {"ok": True, "already": bool(data.get("already")), "status": data.get("status")}
+        expected = {"approve":"approved", "reject":"rejected",
+                    "seen":"retired" if body.retire else "seen"}[body.action]
+        actual = data.get("proposal_status") or data.get("status")
+        # A fresh rejection returns only status. All other receipts identify the proposal.
+        if (actual != expected or data.get("ok") is False or data.get("conflict")
+                or data.get("proposal_id", proposal_id) != proposal_id
+                or (body.action != "reject" and data.get("proposal_id") != proposal_id)
+                or (body.action != "reject" and not data.get("id"))):
+            raise HTTPException(502, "未收到匹配的处理结果，请先刷新核对")
+        return {"ok": True, "already": data.get("already") is True, "status": actual}
     if code == 409:
         raise HTTPException(409, "这条刚被改过或正在处理，刷新一下再看")
     if code == 503:
@@ -235,6 +249,13 @@ async def library(view: Literal["todos","keepsakes","about"], actor: str = "all"
             or not isinstance(data.get("members"), list) or not _count(data.get("total"))
             or data.get("page") != page or data.get("per_page") != 20):
         raise HTTPException(502, "暂时读不到记忆管理记录")
+    if (data.get("error") or not data["members"] or type(data["version"]) is not int
+            or any(not isinstance(m, str) or not _ID.fullmatch(m) for m in data["members"])
+            or (not data["items"] and data["total"] > (page-1)*20)
+            or any(not isinstance(i,dict) or not i.get("id")
+                   or not (i.get("content") or (view == "keepsakes" and i.get("available") is False))
+                   for i in data["items"])):
+        raise HTTPException(502, "记忆管理记录不完整")
     names = _hub_names()
     members = [{"id":m,"name":names.get(m.lower(),m)} for m in data["members"]
                if isinstance(m,str) and _ID.fullmatch(m)]
@@ -249,6 +270,8 @@ async def library(view: Literal["todos","keepsakes","about"], actor: str = "all"
             raise HTTPException(502, "读不到珍藏容量")
         out["quotas"] = [_pick(q,("member","used","limit","remaining")) for q in quotas
                          if isinstance(q,dict) and all(_count(q.get(k)) for k in ("used","limit","remaining"))]
+        if not quotas or len(out["quotas"]) != len(quotas) or any(not q.get("member") for q in out["quotas"]):
+            raise HTTPException(502, "珍藏容量信息不完整")
         for q in out["quotas"]:
             q["who"] = names.get(str(q.get("member") or "").lower(),q.get("member") or "")
     return out
@@ -274,7 +297,9 @@ async def todo_change(memory_id: str, body: TodoChange):
     if (code == 200 and isinstance(data,dict) and data.get("status") == "saved"
             and not data.get("error") and isinstance(item,dict) and item.get("id") == memory_id
             and isinstance(item.get("version"),str) and re.fullmatch(r"[0-9a-f]{64}",item["version"])
-            and (body.action == "edit" or (item.get("resolution") == expected[body.action]
+            and ((body.action == "edit" and (body.content is None or item.get("content") == body.content.strip())
+                  and (body.event_date is None or item.get("event_date") == body.event_date))
+                 or (body.action != "edit" and item.get("resolution") == expected[body.action]
                  and item.get("resolved") is (body.action != "reopen")))):
         return {"ok":True,"item":_library_item(item,_hub_names())}
     if code == 409:

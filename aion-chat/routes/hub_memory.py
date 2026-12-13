@@ -99,7 +99,9 @@ async def list_memories(actor: str, status: str = Query("active", pattern="^(act
     hub_id = _hub_id(actor)
     data = await _call("GET", "/api/memory/list",
                        params={"ai_id": hub_id, "status": status, "page": page, "per_page": per_page})
-    if not isinstance(data.get("items"), list):
+    if (not isinstance(data.get("items"), list) or type(data.get("total")) is not int
+            or data["total"] < 0 or (not data["items"] and data["total"] > (page-1)*per_page)
+            or any(not isinstance(i,dict) or not i.get("id") or not i.get("content") for i in data["items"])):
         raise HTTPException(502, "Memory Hub 的回应看不懂")
     items = [{k: item.get(k) for k in _FIELDS} for item in data["items"] if isinstance(item, dict)]
     return {"total": int(data.get("total") or 0), "page": page, "per_page": per_page, "items": items,
