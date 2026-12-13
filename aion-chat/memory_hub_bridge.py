@@ -337,7 +337,7 @@ CHAT_TYPES = ("private", "private_group")
 
 
 def _chat_type(chat_type: str) -> str:
-    return chat_type if chat_type in CHAT_TYPES else "private"
+    return chat_type if chat_type in CHAT_TYPES else ""
 
 
 def spoken_text(content: Any, attachments: Any = None) -> str:
@@ -384,6 +384,8 @@ async def _context_block(actor: str, message: str, chat_id: str = "", chat_type:
         _note_read(actor, chat_id, "background_paused")
         return ""  # 不去掉标记重试：那样闹铃里就又带上梦了
     chat_type = _chat_type(chat_type)
+    if not chat_type or (chat_type == "private_group" and not str(chat_id or "").strip()):
+        return ""
     if chat_type != "private" or not is_new_session(last_activity(actor)):
         return await _incremental_block(cfg, actor, message, chat_id, chat_type, background=background)
     handoff, incremental = await asyncio.gather(
@@ -427,6 +429,8 @@ def _context_packet(raw: str) -> dict:
 
 async def _incremental_block(cfg: dict[str, Any], actor: str, message: str, chat_id: str = "",
                              chat_type: str = "private", *, background: bool = False) -> str:
+    if not _chat_type(chat_type) or (chat_type == "private_group" and not str(chat_id or "").strip()):
+        return ""
     source_ai = source_ai_for(actor, cfg)
     arguments = {
         "source_ai": source_ai,
@@ -501,6 +505,8 @@ def is_new_session(previous_ts: float | None, now: float | None = None) -> bool:
 async def handoff_block(actor: str, chat_type: str = "private", *, background: bool = False) -> str:
     """新对话开头调用一次：读该 AI 的交接卡。不可用或没有卡时返回空串。
     只要 AI 自己写的主观那一半（include_objective=False）：原话由 incremental 的接续块给。"""
+    if chat_type != "private":
+        return ""
     cfg = load_config()
     if not _is_active(cfg) or _in_cooldown("read"):
         return ""
@@ -689,6 +695,12 @@ def _enqueue(actor: str, user_message: str, ai_response: str, chat_type: str, *,
     source_ai = source_ai_for(actor, cfg)
     platform = (_capture_platform(cfg, chat_type) if chat_type in ("private", "group")
                 else f"{str(cfg.get('platform') or 'aionshome')}-{chat_type}")
+    sender = "owner" if from_owner else ""
+    if (from_owner and chat_type == "private" and platform == "aionshome" and chat_id
+            and len(user_message) <= 4000 and len(ai_response) <= 4000 and _owner_rest(cfg)):
+        # Distinguish NEW authenticated private captures from old MCP queue
+        # rows. Never retroactively upgrade their provenance on a retry.
+        sender = "owner_private_v1"
     with closing(_outbox()) as conn, conn:
         _record_activity(conn, actor, user_message, ai_response, chat_type)
         if not source_ai:
@@ -702,7 +714,7 @@ def _enqueue(actor: str, user_message: str, ai_response: str, chat_type: str, *,
             "INSERT INTO outbox (actor, user_message, ai_response, chat_type, created_at, next_at, event_id,"
             " source_ai, platform, hub, chat_id, sender_type) VALUES (?,?,?,?,?,0,?,?,?,?,?,?)",
             (actor, user_message, ai_response, chat_type, time.time(), f"aionshome-{uuid.uuid4().hex}",
-             source_ai, platform, hub_id(cfg), str(chat_id or "")[:200], "owner" if from_owner else ""),
+             source_ai, platform, hub_id(cfg), str(chat_id or "")[:200], sender),
         )
         return int(cur.lastrowid)
 
@@ -894,9 +906,17 @@ def _http_client(timeout: float):
     return httpx.AsyncClient(timeout=timeout)
 
 
+def _private_owner_capture(cfg, row):
+    return (row["kind"] == "capture" and row["sender_type"] == "owner_private_v1"
+            and row["chat_type"] == "private" and row["platform"] == "aionshome"
+            and row["chat_id"] and row["hub"] == hub_id(cfg)
+            and re.fullmatch(r"aionshome-[0-9a-f]{32}", row["event_id"] or "")
+            and len(row["user_message"]) <= 4000 and len(row["ai_response"]) <= 4000)
+
+
 async def _send_owner_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
                               receipt: dict | None = None) -> tuple[str, str] | None:
-    """群聊里小猫说的那一轮：走 REST + 主人钥匙 + sender_type=owner，Hub 才认得出是她（Hub #131）。
+    """经 Home 核实由主人发出的消息，使用已有主人 REST 通道（Hub #131）。
     返回 None 表示这条不走这条路（没配主人钥匙、钥匙被拒），由调用方改走 MCP。"""
     global _warned_no_owner_key
     rest = _owner_rest(cfg)
@@ -952,6 +972,8 @@ async def _post_capture_rest(cfg: dict[str, Any], base: str, headers: dict[str, 
     if status in (408, 429) or status >= 500:
         # 超时、限流、Hub 出错都是暂时的：用同一个 event_id 退避重发（Codex §129 M2）
         return "uncertain", f"Hub {status}"
+    if status in (409, 413):
+        return "rejected", f"恢复保护：Hub 拒收 {status}，完整原文留在本地供核对"
     return "rejected", f"Hub 拒收 {status}：{text[:200]}"
 
 
@@ -1008,6 +1030,70 @@ async def _send_moment(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str]
     return result
 
 
+async def _recovery_ready(cfg: dict[str, Any]) -> bool:
+    """Probe only the configured Hub with its ordinary key, no redirects.
+    An arbitrary 503, a legacy 404, or a failed probe is NOT recovery mode.
+    No state is cached across drain passes or across Hub configuration changes.
+    """
+    try:
+        async def probe():
+            async with _http_client(2.0) as client:
+                r = await client.get(_rest_base(cfg) + "/api/rollback/status", headers=_headers(cfg))
+                if r.status_code != 200:
+                    return False
+                j = r.json()
+                return (isinstance(j, dict) and j.get("ok") is True
+                        and j.get("mode") == "raw_capture_only"
+                        and j.get("normal_healthy") is False
+                        and j.get("raw_capture") is True
+                        and j.get("memory_writes") is False
+                        and j.get("maintenance") is False)
+        return await asyncio.wait_for(probe(), timeout=2.0)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return False
+
+
+async def _send_recovery_capture(cfg, row, *, receipt=None):
+    # Only replay a fully scoped, identified original turn. Match the normal
+    # sender identity frozen in the outbox. Never add a proof to legacy
+    # private rows. No retry to another key after an ambiguous send.
+    if row["kind"] == "moment":
+        return await _send_moment(cfg, row)
+    if (row["kind"] != "capture" or not row["event_id"] or not row["chat_id"]
+            or not row["hub"] or row["hub"] != hub_id(cfg)
+            or row["chat_type"] not in ("private", "group", "private_group")):
+        return "not_sent", "恢复模式：旧记录缺少可靠事件范围，等正常服务恢复"
+    body = {"user_message": row["user_message"], "ai_response": row["ai_response"],
+            "ai_id": row["source_ai"], "platform": row["platform"],
+            "chat_id": row["chat_id"], "event_id": row["event_id"],
+            "chat_type": "private" if row["chat_type"] == "private" else "private_group"}
+    base, headers = _rest_base(cfg), _headers(cfg)
+    if (_private_owner_capture(cfg, row) or
+            (row["sender_type"] == "owner" and row["chat_type"] != "private" and row["platform"] in OWNER_PLATFORMS)):
+        rest = _owner_rest(cfg)
+        if rest is not None:
+            base, headers = rest
+            body["sender_type"] = "owner"
+    # Do not truncate a long turn or claim full coverage of a fragment.
+    if len(body["user_message"]) > 4000 or len(body["ai_response"]) > 4000:
+        return "rejected", "恢复保护：原文超过4000字，完整记录留在本地，未送达"
+    proof = {}
+    result = await _post_capture_rest(cfg, base, headers, body, receipt=proof)
+    if result is None:
+        return "not_sent", "恢复模式：原文接口鉴权失败"
+    outcome, error = result
+    if outcome == "ok":
+        if not proof or proof.get("event_id") != row["event_id"] or proof.get("complete") is not True:
+            return "uncertain", "恢复模式：未确认完整原文回执"
+        if receipt is not None:
+            receipt.update(proof)
+    elif outcome == "rejected":
+        error = "恢复保护：原文未送达，记录留在本地；" + error
+    return outcome, error
+
+
 async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
                         receipt: dict | None = None) -> tuple[str, str]:
     """只用入队时的快照发送。返回 ("ok"|"not_sent"|"uncertain", 错误说明)。"""
@@ -1015,8 +1101,9 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
         return await _send_remember(cfg, row)
     if row["kind"] == "moment":
         return await _send_moment(cfg, row)
-    if (row["sender_type"] == "owner" and row["chat_type"] != "private" and row["platform"] in OWNER_PLATFORMS
-            and row["event_id"] and row["chat_id"]):
+    if (_private_owner_capture(cfg, row) or
+            (row["sender_type"] == "owner" and row["chat_type"] != "private" and row["platform"] in OWNER_PLATFORMS
+             and row["event_id"] and row["chat_id"])):
         result = await _send_owner_capture(cfg, row, receipt=receipt)
         if result is not None:
             return result
@@ -1063,7 +1150,8 @@ async def drain_outbox() -> int:
             conn.row_factory = sqlite3.Row
             with conn:
                 conn.execute(
-                    "DELETE FROM outbox WHERE state='uncertain' AND created_at<?",
+                    "DELETE FROM outbox WHERE state='uncertain' AND created_at<? "
+                    "AND last_error NOT LIKE '恢复保护：%'",
                     (time.time() - OUTBOX_UNCERTAIN_KEEP_SECONDS,),
                 )
             current_hub = hub_id(cfg)
@@ -1079,7 +1167,9 @@ async def drain_outbox() -> int:
                     if reason:
                         conn.execute("UPDATE outbox SET state=?, last_error=? WHERE id=?",
                                      ("uncertain" if not row["source_ai"] else "held", reason, row["id"]))
-            while not _in_cooldown("write"):
+            recovery = False
+            recovery_probed = False
+            while recovery or not _in_cooldown("write"):
                 # 补传途中改了 Hub 地址：这一批立刻停，下一批用新配置重新判断
                 if hub_id(load_config()) != current_hub:
                     break
@@ -1087,10 +1177,11 @@ async def drain_outbox() -> int:
                 # 朋友圈同步关着时，排队的朋友圈原地暂停（不发、不算队头），聊天记录照常发（狐狸 §154 M2）
                 moments_on = 0 if moments_paused() else 1
                 row = conn.execute(
-                    "SELECT * FROM outbox o WHERE state='pending' AND next_at<=? AND (kind!='moment' OR ?) AND id = ("
+                    "SELECT * FROM outbox o WHERE state='pending' AND next_at<=? AND (kind!='moment' OR ?) "
+                    "AND (NOT ? OR kind IN ('capture','moment')) AND id = ("
                     " SELECT MIN(id) FROM outbox o2 WHERE o2.source_ai=o.source_ai AND o2.state IN ('pending','sending')"
-                    " AND (o2.kind!='moment' OR ?))"
-                    " ORDER BY id LIMIT 1", (time.time(), moments_on, moments_on)
+                    " AND (o2.kind!='moment' OR ?) AND (NOT ? OR o2.kind IN ('capture','moment')))"
+                    " ORDER BY id LIMIT 1", (time.time(), moments_on, recovery, moments_on, recovery)
                 ).fetchone()
                 if not row:
                     break
@@ -1104,7 +1195,25 @@ async def drain_outbox() -> int:
                 with conn:
                     conn.execute("UPDATE outbox SET state='sending' WHERE id=?", (row["id"],))
                 receipt = {}
-                outcome, error = await _send_capture(cfg, row, receipt=receipt)
+                if recovery:
+                    outcome, error = await _send_recovery_capture(cfg, row, receipt=receipt)
+                else:
+                    outcome, error = await _send_capture(cfg, row, receipt=receipt)
+                    if outcome in ("not_sent", "uncertain") and not recovery_probed:
+                        recovery_probed = True
+                        recovery = await _recovery_ready(cfg)
+                        # Recheck the destination after the network probe.
+                        if recovery and hub_id(load_config()) != current_hub:
+                            recovery = False
+                            outcome, error = "not_sent", "Hub 配置已变化，保留待补传记录"
+                        if recovery and row["kind"] in ("capture", "moment"):
+                            receipt.clear()
+                            outcome, error = await _send_recovery_capture(cfg, row, receipt=receipt)
+                        elif recovery and row["kind"] == "remember":
+                            with conn:
+                                conn.execute("UPDATE outbox SET state='pending', last_error=? WHERE id=?",
+                                             ("恢复模式：长期记忆暂停写入", row["id"]))
+                            continue
                 with conn:
                     if outcome == "ok" and receipt and not _record_capture_receipt(conn, row, receipt):
                         outcome, error = "uncertain", "Hub capture receipt conflicts with saved receipt"
@@ -1133,6 +1242,15 @@ async def outbox_worker(interval_seconds: float = 30.0) -> None:
     """常驻后台：定时补传。"""
     recover_outbox()
     while True:
+        try:
+            # Telegram transport uses a separate table in this same DB.
+            # A legacy Home worker must never interpret these as MCP turns.
+            import tg_raw_spool
+            await tg_raw_spool.drain()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning("[MemoryHub] TG 原文补传未完成：%s", type(error).__name__)
         try:
             await drain_outbox()
         except asyncio.CancelledError:
@@ -1227,6 +1345,8 @@ def schedule_chatroom_capture(sender: str, user_message: str, ai_response: str, 
 
     user_message 要用 paired_user_message 取：它只认 sender == "user" 的消息，那只能是小猫自己发的，
     所以这里标 from_owner；群聊时 Hub 凭主人钥匙认出是她（Hub #131）。"""
+    if room_type not in ("group", "private", "connor_1v1", "aion_1v1", "seat_1v1"):
+        return
     schedule_capture(sender, user_message, ai_response, chat_type="group" if room_type == "group" else "private",
                      chat_id=room_id, from_owner=True)
 

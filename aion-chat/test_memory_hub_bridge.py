@@ -751,7 +751,8 @@ def _fake_httpx(monkeypatch, status_code, posts):
 
         async def post(self, url, json=None, headers=None):
             posts.append((url, json, headers))
-            return _FakeResponse(status_code)
+            # A successful transfer needs the Hub's storage acknowledgement.
+            return _FakeResponse(status_code, '{"status":"buffered"}' if status_code == 200 else "")
 
     monkeypatch.setattr(bridge, "_http_client", FakeClient)  # 只换主人钥匙那条 REST，MCP 照常
 
