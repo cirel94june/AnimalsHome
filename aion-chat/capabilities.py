@@ -529,7 +529,7 @@ _COMPACT_ABILITY_TEXT = {
     "poi": "[POI_SEARCH:类型或关键词] — 搜当前位置附近真实地点。",
     "outing": "[出门:地方名:想做什么] — 去已接好的 MCP 游戏、论坛等；填写目录中的服务名称，系统按你的身份选择账号；用户要用已接工具时不要改成网页搜索或自编结果。实际出门才说去过，外部发帖公开。详细规则：[ABILITY_HELP:outing]。",
     "desk_note": "[NOTE:内容] — 在桌面便笺留一句话。",
-    "memory_search": "[MEMORY_SEARCH:查询|选项] — 记忆不足时搜自己的历史；最多5条互补查询，选项可省（relevant/latest/earliest/date=日期/range=开始..结束/detail/history/open=来源ID）。等证据再答，可自然先应一句，勿在闲聊中滥搜。",
+    "memory_search": "[MEMORY_SEARCH:查询|选项] — 旧事、共同梗、含蓄接话或个人经历需要核实时，即使她没要求查记忆也主动搜自己的历史；先用事件关键词，不猜事实。最多5条互补查询，选项可省（relevant/latest/earliest/date=日期/range=开始..结束/detail/history/open=来源ID）。等证据再答；历史/虚构/未确认不当现状，可自然先应一句，普通寒暄或已有充分依据不搜。",
     "app_supervision": "[APP_LOCK/APP_TEMP_UNLOCK/APP_UNLOCK/COME_HOME/LOOK_AT_ME/DEVICE_*] — 手机应用监管与唤回；使用前拉开抽屉看完整参数。",
 }
 
@@ -607,7 +607,7 @@ def ability_help_text(key: str, user_name: str, who: str = "aion") -> str:
         )
     if key == "memory_search":
         return (
-            "[MEMORY_SEARCH:查询|选项] — 预加载记忆不足以回答过去事实时搜索自己的完整记忆库。"
+            "[MEMORY_SEARCH:查询|选项] — 预加载记忆不足以接上旧事、共同梗或个人经历时，即使她没有明确要求也按需查自己的记忆。"
             "选项可省略；可用 relevant、latest、earliest、date=日期、range=开始..结束、detail、history、open=来源ID。"
             "一轮最多 5 条互补查询；搜索结果回来前不要猜答案，证据不足可换关键词或打开来源继续查。"
         )
@@ -868,7 +868,7 @@ def seat_ability_texts(user_name: str, actor: str = "") -> list[str]:
         texts.append(INNER_MONOLOGUE_ABILITY_TEXT)
     if is_capability_enabled("memory_search"):  # 长期记忆每轮已带上；这里是翻自己以前的聊天原文
         texts.append(
-            "[MEMORY_SEARCH:关键词] — 当她问起以前聊过的具体事、某一天说过什么、或你在别的聊天窗口里提过的事，"
+            "[MEMORY_SEARCH:关键词] — 当她提起旧事、共同梗、个人经历或含蓄接上以前的话，哪怕没有明确问你记不记得，"
             f"而眼前的记录不够时，搜你自己的聊天记录（你和{user_name}的所有私聊窗口，加上家里的群聊）。"
             "一轮最多 5 条，用简短关键词；可加选项 latest、earliest、date=昨天/明确日期、range=开始..结束，"
             "如 [MEMORY_SEARCH:看电影|latest]；用 open=回执里的来源ID 打开原文和前后消息。"
@@ -1042,7 +1042,7 @@ async def build_capability_prompt_items(
         and is_capability_enabled("memory_search")
     ):
         abilities.append(
-            "[MEMORY_SEARCH:查询|选项] — 当用户明确询问过去发生的具体事实、某一天的经历、"
+            "[MEMORY_SEARCH:查询|选项] — 当用户提起过去的具体事实、共同梗、含蓄接话、某一天的经历、"
             "最近一次或最早一次，而当前预加载记忆不足以可靠回答时，主动搜索你自己的完整记忆库。"
             "一轮最多输出 5 条，查询应是互补的关键词或短语；选项可省略，"
             "直接写 [MEMORY_SEARCH:查询] 即按相关性搜索。选项可用 relevant（默认）、latest、"

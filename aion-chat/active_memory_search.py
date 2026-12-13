@@ -526,7 +526,8 @@ MEMORY_FOLLOWUP_INSTRUCTION = (
 )
 
 
-async def continue_memory_search(actor: str, messages: list[dict], generate, original_question: str) -> str:
+async def continue_memory_search(actor: str, messages: list[dict], generate, original_question: str,
+                                 *, scene: str | None = None, chat_id: str = '') -> str:
     """One initial search is done by the route; allow at most two further evidence rounds."""
     seen = set()
     for attempt in range(3):
@@ -543,8 +544,14 @@ async def continue_memory_search(actor: str, messages: list[dict], generate, ori
             context = '这些条件已经查过，没有新的证据。请换关键词或直接说明尚未找到。'
         else:
             try:
-                results = await asyncio.wait_for(search_actor_memories(actor, fresh), timeout=30)
-                context = format_memory_search_context(results, original_question)
+                context = None
+                if scene is not None:
+                    from hub_active_search import hub_search_context
+                    context = await asyncio.wait_for(hub_search_context(
+                        actor, fresh, original_question, scene=scene, chat_id=chat_id), timeout=25)
+                if context is None:
+                    results = await asyncio.wait_for(search_actor_memories(actor, fresh), timeout=30)
+                    context = format_memory_search_context(results, original_question)
             except Exception as exc:
                 context = f'本轮搜索失败（{type(exc).__name__}）；之前已返回的证据仍可用，不要补造细节。'
         messages.extend([{'role':'assistant', 'content': text}, {'role':'user', 'content': context}])
