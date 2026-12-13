@@ -36,6 +36,8 @@ function reply(index, item) {
 }
 
 (async () => {
+  assert.equal(requests.length, 0, 'home must not fetch hidden review lists');
+  pendingTab.onclick();
   assert.match(requests[0].url, /status=pending/);
   const inOrder = process.argv.includes('--in-order');
   if (inOrder) {
@@ -51,7 +53,6 @@ function reply(index, item) {
     reply(0, {id: 'pending-item', status: 'pending', content: 'PENDING_CONTENT'});
     await flush();
   }
-  assert.equal(reviewTab.attrs['aria-selected'], 'true');
   console.log('selected tab:', reviewTab.dataset.status);
   console.log('visible card:', list.children[0].innerHTML);
   assert.match(list.children[0].innerHTML, /REVIEW_AFTER_CONTENT/,

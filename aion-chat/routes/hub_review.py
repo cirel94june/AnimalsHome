@@ -1,7 +1,7 @@
 """家里的记忆 · 待确认：小猫审批 Memory Hub 先记下或等她点头的记忆（Hub #150，接口说明第 8 节）。
 
 - 审批只认主人钥匙（MEMORY_HUB_OWNER_SECRET），只在服务器这边带上，网页拿不到。共用钥匙 Hub 会回 403。
-- 数字和小红点用 /api/proposals/summary，共用钥匙就能读。
+- 旧版汇总接口仅供兼容，混合计数不能作为主人待办。
 - 返回码按接口说明分开处理：409 要她刷新、200 带 error 也是失败、503 再点一次。
 - 这些接口给小猫的页面用，不进任何 AI 的能力里。
 """
@@ -84,7 +84,7 @@ async def summary():
 
 
 @router.get("/list")
-async def list_items(status: Literal["pending", "review_after"] = "pending", page: int = 1):
+async def list_items(status: Literal["pending", "review_after", "promotion_failed"] = "pending", page: int = 1):
     code, data = await _send("GET", "/api/proposals", owner=True,
                              params={"status": status, "page": max(1, int(page)), "per_page": 50})
     if code == 403:
