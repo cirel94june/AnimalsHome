@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import re
-from urllib.parse import urlencode, urlsplit, parse_qs, urljoin
+from urllib.parse import urlencode
 import tempfile
 import time
 from pathlib import Path
@@ -646,16 +646,20 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
     comments = _extract_comments(detail)
     max_comments = max(5, min(50, int(cfg.get("max_comments_for_prompt") or 20)))
     title = str(detail_note.get("title") or chosen.get("title") or "无标题")[:120]
-    reflection = await _ask_actor_json(actor, (
-        "[逛小红书：看完一篇]\n" + _EXTERNAL_NOTE
-        + f"标题：{title}\n作者：{detail_note.get('author') or chosen.get('author') or '未知'}\n"
-        f"正文：{(detail_note.get('desc') or chosen.get('desc') or '（没取到正文）')[:1600]}\n\n"
-        f"评论区：\n{_format_comments_for_prompt(comments, max_comments)}\n\n"
-        "看完了。用你自己的口吻写两句真实的感想（会记在家庭动态里）。"
-        "然后自己决定要不要跟小猫说：想私下跟她聊就选 private，想在家里群里说就选 group，不想打扰就选 none。"
-        "要说的话像平时聊天一样自然，可以提这篇笔记讲了什么、你怎么想，不要像转发链接，也不要编造你没看到的内容。\n"
-        '只返回 JSON {"thoughts":"感想","share":"private 或 group 或 none","message":"要跟小猫说的话，none 时留空"}'
-    ), limit=30)
+    try:
+        reflection = await _ask_actor_json(actor, (
+            "[逛小红书：看完一篇]\n" + _EXTERNAL_NOTE
+            + f"标题：{title}\n作者：{detail_note.get('author') or chosen.get('author') or '未知'}\n"
+            f"正文：{(detail_note.get('desc') or chosen.get('desc') or '（没取到正文）')[:1600]}\n\n"
+            f"评论区：\n{_format_comments_for_prompt(comments, max_comments)}\n\n"
+            "看完了。用你自己的口吻写两句真实的感想（会记在家庭动态里）。"
+            "然后自己决定要不要跟小猫说：想私下跟她聊就选 private，想在家里群里说就选 group，不想打扰就选 none。"
+            "要说的话像平时聊天一样自然，可以提这篇笔记讲了什么、你怎么想，不要像转发链接，也不要编造你没看到的内容。\n"
+            '只返回 JSON {"thoughts":"感想","share":"private 或 group 或 none","message":"要跟小猫说的话，none 时留空"}'
+        ), limit=30)
+    except Exception as exc:
+        reflection = {}
+        result["reflection_error"] = read_failure(exc, "生成感想")
     thoughts = str((reflection or {}).get("thoughts") or "").strip()[:600]
     share = str((reflection or {}).get("share") or "none").strip().lower()
     message = str((reflection or {}).get("message") or "").strip()[:1500]
