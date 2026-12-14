@@ -2300,6 +2300,9 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 meta.pop("codex_ephemeral_reason", None)
             else:
                 meta.setdefault("codex_ephemeral_reason", "not_seeded")
+        # A resumed Codex turn sends a delta, not the full normalized history.
+        # Keep the original candidates for the existing full-prompt fallback.
+        delivery_candidates = list((meta or {}).get("_memory_hub_delivery_receipts", ()))
         async with _codex_semaphore():
             while True:
                 chunks = []
@@ -2310,6 +2313,11 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 try:
                     actual_prompt = plan.prompt if plan else prompt
                     if meta is not None:
+                        if delivery_candidates:
+                            meta["_memory_hub_delivery_receipts"] = [
+                                r for r in delivery_candidates
+                                if r.get("expected_text") and r["expected_text"] in actual_prompt
+                            ]
                         meta["codex_prompt_chars"] = len(actual_prompt)
                         meta["codex_prompt_bytes"] = len(actual_prompt.encode("utf-8", errors="replace"))
                     async for event in own_stream(stream_codex_app_server(
@@ -2648,6 +2656,7 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
     from contextlib import aclosing
     meta = meta if meta is not None else {}
     meta.pop("_memory_hub_delivery_receipts", None)
+    meta.pop("provider_error", None)
     resolved = resolve_model_key(model_key)
     counted = resolved in MODELS and not is_model_deprecated(resolved)
     # 发请求之前就定下这次算哪条线路；请求途中改绑 / 删掉模型也不影响这一笔
@@ -2689,7 +2698,8 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
                 outcome = "interrupted"
             usage_log.record_route_health(resolved, route, outcome, error_type or ("ProviderErrorMarker" if saw_error_marker else ""))
         receipts = meta.pop("_memory_hub_delivery_receipts", [])
-        if receipts and completed_normally and not saw_error_marker and "".join(output).strip():
+        if (receipts and completed_normally and not saw_error_marker
+                and not meta.get("provider_error") and "".join(output).strip()):
             try:
                 import memory_hub_bridge
                 await memory_hub_bridge.acknowledge_model_delivery(receipts)
