@@ -542,7 +542,11 @@ async def acknowledge_model_delivery(receipts) -> int:
             "message": token,
         }
         try:
-            await asyncio.wait_for(_call_tool(cfg, "context", ack), timeout=timeout)
+            raw_ack = await asyncio.wait_for(_call_tool(cfg, "context", ack), timeout=timeout)
+            if _context_packet(raw_ack).get("acknowledged") is not True:
+                log.warning("[MemoryHub] model-delivery ACK not accepted trace=%s",
+                            receipt.get("trace", ""))
+                continue
         except asyncio.CancelledError:
             raise
         except Exception as error:
