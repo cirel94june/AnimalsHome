@@ -1494,7 +1494,8 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
         mem_text = "\n".join(unresolved_lines + normal_lines)
         memory_parts.append(f"[背景记忆]\n以下是你记得的近期事件和需要关注的事项，在对话中如果有关联可以自然提起：\n{mem_text}")
     if memory_parts:
-        history.insert(cap_idx + inject_offset, {"role": "user", "content": "\n\n".join(memory_parts), "_context": "memory"})
+        memory_content = memory_hub_bridge.with_delivery_receipts("\n\n".join(memory_parts), hub_block)
+        history.insert(cap_idx + inject_offset, {"role": "user", "content": memory_content, "_context": "memory"})
         history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
         inject_offset += 2
     history.insert(cap_idx + inject_offset, {"role": "user", "content": live_block, "_context": "live"})
@@ -2203,7 +2204,8 @@ async def send_message(conv_id: str, body: MsgCreate):
             mem_text = "\n".join(unresolved_lines + normal_lines)
             memory_parts.append(f"[背景记忆]\n以下是你记得的近期事件和需要关注的事项，在对话中如果有关联可以自然提起：\n{mem_text}")
         if memory_parts:
-            history.insert(cap_idx + inject_offset, {"role": "user", "content": "\n\n".join(memory_parts), "_context": "memory"})
+            memory_content = memory_hub_bridge.with_delivery_receipts("\n\n".join(memory_parts), hub_block)
+            history.insert(cap_idx + inject_offset, {"role": "user", "content": memory_content, "_context": "memory"})
             history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
             inject_offset += 2
         history.insert(cap_idx + inject_offset, {"role": "user", "content": live_block, "_context": "live"})
@@ -3880,7 +3882,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             mem_text = "\n".join(unresolved_lines + normal_lines)
             memory_parts.append(f"[背景记忆]\n以下是你记得的近期事件和需要关注的事项，在对话中如果有关联可以自然提起：\n{mem_text}")
         if memory_parts:
-            history.insert(cap_idx + inject_offset, {"role": "user", "content": "\n\n".join(memory_parts), "_context": "memory"})
+            memory_content = memory_hub_bridge.with_delivery_receipts("\n\n".join(memory_parts), hub_block)
+            history.insert(cap_idx + inject_offset, {"role": "user", "content": memory_content, "_context": "memory"})
             history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
             inject_offset += 2
         history.insert(cap_idx + inject_offset, {"role": "user", "content": live_block, "_context": "live"})
