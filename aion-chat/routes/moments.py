@@ -341,7 +341,12 @@ def _build_moment_reply_messages(
     # 2. 最近记忆
     if recent_memories:
         mem_text = "\n".join(f"- {m}" for m in recent_memories)
-        messages.append({"role": "user", "content": f"[最近的记忆]\n{mem_text}"})
+        memory_content = f"[最近的记忆]\n{mem_text}"
+        hub_sources = [m for m in recent_memories if getattr(m, "_memory_hub_receipts", ())]
+        if hub_sources:
+            import memory_hub_bridge
+            memory_content = memory_hub_bridge.with_delivery_receipts(memory_content, *hub_sources)
+        messages.append({"role": "user", "content": memory_content})
         messages.append({"role": "assistant", "content": "收到，我会参考这些记忆。"})
 
     # 3. 最近聊天上下文

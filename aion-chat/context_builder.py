@@ -477,6 +477,7 @@ async def build_memory_blocks(
     now_str = now_text()
     time_block = f"系统当前的准确时间是 {now_str}"
     hub_task = None
+    hub_block = ""
     if memory_hub_actor:
         import memory_hub_bridge
         hub_extra = {"background": True} if memory_hub_background else {}
@@ -645,9 +646,12 @@ async def build_memory_blocks(
 
     if memory_hub_actor:
         debug_digest["memory_hub"] = memory_hub_bridge.read_status(memory_hub_actor, memory_hub_chat_id)
+    background_block = "\n\n".join(part for part in background_parts if part)
+    if memory_hub_actor and hub_block:
+        background_block = memory_hub_bridge.with_delivery_receipts(background_block, hub_block)
     return {
         "time_block": time_block,
-        "background_block": "\n\n".join(part for part in background_parts if part),
+        "background_block": background_block,
         "memory_block": memory_block,
         "digest_result": debug_digest,
     }
