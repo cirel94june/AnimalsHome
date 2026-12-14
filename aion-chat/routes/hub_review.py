@@ -48,8 +48,17 @@ def _governance(raw):
         return None
     if raw["total"] != sum(counts[k] for k in _GOV_COUNTS):
         return None
-    return {"version": 1, "counts": {k: counts[k] for k in _GOV_COUNTS},
-            **{k: raw[k] for k in keys}}
+    out = {"version": 1, "counts": {k: counts[k] for k in _GOV_COUNTS},
+           **{k: raw[k] for k in keys}}
+    # Optional, aggregate-only maintenance diagnostic. Never relay error
+    # text, proposal IDs or arbitrary keys from the upstream service.
+    failure_keys = ("target_drifted", "snapshot_invalid", "missing_snapshot",
+                    "unsupported_action", "database_busy", "transport_error", "unknown")
+    failures = raw.get("failure_reasons")
+    if (isinstance(failures, dict) and all(_count(failures.get(k)) for k in failure_keys)
+            and sum(failures[k] for k in failure_keys) == counts["promotion_failed"]):
+        out["failure_reasons"] = {k: failures[k] for k in failure_keys}
+    return out
 
 
 def _guidance(raw):
