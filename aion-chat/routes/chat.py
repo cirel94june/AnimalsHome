@@ -1962,7 +1962,8 @@ async def send_message(conv_id: str, body: MsgCreate):
     now = time.time()
     msg_id = f"msg_{int(now*1000)}"
 
-    user_atts = await _with_link_previews(body.content, without_ui_attachments(body.attachments))
+    from xhs_shared_link import user_cards
+    user_atts = await _with_link_previews(body.content, await user_cards(body.content, without_ui_attachments(body.attachments)))
     att_json = json.dumps(user_atts, ensure_ascii=False) if user_atts else "[]"
     dedupe_key = build_message_dedupe_key(
         target_type="private",

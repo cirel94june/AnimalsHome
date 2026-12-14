@@ -278,6 +278,10 @@ function pill(text, cls = '') {
 function statusName(status) {
   return {
     observed:'只观察',
+    browsed:'看完一篇',
+    skipped:'没点开',
+    empty:'没有可看笔记',
+    failed:'读取失败',
     drafted:'已生成草稿',
     commented:'已评论',
     replied:'已回复'
@@ -303,10 +307,11 @@ function renderLogItem(item) {
   const status = item.status || '';
   const tone = statusTone(status, !item.error || status === 'drafted');
   const title = (item.actor_name || item.actor || '角色') + '：' + statusName(status);
-  const targetText = target.nickname || target.user_id || '未记录目标';
+  const targetText = item.mode === 'explore' ? (item.source === 'search' ? '搜索：' + (item.keyword || '') : '首页推荐') : (target.nickname || target.user_id || '未记录目标');
+  const noteUrl = typeof note.url === 'string' && /^https:\/\/www\.xiaohongshu\.com\/explore\/[a-f0-9]{24}(?:\?[^\s<>]*)?$/i.test(note.url) ? note.url : '';
   const noteText = note.title || note.note_id || '未记录帖子';
-  const commentText = item.comment_text || (status === 'observed' ? '本次只观察，没有评论。' : '（无评论内容）');
-  const reasonText = decision.reason || item.error || '';
+  const commentText = item.thoughts || item.comment_text || (status === 'observed' ? '本次只观察，没有评论。' : '');
+  const reasonText = decision.reason || item.reason || item.error || '';
   const raw = esc(JSON.stringify(item, null, 2));
   return '<article class="log-item ' + (tone === 'error' ? 'errorish' : '') + '">'
     + '<div class="log-top">'
@@ -316,7 +321,8 @@ function renderLogItem(item) {
     + '<div class="log-main">'
     + '<div class="log-line">目标：' + esc(targetText) + '</div>'
     + '<div class="log-line">帖子：' + esc(noteText) + '</div>'
-    + '<div class="log-comment">' + esc(brief(commentText)) + '</div>'
+    + (noteUrl ? '<a href="' + esc(noteUrl) + '" target="_blank" rel="noopener noreferrer">打开原帖</a>' : '')
+    + (commentText ? '<div class="log-comment">' + esc(commentText) + '</div>' : '')
     + (reasonText ? '<div class="hint">理由：' + esc(brief(reasonText, 120)) + '</div>' : '')
     + '</div>'
     + '<details class="log-extra">'
