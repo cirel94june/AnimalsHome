@@ -3667,6 +3667,9 @@ async def _save_msg(
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
     att_list = without_ui_attachments(attachments) + reply_usage.attachments(usage_meta)
     if sender != "system":
+        if sender == "user":
+            from xhs_shared_link import user_cards
+            att_list = await user_cards(content, att_list)
         att_list = await _with_link_previews(content, att_list)
         if sender in ("aion", "connor"):
             content = strip_urls_for_message(content)

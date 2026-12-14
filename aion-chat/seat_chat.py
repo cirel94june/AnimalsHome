@@ -180,6 +180,9 @@ def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False
         if any(isinstance(a, dict) and a.get("type") == "chatroom_reply_failure" for a in atts):
             continue
         content = str(msg.get("content") or "").strip()
+        if eligible and idx == eligible[-1] and sender == "user":
+            from xhs_shared_link import context_text
+            content += context_text(atts)
         if not content:
             if sender == "user" and atts:
                 content = "[图片]"

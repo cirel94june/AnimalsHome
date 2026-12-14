@@ -1131,6 +1131,9 @@ def render_merged_timeline(
         voice_transcript = transcript_for_context(message_attachments)
         if voice_transcript:
             content = (content + '\n' + voice_transcript).strip()
+        if idx == last_user_idx and sender == 'user':
+            from xhs_shared_link import context_text
+            content += context_text(message_attachments)
         pat_command = _pat_history_command(msg) if sender == "system" else None
         if pat_command:
             sender, content = pat_command

@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import json
 import os
+import re
+from urllib.parse import urlencode
 import tempfile
 import time
 from pathlib import Path
@@ -246,10 +248,13 @@ async def _run_worker_local(endpoint: str, body: dict | None = None, *, cookie: 
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(raw), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if proc.returncode is None:
+            proc.kill()
         await proc.communicate()
-        raise RuntimeError(f"小红书 worker 调用超时：{endpoint}")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise RuntimeError(f"小红书 worker 调用超时：{endpoint}") from None
     if stderr:
         err = stderr.decode("utf-8", errors="replace").strip()
         if err:
@@ -506,6 +511,45 @@ def _note_menu(notes: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def read_failure(exc, stage):
+    """Report fixed failure categories, never raw upstream messages/credentials."""
+    message = str(exc).lower()[:1000]
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "超时" in message or "timeout" in message:
+        reason = "等待超时"
+    elif any(t in message for t in ("预算", "用量", "锁停")):
+        reason = "云浏览器用量保护或预算检查"
+    elif any(t in message for t in ("登录已失效", "登录设置刚刚改变", "账号有变化", "未配置小红书 cookie", "未登录", "请登录")):
+        reason = "登录状态需要检查"
+    elif any(t in message for t in ("验证码", "安全验证", "风控", "captcha", "verification")):
+        reason = "平台要求安全验证，本次已停止"
+    elif any(t in message for t in ("云端登录", "云浏览器", "连接", "network", "connect", "fetch failed")):
+        reason = "云浏览器或网络连接失败"
+    else:
+        reason = "请求未完成"
+    return f"{stage}：{reason}"
+
+
+def note_link(note_id, token="", source="pc_feed"):
+    if not re.fullmatch(r"[0-9a-fA-F]{24}", str(note_id or "")):
+        return ""
+    url = "https://www.xiaohongshu.com/explore/" + str(note_id)
+    # This is the platform's note-specific share parameter, not a session cookie.
+    if re.fullmatch(r"[A-Za-z0-9_+=/-]{1,1024}", str(token or "")):
+        url += "?" + urlencode({"xsec_token": token, "xsec_source": source if source in ("pc_feed","pc_search","pc_note") else "pc_feed"})
+    return url
+
+
+def note_preview(url, title, author="", desc="", *, status="read", comments=()):
+    from link_preview import link_preview_fallback
+    card = link_preview_fallback(url)
+    card.update(title=str(title or "小红书笔记")[:120], site_name="小红书",
+                description=str(desc or "")[:180], xhs_read_status=status)
+    if status == "read":
+        card.update(xhs_body=str(desc or "")[:2400], xhs_author=str(author or "")[:100],
+                    xhs_comments=[str(c.get("content") or "")[:240] for c in comments[:6] if isinstance(c,dict)])
+    return card
+
+
 def explore_failure(payload, stage):
     """Bounded, non-secret diagnostic: never persist remote bodies or tokens."""
     if not isinstance(payload,dict):return "小红书返回格式异常"
@@ -542,15 +586,25 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
         keyword = str((ask or {}).get("keyword") or "").strip()[:40]
         if not keyword:
             source = "feed"
-    if source == "search":
-        listing = await _run_worker("search", {"keyword": keyword, "page": 1, "sort_by": "general"}, cookie=cookie, timeout=90)
-    else:
-        listing = await _run_worker("list-feeds", {"category": "homefeed_recommend"}, cookie=cookie, timeout=90)
-    notes = _extract_notes(listing)[:EXPLORE_LIST_SIZE]
     result: dict[str, Any] = {
         "actor": actor, "actor_name": actor_name, "mode": "explore", "source": source, "keyword": keyword,
         "manual": manual, "wrote": False, "write_enabled": False,
     }
+
+    def failed(stage, exc):
+        result.update(status="failed", error=read_failure(exc, stage),
+                      elapsed_seconds=round(time.time()-started,2))
+        append_log({"created_at":time.time(),**result})
+        return result
+
+    try:
+        if source == "search":
+            listing = await _run_worker("search", {"keyword": keyword, "page": 1, "sort_by": "general"}, cookie=cookie, timeout=90)
+        else:
+            listing = await _run_worker("list-feeds", {"category": "homefeed_recommend"}, cookie=cookie, timeout=90)
+        notes = _extract_notes(listing)[:EXPLORE_LIST_SIZE]
+    except Exception as exc:
+        return failed("搜索笔记" if source == "search" else "首页推荐", exc)
     if not notes or (isinstance(listing,dict) and listing.get("success") is False):
         reason=explore_failure(listing,"listing")
         empty=isinstance(listing,dict) and listing.get("success") is True and not notes
@@ -576,11 +630,14 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
         return result
 
     chosen = notes[index]
-    detail = await _run_worker("get-feed-detail", {
-        "feed_id": chosen["note_id"], "xsec_token": chosen.get("xsec_token") or "",
-        "xsec_source": "pc_search" if source == "search" else "pc_feed", "load_all_comments": True,
-    }, cookie=cookie, timeout=120)
-    detail_note = _extract_note_content(detail)
+    try:
+        detail = await _run_worker("get-feed-detail", {
+            "feed_id": chosen["note_id"], "xsec_token": chosen.get("xsec_token") or "",
+            "xsec_source": "pc_search" if source == "search" else "pc_feed", "load_all_comments": True,
+        }, cookie=cookie, timeout=120)
+        detail_note = _extract_note_content(detail)
+    except Exception as exc:
+        return failed("读取笔记正文", exc)
     if (isinstance(detail,dict) and detail.get("success") is False) or not str(detail_note.get("desc") or "").strip():
         result.update(status="failed",error=explore_failure(detail,"detail"),
                       elapsed_seconds=round(time.time()-started,2))
@@ -589,23 +646,30 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
     comments = _extract_comments(detail)
     max_comments = max(5, min(50, int(cfg.get("max_comments_for_prompt") or 20)))
     title = str(detail_note.get("title") or chosen.get("title") or "无标题")[:120]
-    reflection = await _ask_actor_json(actor, (
-        "[逛小红书：看完一篇]\n" + _EXTERNAL_NOTE
-        + f"标题：{title}\n作者：{detail_note.get('author') or chosen.get('author') or '未知'}\n"
-        f"正文：{(detail_note.get('desc') or chosen.get('desc') or '（没取到正文）')[:1600]}\n\n"
-        f"评论区：\n{_format_comments_for_prompt(comments, max_comments)}\n\n"
-        "看完了。用你自己的口吻写两句真实的感想（会记在家庭动态里）。"
-        "然后自己决定要不要跟小猫说：想私下跟她聊就选 private，想在家里群里说就选 group，不想打扰就选 none。"
-        "要说的话像平时聊天一样自然，可以提这篇笔记讲了什么、你怎么想，不要像转发链接，也不要编造你没看到的内容。\n"
-        '只返回 JSON {"thoughts":"感想","share":"private 或 group 或 none","message":"要跟小猫说的话，none 时留空"}'
-    ), limit=30)
+    try:
+        reflection = await _ask_actor_json(actor, (
+            "[逛小红书：看完一篇]\n" + _EXTERNAL_NOTE
+            + f"标题：{title}\n作者：{detail_note.get('author') or chosen.get('author') or '未知'}\n"
+            f"正文：{(detail_note.get('desc') or chosen.get('desc') or '（没取到正文）')[:1600]}\n\n"
+            f"评论区：\n{_format_comments_for_prompt(comments, max_comments)}\n\n"
+            "看完了。用你自己的口吻写两句真实的感想（会记在家庭动态里）。"
+            "然后自己决定要不要跟小猫说：想私下跟她聊就选 private，想在家里群里说就选 group，不想打扰就选 none。"
+            "要说的话像平时聊天一样自然，可以提这篇笔记讲了什么、你怎么想，不要像转发链接，也不要编造你没看到的内容。\n"
+            '只返回 JSON {"thoughts":"感想","share":"private 或 group 或 none","message":"要跟小猫说的话，none 时留空"}'
+        ), limit=30)
+    except Exception as exc:
+        reflection = {}
+        result["reflection_error"] = read_failure(exc, "生成感想")
     thoughts = str((reflection or {}).get("thoughts") or "").strip()[:600]
     share = str((reflection or {}).get("share") or "none").strip().lower()
     message = str((reflection or {}).get("message") or "").strip()[:1500]
     if share not in ("private", "group") or not message:
         share, message = "none", ""
+    url = note_link(chosen.get("note_id"), chosen.get("xsec_token"), "pc_search" if source == "search" else "pc_feed")
+    preview = note_preview(url, title, detail_note.get("author") or chosen.get("author"),
+                           detail_note.get("desc"), comments=comments) if url else None
     result.update(
-        status="browsed", note={k: chosen.get(k) for k in ("note_id", "author", "likes")} | {"title": title},
+        status="browsed", note={k: chosen.get(k) for k in ("note_id", "author", "likes")} | {"title": title, "url": url},
         comments_seen=len(comments), thoughts=thoughts, share=share, message=message,
     )
     if share != "none":
@@ -627,11 +691,12 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
                 raise RuntimeError(blocked)
             # 保存函数里还有等待（查窗口、链接预览）：把核对一路传进去，在真正写库前最后再核对一次（Codex §143 余项）
             guard = lambda: _still_allowed_to_share(actor)  # noqa: E731
+            extra = {"attachments": [preview]} if preview else {}
             if room_id:
-                await _save_autonomy_chatroom_message(room_id, actor, message, guard=guard,
+                await _save_autonomy_chatroom_message(room_id, actor, message, guard=guard, **extra,
                                                      **({"auto_tts": False} if actor in SEAT_ACTORS else {}))
             else:
-                await _save_private_message(actor, message, force_private=True, guard=guard)
+                await _save_private_message(actor, message, force_private=True, guard=guard, **extra)
             result["shared"] = True
         except Exception as exc:
             result["shared"] = False
@@ -687,7 +752,16 @@ async def run_actor_roam(actor: str, *, manual: bool = False) -> dict:
     if lock.locked():  # 同一位正在巡游：不重复启动、不重复外发
         raise RuntimeError(f"{actor_label(actor)} 正在巡游小红书，这次没有重复发起")
     async with lock:
-        return await _run_actor_roam(actor, manual=manual)
+        try:
+            return await _run_actor_roam(actor, manual=manual)
+        except Exception as exc:
+            if load_config().get("roam_mode", "explore") == "target":
+                raise
+            result = {"actor":actor,"actor_name":actor_label(actor),"mode":"explore",
+                      "source":"feed","keyword":"","manual":manual,"wrote":False,
+                      "status":"failed","error":read_failure(exc,"巡游未完成")}
+            append_log({"created_at":time.time(),**result})
+            return result
 
 
 def _still_allowed_to_share(actor: str) -> str:
