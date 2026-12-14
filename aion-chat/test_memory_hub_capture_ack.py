@@ -336,6 +336,24 @@ def test_context_delivery_ack_failure_does_not_break_reply(monkeypatch):
     assert [x["mode"] for x in calls] == ["incremental_receipt","continuity_ack"]
 
 
+def test_model_delivery_requires_explicit_hub_ack(monkeypatch):
+    cfg = {"enabled": True, "url": "https://hub.invalid", "token": "test-only",
+           "actors":{"aion":"jasper"}}
+    monkeypatch.setattr(bridge, "load_config", lambda: cfg)
+    responses = iter([
+        '{"text":"synthetic context","metadata":{"continuity":{"delivery_token":"opaque"}}}',
+        '{"acknowledged":false}', '{"acknowledged":"true"}', '{"error":"expired"}',
+        'not json', '{"result":{"acknowledged":true}}',
+    ])
+    async def direct(cfg, tool, args):
+        return next(responses)
+    monkeypatch.setattr(bridge, "_call_tool", direct)
+    block = asyncio.run(bridge._incremental_block(cfg,"aion","red","42"))
+    for _ in range(4):
+        assert asyncio.run(bridge.acknowledge_model_delivery(block._memory_hub_receipts)) == 0
+    assert asyncio.run(bridge.acknowledge_model_delivery(block._memory_hub_receipts)) == 1
+
+
 def test_legacy_context_mode_has_no_delivery_receipt(monkeypatch):
     cfg = {"actors":{"aion":"jasper"}}
     calls = []
