@@ -1,5 +1,9 @@
 """Synthetic provider-boundary tests; never contact a real model or Memory Hub."""
 import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 import ai_providers as providers
 import memory_hub_bridge as bridge
@@ -62,7 +66,10 @@ def _run_stream(messages, monkeypatch, *, provider_error=False):
 
     async def fake_provider(model_messages, cfg, meta, temperature, max_tokens, request_timeout=120):
         captured.extend(model_messages)
-        if provider_error:
+        if provider_error == "raw":
+            meta["provider_error"] = "HTTP 503"
+            yield '{"error":"synthetic failure"}'
+        elif provider_error:
             yield "[错误] synthetic provider failure"
         else:
             yield "synthetic model reply"
@@ -124,3 +131,39 @@ def test_missing_or_failed_model_payload_never_acknowledges(monkeypatch):
     )
     assert output.startswith("[错误]")
     assert acknowledged == []
+
+def test_unprefixed_provider_error_never_acknowledges(monkeypatch):
+    expected = "[跨端记忆]\nsynthetic continuity block"
+    block = bridge.HubContextBlock(expected, ({"expected_text":expected,"trace":"raw-error"},))
+    output, sent, acknowledged, _, _ = _run_stream(
+        [{"role":"user","content":block}], monkeypatch, provider_error="raw")
+    assert output.startswith('{"error"')
+    assert acknowledged == []
+
+
+@pytest.mark.parametrize("included", [True, False])
+def test_codex_ack_checks_actual_resumed_prompt(monkeypatch, included):
+    from codex_app_server import CodexAppServerEvent
+    import codex_chat_session
+    expected = "[跨端记忆]\nsynthetic continuity block"
+    receipt = {"expected_text":expected,"trace":"codex-delta"}
+    actual_prompt = expected if included else "Only the new user turn"
+    meta = {"_codex_session_seed":{}, "_memory_hub_delivery_receipts":[receipt]}
+    captured = []
+    async def fake_stream(*args, **kwargs):
+        captured.append(kwargs["prompt"])
+        yield CodexAppServerEvent("text_delta", text="synthetic reply")
+        yield CodexAppServerEvent("completed")
+    monkeypatch.setattr(providers, "_CODEX_SCRIPT", "codex.js")
+    monkeypatch.setattr(providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__))
+    monkeypatch.setattr(providers, "_build_codex_chat_environment", lambda: {})
+    monkeypatch.setattr(providers, "stream_codex_app_server", fake_stream)
+    monkeypatch.setattr(codex_chat_session, "prepare", lambda *a,**k: SimpleNamespace(
+        thread_id="synthetic", prompt=actual_prompt, previous_usage=None))
+    monkeypatch.setattr(codex_chat_session, "stage", lambda *a,**k: None)
+    async def collect():
+        return [x async for x in providers.call_codex_cli(
+            [{"role":"user","content":expected}], "synthetic-model", meta)]
+    assert asyncio.run(collect()) == ["synthetic reply"]
+    assert captured == [actual_prompt]
+    assert meta["_memory_hub_delivery_receipts"] == ([receipt] if included else [])
