@@ -611,7 +611,7 @@ pre {
           </div>
           <label class="roam-mode">巡游方式
             <select id="roamModeInput">
-              <option value="explore">随便逛：刷首页推荐或按自己的兴趣搜，看完回来说两句</option>
+              <option value="explore">随便逛：匿名刷公开推荐，自己挑一篇看（无需登录）</option>
               <option value="target">只看上面填的目标账号最新帖子</option>
             </select>
           </label>
@@ -749,7 +749,7 @@ function updateOverview() {
   if (summary) {
     const parts = [
       currentConfig.enabled ? '模块已启用' : '模块未启用',
-      currentConfig.cookie_configured ? 'Cookie 已保存' : 'Cookie 未配置',
+      currentConfig.roam_mode !== 'target' ? '公开推荐 · 无需登录' : (currentConfig.cookie_configured ? 'Cookie 已保存' : 'Cookie 未配置'),
       currentConfig.allow_write_comments ? '允许真实写入' : '仅草稿/观察'
     ];
     summary.textContent = parts.join(' · ');
@@ -869,7 +869,7 @@ async function loadConfig(options = {}) {
   if (currentConfig.logged_in_red_id) accountBits.push('red_id：' + currentConfig.logged_in_red_id);
   let accountText = accountBits.length ? ('操作账号（cookie 对应账号）：' + accountBits.join('，')) : '测试登录成功后会显示操作账号昵称和 ID';
   $('accountHint').textContent = accountText;
-  $('configDetails').open = !currentConfig.cookie_configured;
+  $('configDetails').open = currentConfig.roam_mode === 'target' && !currentConfig.cookie_configured;
   updateOverview();
   if (!options.silent) setStatus('设置已加载。');
 }
