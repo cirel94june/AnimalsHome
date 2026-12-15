@@ -40,6 +40,18 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
         data=await self.runtime.login_frame(self.page)
         self.assertTrue(data.startswith(b"\x89PNG"))
         self.assertLess(len(data),1_500_000)
+    async def test_direct_qr_layout_without_intermediate_button(self):
+        direct=HTML.replace('<button id="choose" onclick="this.hidden=true;document.querySelector(\'#tabs\').hidden=false">Use phone or QR code</button>', '').replace('role="tablist" hidden','role="tablist"')
+        await self.ctx.unroute("**/*")
+        async def route(r):
+            if r.request.url==LOGIN:
+                return await r.fulfill(status=200,content_type="text/html",body=direct)
+            await r.abort()
+        await self.ctx.route("**/*",route)
+        self.assertTrue((await self.runtime.prepare_login(self.page))["qr_selected"])
+        self.assertTrue(await self.page.locator("#qr").is_visible())
+        self.assertFalse(await self.page.evaluate("!!window.decoy"))
+
     async def test_ambiguous_card_rejected(self):
         await self.runtime.prepare_login(self.page)
         await self.page.locator(LOGIN_CARD).evaluate("(e)=>e.parentNode.append(e.cloneNode(true))")
@@ -61,7 +73,7 @@ class LoginLayoutTests(unittest.IsolatedAsyncioTestCase):
             parsed=urlsplit(request.request.url)
             if parsed.scheme=="https" and parsed.netloc=="www.rednote.com" and parsed.path.rstrip("/")=="/login":
                 return await request.fulfill(status=200,content_type="text/html",body=HTML)
-            if parsed.scheme=="https" and parsed.netloc=="www.rednote.com" and parsed.path.rstrip("/")=="/explore":
+            if parsed.scheme=="https" and parsed.netloc=="www.rednote.com" and parsed.path.rstrip("/")=="/zh":
                 return await request.fulfill(status=200,content_type="text/html",body=home_html)
             return await request.abort()
         await self.ctx.route("**/*",route)

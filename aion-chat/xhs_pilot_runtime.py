@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from xhs_web_reader import REDNOTE_ORIGIN, ReadUnavailable
 
 LOGIN = REDNOTE_ORIGIN + "/login"
-HOME = REDNOTE_ORIGIN + "/explore"
+HOME = REDNOTE_ORIGIN + "/zh"
 BROWSER = "/opt/animalshome-browser-pilot/browsers/chromium_headless_shell-1200/chrome-headless-shell-linux64/chrome-headless-shell"
 PROFILE_PATH = re.compile(r"/user/profile/([0-9a-f]{24})")
 CHOICE = re.compile(r"^(Use phone or QR code|使用手机号或二维码|使用手机号码或二维码)$", re.I)
@@ -121,13 +121,23 @@ class RednoteRuntime:
             response=await page.goto(LOGIN,wait_until="domcontentloaded",timeout=20000)
             if response is None or response.status>=400 or self._site(page)!="/login":
                 raise ReadUnavailable("login_page_unavailable")
-            await page.get_by_role("button",name=CHOICE).click(timeout=10000)
+            # The current official page can present its QR tab directly,
+            # without the former phone/QR choice button. Support both layouts.
+            card=page.locator(LOGIN_CARD)
+            choice=page.get_by_role("button",name=CHOICE)
+            for _ in range(20):
+                if self._site(page)!="/login":
+                    raise ReadUnavailable("unexpected_navigation")
+                await self._markers(page)
+                if await card.count()==1 and await card.get_by_role("tab",name=QR).is_visible():
+                    break
+                if await choice.count()==1 and await choice.is_visible():
+                    await choice.click(timeout=3000)
+                    break
+                await asyncio.sleep(.25)
+            await card.first.wait_for(state="visible",timeout=5000)
             if self._site(page)!="/login":
                 raise ReadUnavailable("unexpected_navigation")
-            # The official QR control is a tab, not a button. Scope the
-            # choice to the unique visible official login card.
-            card=page.locator(LOGIN_CARD)
-            await card.first.wait_for(state="visible",timeout=5000)
             if await card.count()!=1:
                 raise ReadUnavailable("login_page_unavailable")
             await self._markers(page)
