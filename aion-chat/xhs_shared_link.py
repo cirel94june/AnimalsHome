@@ -62,7 +62,7 @@ def _media_url(url):
         p=urlsplit(url)
         return (isinstance(url,str) and len(url)<=4096 and p.scheme=="https"
                 and p.hostname and p.netloc==p.hostname
-                and p.hostname.endswith((".xhscdn.com",".xhscdn.net"))
+                and (p.hostname.endswith((".xhscdn.com",".xhscdn.net")) or p.hostname=="sns-web-i10.rednotecdn.com")
                 and not p.fragment and not any(ord(c)<=32 or c=="\\" for c in url))
     except (ValueError,TypeError,AttributeError):
         return False

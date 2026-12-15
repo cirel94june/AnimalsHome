@@ -31,12 +31,12 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         from PIL import Image
         img=io.BytesIO()
         Image.new("RGB",(32,24),"red").save(img,"JPEG")
-        state={"noteData":{"data":{"noteData":{"noteId":ID,"title":"测试笔记","desc":"真实读取的正文示例","user":{"nickname":"作者"},"imageList":[{"url":"http://sns-img-bd.xhscdn.com/p.jpg"}]}}}}
+        state={"noteData":{"data":{"noteData":{"noteId":ID,"title":"测试笔记","desc":"真实读取的正文示例","user":{"nickname":"作者"},"imageList":[{"url":"http://sns-web-i10.rednotecdn.com/p.jpg"}]}}}}
         calls=[]
         async def handler(req):
             calls.append(str(req.url))
             self.assertNotIn("cookie",req.headers)
-            if req.url.host.endswith(".xhscdn.com"):
+            if req.url.host=="sns-web-i10.rednotecdn.com":
                 return shared.httpx.Response(200,content=img.getvalue())
             return shared.httpx.Response(200,text="<script>window.__INITIAL_STATE__="+json.dumps(state)+";</script>")
         original=shared.httpx.AsyncClient
