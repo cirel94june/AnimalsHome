@@ -253,3 +253,20 @@ def test_edit_requires_requested_value(hub):
     for day,code in [("2027-01-09",502),("2027-01-10",200)]:
         answers.append(Response(200,{"status":"saved","item":{"id":"m1","version":"b"*64,"event_date":day}}))
         assert client.post("/api/hub-review/todo/m1",json=body).status_code == code
+
+def test_keepsake_notice_reads_current_exact_item(hub):
+    client,calls,answers=hub
+    answers.append(Response(200,{"items":[{"id":"other","available":True,"content":"other private"},{"id":"k1","available":True,"content":"current","note":"current note","secret":"not exposed"}]}))
+    r=client.get("/api/hub-review/keepsake/lucien/k1")
+    assert r.status_code==200
+    assert r.json()["item"]["content"]=="current"
+    assert r.json()["item"]["note"]=="current note"
+    assert "other private" not in r.text and "not exposed" not in r.text
+    assert calls[-1]["json"]=={"actor":"lucien","scene":"private","action":"list"}
+    assert calls[-1]["headers"]["Authorization"]==f"Bearer {OWNER}"
+    answers.append(Response(200,{"items":[]}))
+    assert client.get("/api/hub-review/keepsake/lucien/k1").status_code==404
+    answers.append(Response(200,{"items":[{"id":"k1","available":False,"content":"old secret","note":"old note"}]}))
+    r=client.get("/api/hub-review/keepsake/lucien/k1")
+    assert r.json()["item"]["available"] is False
+    assert "old secret" not in r.text and "old note" not in r.text

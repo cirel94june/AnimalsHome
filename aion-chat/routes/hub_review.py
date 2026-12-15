@@ -242,6 +242,24 @@ def _library_item(raw, names):
     return item
 
 
+@router.get("/keepsake/{member}/{kid}")
+async def keepsake_detail(member: str, kid: str):
+    # Same owner-only proxy as the library. No model-supplied URL or credentials.
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,72}",member) or not re.fullmatch(r"[A-Za-z0-9_-]{1,72}",kid):
+        raise HTTPException(400,"珍藏编号无效")
+    code, data = await _send("POST","/api/memory/member-keepsakes",owner=True,
+                             json={"actor":member,"scene":"private","action":"list"})
+    if code != 200 or not isinstance(data,dict) or not isinstance(data.get("items"),list):
+        raise HTTPException(502,"暂时读不到珍藏")
+    row = next((r for r in data["items"] if isinstance(r,dict) and r.get("id")==kid),None)
+    if row is None:
+        raise HTTPException(404,"这件珍藏已取消或不存在")
+    item = {"id":kid,"member":member,"available":row.get("available") is True}
+    if item["available"]:
+        item.update(_pick(row,("content","note","saved_at","edited_at","source_status")))
+    return {"item":_library_item(item,_hub_names())}
+
+
 @router.get("/library")
 async def library(view: Literal["todos","keepsakes","about"], actor: str = "all",
                   status: Literal["open","closed","current","history","all"] = "open",

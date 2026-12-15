@@ -327,7 +327,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     member.value=actor;
     if(!member.value){actor='all';member.value=actor;}
   }
-  function selectView(v){
+  function selectView(v,skipLoad){
     ++seq;view=v;page=1;actor='all';query='';byId('library-query').value='';
     byId('home-panel').hidden=v!=='home';
     byId('subnav').hidden=v==='home';
@@ -344,7 +344,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
     byId('library-intro').textContent=v==='todos'?'动物们记下的事项。勾掉已完成的任务，或者修改日期与细节；暂停、取消和完成分开记录。':
       v==='keepsakes'?'每只动物自己选择留下的珍藏。这里仅供小猫查看，不替它们增删收藏。':
       '按动物查看明确标注为小猫的记忆。尚未标注主体的旧记忆不在这份列表中。';
-    fillMembers();load();
+    fillMembers();if(!skipLoad)load();
   }
   function load(){
     var token=++seq, requested=page, current=view;
@@ -449,6 +449,16 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
   byId('library-search').onsubmit=function(e){e.preventDefault();query=byId('library-query').value;page=1;load();};
   byId('library-prev').onclick=function(){if(page>1){page--;load();}};
   byId('library-next').onclick=function(){page++;load();};
+  var deep=new URLSearchParams(location.search),kid=deep.get('keepsake'),owner=deep.get('member');
+  if(kid&&owner&&/^[A-Za-z0-9_-]{1,72}$/.test(kid)&&/^[A-Za-z0-9_-]{1,72}$/.test(owner)){
+    selectView('keepsakes',true);
+    var token=++seq;
+    list.innerHTML='<div class="empty">正在打开这件珍藏…</div>';
+    api('GET','/api/hub-review/keepsake/'+encodeURIComponent(owner)+'/'+encodeURIComponent(kid)).then(function(j){
+      if(seq!==token)return;
+      list.innerHTML='';list.appendChild(card(j.item,'keepsakes'));
+    }).catch(function(e){if(seq===token)list.innerHTML='<div class="empty">'+esc(e.message||'暂时无法查看')+'</div>';});
+  }
 })();
 </script>
 </body>

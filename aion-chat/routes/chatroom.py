@@ -2126,6 +2126,9 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     if is_seat and pinned is None:
         from config import model_snapshot
         pinned = model_snapshot(model_key)  # 在任何等待之前固定线路
+    async def on_saved(attachment):
+        if scene == "private":
+            await _save_msg(room_id,"system","珍藏了一段记忆",attachments=[attachment],auto_tts=False)
     scene = "unsupported"
     try:
         room_type = await _get_room_type(room_id)
@@ -2136,7 +2139,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
             scene = "private"
         from hub_active_search import hub_search_context
         memory_context = await asyncio.wait_for(hub_search_context(
-            actor, requests, original_question, scene=scene, chat_id=room_id), timeout=25)
+            actor, requests, original_question, scene=scene, chat_id=room_id, on_saved=on_saved), timeout=25)
         if memory_context is None:
             results = await asyncio.wait_for(
                 search_actor_memories(actor, requests), timeout=30.0
@@ -2220,7 +2223,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         return full_text
 
     try:
-        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question, scene=scene, chat_id=room_id)
+        full_text = await continue_memory_search(actor, messages, generate_search_reply, original_question, scene=scene, chat_id=room_id, on_saved=on_saved)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text
@@ -3666,6 +3669,8 @@ async def _save_msg(
     if not msg_id:
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
     att_list = without_ui_attachments(attachments) + reply_usage.attachments(usage_meta)
+    if sender != "system":
+        att_list = [a for a in att_list if not isinstance(a,dict) or a.get("type") != "keepsake_notice"]
     if sender != "system":
         if sender == "user":
             from xhs_shared_link import user_cards

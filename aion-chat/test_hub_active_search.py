@@ -206,3 +206,26 @@ class HubSearchTests(unittest.IsolatedAsyncioTestCase):
             result=await self.query(req=req[:1])
             self.assertIn("不能声称成功",result)
             self.assertNotIn("synthetic-secret",result)
+
+    async def test_notice_only_from_confirmed_new_save(self):
+        from active_memory_search import extract_memory_search_requests
+        _, req = extract_memory_search_requests("[MEMORY_SEARCH:mem:m123|keepsake=add|note=private]")
+        notify = AsyncMock()
+        with patch("capabilities.is_capability_enabled", return_value=True):
+            for actor, member in (("aion","claude"),("connor","lucien"),("seat3","jasper")):
+                self.client.post.return_value=response({"status":"saved","id":"k123","used":1,"limit":30,"remaining":29})
+                await search.hub_search_context(actor,req,"合成",scene="private",on_saved=notify)
+                notify.assert_awaited_with({"type":"keepsake_notice","member":member,"keepsake_id":"k123"})
+            self.assertEqual(notify.await_count,3)
+            for status in ("already_saved","full","unavailable"):
+                self.client.post.return_value=response({"status":status,"id":"k123","used":1,"limit":30,"remaining":29})
+                await search.hub_search_context("connor",req,"合成",scene="private",on_saved=notify)
+            await search.hub_search_context("connor",req,"合成",scene="private_group",chat_id="family",on_saved=notify)
+            self.client.post.side_effect=RuntimeError("test")
+            await search.hub_search_context("connor",req,"合成",scene="private",on_saved=notify)
+            self.assertEqual(notify.await_count,3)
+            self.client.post.side_effect=None
+            self.client.post.return_value=response({"status":"saved","id":"k456","used":1,"limit":30,"remaining":29})
+            notify.side_effect=RuntimeError("display failure")
+            result=await search.hub_search_context("connor",req,"合成",scene="private",on_saved=notify)
+            self.assertIn("已珍藏",result)
