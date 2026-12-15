@@ -529,7 +529,7 @@ _COMPACT_ABILITY_TEXT = {
     "poi": "[POI_SEARCH:类型或关键词] — 搜当前位置附近真实地点。",
     "outing": "[出门:地方名:想做什么] — 去已接好的 MCP 游戏、论坛等；填写目录中的服务名称，系统按你的身份选择账号；用户要用已接工具时不要改成网页搜索或自编结果。实际出门才说去过，外部发帖公开。详细规则：[ABILITY_HELP:outing]。",
     "desk_note": "[NOTE:内容] — 在桌面便笺留一句话。",
-    "memory_search": "[MEMORY_SEARCH:查询|选项] — 旧事、共同梗、含蓄接话或个人经历需要核实时，即使她没要求查记忆也主动搜自己的历史；先用事件关键词，不猜事实。最多5条互补查询，选项可省（relevant/latest/earliest/date=日期/range=开始..结束/detail/history/open=来源ID）。等证据再答；历史/虚构/未确认不当现状，可自然先应一句，普通寒暄或已有充分依据不搜。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏，按回执指引自主保存或管理。",
+    "memory_search": "[MEMORY_SEARCH:查询|选项] — 旧事、共同梗、含蓄接话或个人经历需要核实时，即使她没要求查记忆也主动搜自己的历史；先用事件关键词，不猜事实。最多5条互补查询，选项可省（relevant/latest/earliest/date=日期/range=开始..结束/detail/history/open=来源ID）。等证据再答；历史/虚构/未确认不当现状，可自然先应一句，普通寒暄或已有充分依据不搜。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏，按回执指引自主保存或管理；检索带可整理版本的本人普通经历可按回执修正或收起。",
     "app_supervision": "[APP_LOCK/APP_TEMP_UNLOCK/APP_UNLOCK/COME_HOME/LOOK_AT_ME/DEVICE_*] — 手机应用监管与唤回；使用前拉开抽屉看完整参数。",
 }
 
@@ -609,7 +609,7 @@ def ability_help_text(key: str, user_name: str, who: str = "aion") -> str:
         return (
             "[MEMORY_SEARCH:查询|选项] — 预加载记忆不足以接上旧事、共同梗或个人经历时，即使她没有明确要求也按需查自己的记忆。"
             "选项可省略；可用 relevant、latest、earliest、date=日期、range=开始..结束、detail、history、open=来源ID。"
-            "一轮最多 5 条互补查询；搜索结果回来前不要猜答案，证据不足可换关键词或打开来源继续查。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏并按回执指引管理。"
+            "一轮最多 5 条互补查询；搜索结果回来前不要猜答案，证据不足可换关键词或打开来源继续查。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏并按回执指引管理；检索带可整理版本的本人普通经历可按回执修正或收起。"
         )
     if key == "app_supervision":
         from app_supervision_ai import build_app_supervision_ability_text
@@ -872,7 +872,7 @@ def seat_ability_texts(user_name: str, actor: str = "") -> list[str]:
             f"而眼前的记录不够时，搜你自己的聊天记录（你和{user_name}的所有私聊窗口，加上家里的群聊）。"
             "一轮最多 5 条，用简短关键词；可加选项 latest、earliest、date=昨天/明确日期、range=开始..结束，"
             "如 [MEMORY_SEARCH:看电影|latest]；用 open=回执里的来源ID 打开原文和前后消息。"
-            "决定搜时可以先随口应一句再写指令，不要在结果回来前猜答案。普通闲聊不要搜。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏并按回执指引管理。"
+            "决定搜时可以先随口应一句再写指令，不要在结果回来前猜答案。普通闲聊不要搜。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏并按回执指引管理；检索带可整理版本的本人普通经历可按回执修正或收起。"
         )
     if actor and is_capability_enabled("memory_write"):
         import memory_hub_bridge
@@ -1053,7 +1053,7 @@ async def build_capability_prompt_items(
             "决定搜索时，可以先根据上下文随意、简短地自然回应一句，随后输出搜索指令；"
             "不要固定措辞，也不要在搜索结果返回前猜答案。系统会把结果作为下一条内部上下文交给你，"
             "证据不足可换关键词或打开来源继续查，最多追加两轮，再自然回答。"
-            "普通闲聊和已有充分依据的问题不要搜索。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏并按回执指引管理。"
+            "普通闲聊和已有充分依据的问题不要搜索。私聊连接Hub时可用 [MEMORY_SEARCH:珍藏|keepsake=list] 查看个人珍藏并按回执指引管理；检索带可整理版本的本人普通经历可按回执修正或收起。"
         )
 
     if is_capability_enabled("inner_monologue"):
