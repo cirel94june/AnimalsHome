@@ -704,6 +704,31 @@ def _is_timeline_image_attachment(attachment) -> bool:
     return any(clean_url.endswith(ext) for ext in _TIMELINE_IMAGE_EXTENSIONS)
 
 
+def shared_art_attachments(message: dict, *, local_group: bool = False) -> list:
+    """Only existing family-shared picture-only AI messages, not private photos."""
+    if message.get("source") != "group" and not (local_group and not message.get("source")):
+        return []
+    if message.get("sender") not in ("aion", "connor", "ai3", "ai4", "ai5", "ai6"):
+        return []
+    if str(message.get("content") or "").strip():
+        return []
+    # The generation pipeline saves a picture-only message with a local
+    # /uploads/ path. No arbitrary URLs or unrelated attachment types.
+    return [a for a in _parse_timeline_attachments(message.get("attachments"))
+            if isinstance(a, str) and a.startswith("/uploads/")
+            and not any(c in a for c in ("?", "#", "\\", "%"))
+            and ".." not in a.split("/") and _is_timeline_image_attachment(a)]
+
+
+def recent_shared_art_indices(rows: list, *, local_group: bool = False) -> set:
+    # Keep at most two recent shared images, within the existing two-user-turn
+    # image horizon. Do not re-inject the full gallery into every model call.
+    users = [i for i, m in enumerate(rows) if m.get("sender") == "user"]
+    floor = users[-TIMELINE_IMAGE_CONTEXT_USER_TURNS] if len(users) >= TIMELINE_IMAGE_CONTEXT_USER_TURNS else 0
+    return set([i for i, m in enumerate(rows) if i >= floor
+                and shared_art_attachments(m, local_group=local_group)][-2:])
+
+
 def _sanitize_timeline_content(content: str) -> str:
     """清理合并时间线中的图片路径标记，完全移除（不保留占位符）。"""
     if not content:
@@ -1120,6 +1145,7 @@ def render_merged_timeline(
         user_message_indices[-TIMELINE_IMAGE_CONTEXT_USER_TURNS:]
     )
 
+    shared_art_indices = recent_shared_art_indices(merged) if include_image_attachments else set()
     for idx, msg in enumerate(merged):
         source = msg["source"]
         sender = msg["sender"]
@@ -1174,6 +1200,10 @@ def render_merged_timeline(
             pending_scene_marker = ""
 
         entry = {"role": role, "content": content}
+        shared_art = shared_art_attachments(msg) if idx in shared_art_indices else []
+        if shared_art:
+            entry["content"] = append_message_meta(
+                f"历史消息 - {speaker}：[在家庭群分享的图片]", msg.get("created_at"), scene_label)
 
         # ── 附件：普通对话保留最近两轮用户图片；后台唤醒可完全关闭历史图片 ──
         attachments = []
@@ -1197,6 +1227,8 @@ def render_merged_timeline(
                 for attachment in message_attachments
                 if _is_timeline_image_attachment(attachment)
             ]
+        if shared_art:
+            attachments = shared_art[:1]
         if attachments:
             entry["attachments"] = attachments
 
