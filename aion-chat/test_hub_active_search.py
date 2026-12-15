@@ -229,3 +229,29 @@ class HubSearchTests(unittest.IsolatedAsyncioTestCase):
             notify.side_effect=RuntimeError("display failure")
             result=await search.hub_search_context("connor",req,"合成",scene="private",on_saved=notify)
             self.assertIn("已珍藏",result)
+
+    async def test_member_manage_revision_bound_to_real_actor(self):
+        from active_memory_search import extract_memory_search_requests
+        v="a"*64
+        for actor,member in (("aion","claude"),("connor","lucien"),("seat3","jasper")):
+            self.client.post.return_value=response({"results":[{"id":"m123","status":"active","content":"synthetic trip","manage_version":v}]})
+            self.assertIn("可整理版本="+v,await self.query(actor=actor))
+            _,req=extract_memory_search_requests("[MEMORY_SEARCH:mem:m123|manage=edit|version="+v+"|text=updated trip]")
+            self.client.post.return_value=response({"status":"saved","id":"m123"})
+            with patch("capabilities.is_capability_enabled",return_value=True):
+                self.assertIn("已修正",await self.query(actor=actor,req=req))
+            self.assertEqual(self.client.post.await_args.kwargs["json"],
+                {"actor":member,"scene":"private","memory_id":"m123","action":"edit","expected_version":v,"content":"updated trip"})
+
+    async def test_member_manage_no_group_stale_or_disabled_write(self):
+        from active_memory_search import extract_memory_search_requests
+        _,req=extract_memory_search_requests("[MEMORY_SEARCH:mem:m123|manage=archive|version="+"a"*64+"]")
+        with patch("capabilities.is_capability_enabled",return_value=False):
+            self.assertIn("没有执行",await self.query(req=req))
+        with patch("capabilities.is_capability_enabled",return_value=True):
+            self.assertIn("没有执行",await self.query(scene="private_group",req=req))
+            self.client.post.assert_not_awaited()
+            self.client.post.return_value=response({"status":"conflict"})
+            self.assertIn("没有修改",await self.query(req=req))
+            self.client.post.return_value=response({"status":"archived","id":"m123"})
+            self.assertIn("已收起",await self.query(req=req))
