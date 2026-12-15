@@ -87,7 +87,7 @@ ACTION_DEFS = {
     "album_browse": "翻看家庭相册（随机两张未看过的照片）",
     "web_roam": "上网冲浪搜索感兴趣的内容",
     "wish_pool": "查看许愿池并尝试实现用户的愿望",
-    "xhs_roam": "去小红书随便逛逛（刷推荐或按兴趣搜），看一篇感兴趣的笔记，回来可以跟小猫聊聊",
+    "xhs_roam": "去小红书随便逛逛（刷公开推荐），看一篇感兴趣的笔记，回来可以跟小猫聊聊",
     "taobao_roam": "按照自己的近期兴趣去淘宝搜索真实商品，挑选后保存在独立收藏篮并写小感想（不加购、不购买）",
     "friend_visit": "拜访一位 AI 好友",
     "board_check": "自己去看看家里的朋友留言板，决定要不要接话",
@@ -619,7 +619,7 @@ async def _ask_browser_json(actor: str, instruction: str) -> dict:
         TEXT_ONLY.reset(token)
 
 
-async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30) -> dict:
+async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30, attachments: list | None = None) -> dict:
     messages = await _actor_context(actor, limit)
     monitor_context = _AUTONOMY_WAKE_MONITOR_CONTEXT.get()
     if monitor_context is not None:
@@ -641,7 +641,7 @@ async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30) -> d
         if monitor_context.prompt_attachment:
             monitor_message["attachments"] = [monitor_context.prompt_attachment]
         messages.append(monitor_message)
-    messages.append({"role": "user", "content": instruction})
+    messages.append({"role": "user", "content": instruction, **({"attachments": attachments} if attachments else {})})
     from proactive_companionship import inject_proactive_ability
     inject_proactive_ability(messages, actor)
     return _json_extract(await _call_actor(actor, messages))

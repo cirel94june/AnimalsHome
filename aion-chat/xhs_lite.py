@@ -507,7 +507,7 @@ def _note_menu(notes: list[dict]) -> str:
     for i, note in enumerate(notes):
         likes = note.get("likes") or 0
         author = str(note.get("author") or "").strip()
-        lines.append(f"{i}. {str(note.get('title') or '无标题')[:80]}" + (f"（{author[:20]}，{likes} 赞）" if author else ""))
+        lines.append(f"{i}. {str(note.get('title') or '无标题')[:80]}" + (f"（{author[:20]}）" if author else ""))
     return "\n".join(lines)
 
 
@@ -569,23 +569,14 @@ def explore_failure(payload, stage):
 
 
 async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = False) -> dict:
-    """随便逛（11-03）：一半机会刷首页推荐，一半按自己的兴趣搜；挑一篇看完，由 TA 决定在私聊、群里说两句还是只记在动态里。
+    """公开推荐巡游：自己挑一篇看完，再决定是否分享。
     只看，不评论、不点赞、不收藏。"""
-    import random
     from autonomy import _ask_actor_json
+    from xhs_shared_link import recommendations, read, ReadUnavailable
 
     started = time.time()
     actor_name = actor_label(actor)
-    source, keyword = ("search" if random.random() < 0.5 else "feed"), ""
-    if source == "search":
-        ask = await _ask_actor_json(actor, (
-            "[逛小红书：想搜什么]\n你现在有空，想去小红书随便看看。按你自己的人设、最近的经历和兴趣，"
-            "想一个想搜的词（具体一点，比如一样东西、一个地方、一个话题），不用迎合小猫。\n"
-            '只返回 JSON {"keyword":"搜索词"}；不想搜就返回空字符串，系统会改成刷首页推荐。'
-        ), limit=30)
-        keyword = str((ask or {}).get("keyword") or "").strip()[:40]
-        if not keyword:
-            source = "feed"
+    source, keyword = "feed", ""
     result: dict[str, Any] = {
         "actor": actor, "actor_name": actor_name, "mode": "explore", "source": source, "keyword": keyword,
         "manual": manual, "wrote": False, "write_enabled": False,
@@ -598,22 +589,16 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
         return result
 
     try:
-        if source == "search":
-            listing = await _run_worker("search", {"keyword": keyword, "page": 1, "sort_by": "general"}, cookie=cookie, timeout=90)
-        else:
-            listing = await _run_worker("list-feeds", {"category": "homefeed_recommend"}, cookie=cookie, timeout=90)
-        notes = _extract_notes(listing)[:EXPLORE_LIST_SIZE]
-    except Exception as exc:
-        return failed("搜索笔记" if source == "search" else "首页推荐", exc)
-    if not notes or (isinstance(listing,dict) and listing.get("success") is False):
-        reason=explore_failure(listing,"listing")
-        empty=isinstance(listing,dict) and listing.get("success") is True and not notes
-        result.update(status="empty" if empty else "failed",elapsed_seconds=round(time.time()-started,2))
-        result["reason" if empty else "error"]=reason
+        notes = (await recommendations())[:EXPLORE_LIST_SIZE]
+    except ReadUnavailable as exc:
+        result.update(status="failed",error=str(exc),elapsed_seconds=round(time.time()-started,2))
         append_log({"created_at":time.time(),**result})
         return result
-
-    where = f"搜「{keyword}」的结果" if source == "search" else "首页推荐"
+    if not notes:
+        result.update(status="empty",reason="公开推荐页没有可看的笔记",elapsed_seconds=round(time.time()-started,2))
+        append_log({"created_at":time.time(),**result})
+        return result
+    where = "公开首页推荐"
     pick = await _ask_actor_json(actor, (
         f"[逛小红书：{where}]\n" + _EXTERNAL_NOTE + _note_menu(notes) + "\n\n"
         "挑一篇你真的想点开看的；都不想看就返回 -1。"
@@ -630,20 +615,19 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
         return result
 
     chosen = notes[index]
+    url = chosen["url"]
     try:
-        detail = await _run_worker("get-feed-detail", {
-            "feed_id": chosen["note_id"], "xsec_token": chosen.get("xsec_token") or "",
-            "xsec_source": "pc_search" if source == "search" else "pc_feed", "load_all_comments": True,
-        }, cookie=cookie, timeout=120)
-        detail_note = _extract_note_content(detail)
+        preview = await read(url, autonomous=True)
     except Exception as exc:
         return failed("读取笔记正文", exc)
-    if (isinstance(detail,dict) and detail.get("success") is False) or not str(detail_note.get("desc") or "").strip():
-        result.update(status="failed",error=explore_failure(detail,"detail"),
+    if preview.get("xhs_read_status") != "read":
+        result.update(status="failed",error=str(preview.get("description") or "未取得正文")[:180],
                       elapsed_seconds=round(time.time()-started,2))
         append_log({"created_at":time.time(),**result})
         return result
-    comments = _extract_comments(detail)
+    detail_note = {"title":preview.get("title"),"author":preview.get("xhs_author"),"desc":preview.get("xhs_body")}
+    comments = [{"content":c} for c in preview.get("xhs_comments",[])]
+    images = [{"type":"image","url":p,"xhs_media":True} for p in preview.get("xhs_images",[])]
     max_comments = max(5, min(50, int(cfg.get("max_comments_for_prompt") or 20)))
     title = str(detail_note.get("title") or chosen.get("title") or "无标题")[:120]
     try:
@@ -652,11 +636,11 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
             + f"标题：{title}\n作者：{detail_note.get('author') or chosen.get('author') or '未知'}\n"
             f"正文：{(detail_note.get('desc') or chosen.get('desc') or '（没取到正文）')[:1600]}\n\n"
             f"评论区：\n{_format_comments_for_prompt(comments, max_comments)}\n\n"
-            "看完了。用你自己的口吻写两句真实的感想（会记在家庭动态里）。"
+            "配图以实际收到的附件为准；视频未抽帧，不要假装看见视频。看完了。用你自己的口吻写两句真实的感想（会记在家庭动态里）。"
             "然后自己决定要不要跟小猫说：想私下跟她聊就选 private，想在家里群里说就选 group，不想打扰就选 none。"
             "要说的话像平时聊天一样自然，可以提这篇笔记讲了什么、你怎么想，不要像转发链接，也不要编造你没看到的内容。\n"
             '只返回 JSON {"thoughts":"感想","share":"private 或 group 或 none","message":"要跟小猫说的话，none 时留空"}'
-        ), limit=30)
+        ), limit=30, attachments=images)
     except Exception as exc:
         reflection = {}
         result["reflection_error"] = read_failure(exc, "生成感想")
@@ -665,9 +649,6 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
     message = str((reflection or {}).get("message") or "").strip()[:1500]
     if share not in ("private", "group") or not message:
         share, message = "none", ""
-    url = note_link(chosen.get("note_id"), chosen.get("xsec_token"), "pc_search" if source == "search" else "pc_feed")
-    preview = note_preview(url, title, detail_note.get("author") or chosen.get("author"),
-                           detail_note.get("desc"), comments=comments) if url else None
     result.update(
         status="browsed", note={k: chosen.get(k) for k in ("note_id", "author", "likes")} | {"title": title, "url": url},
         comments_seen=len(comments), thoughts=thoughts, share=share, message=message,
@@ -691,7 +672,7 @@ async def _run_explore(actor: str, cfg: dict, cookie: str, *, manual: bool = Fal
                 raise RuntimeError(blocked)
             # 保存函数里还有等待（查窗口、链接预览）：把核对一路传进去，在真正写库前最后再核对一次（Codex §143 余项）
             guard = lambda: _still_allowed_to_share(actor)  # noqa: E731
-            extra = {"attachments": [preview]} if preview else {}
+            extra = {"attachments": [preview]+images} if preview else {}
             if room_id:
                 await _save_autonomy_chatroom_message(room_id, actor, message, guard=guard, **extra,
                                                      **({"auto_tts": False} if actor in SEAT_ACTORS else {}))
@@ -733,10 +714,10 @@ def read_logs(limit: int = 50) -> list[dict]:
 
 def is_ready_for_auto(actor: str | None = None) -> bool:
     cfg = load_config()
-    if not (cfg.get("enabled") and cfg.get("auto_enabled") and (cfg.get("cookie") or "").strip()):
+    if not (cfg.get("enabled") and cfg.get("auto_enabled")):
         return False
-    if cfg.get("roam_mode") == "target" and not (
-            (cfg.get("target_user_id") or "").strip() or (cfg.get("target_nickname") or "").strip()):
+    if cfg.get("roam_mode") == "target" and (not (cfg.get("cookie") or "").strip() or not (
+            (cfg.get("target_user_id") or "").strip() or (cfg.get("target_nickname") or "").strip())):
         return False  # 随便逛不需要目标账号
     if actor in known_actors() and not cfg.get("actors", {}).get(actor, {}).get("enabled", True):
         return False
@@ -812,11 +793,10 @@ async def _run_actor_roam(actor: str, *, manual: bool = False) -> dict:
     if not cfg.get("actors", {}).get(actor, {}).get("enabled", True):
         raise RuntimeError(f"{actor_label(actor)} 的小红书巡游未启用")
     cookie = (cfg.get("cookie") or "").strip()
+    if cfg.get("roam_mode", "explore") != "target":
+        return await _run_explore(actor, cfg, "", manual=manual)
     if not cookie:
         raise RuntimeError("未配置小红书 cookie")
-
-    if cfg.get("roam_mode", "explore") != "target":
-        return await _run_explore(actor, cfg, cookie, manual=manual)
 
     started = time.time()
     actor_name = actor_label(actor)
