@@ -380,6 +380,13 @@ async def context_block(actor: str, message: str, chat_id: str = "", chat_type: 
     Hub 收到后不带梦、不占当天提醒次数，以后的审批提醒也靠它排除。真实聊天不传。"""
     result = await _context_block(actor, message, chat_id, chat_type, background=background)
     _log_read(actor, chat_id)
+    # Local activity is independent of Hub availability. Preserve the
+    # exact Hub block and its delivery receipt.
+    if chat_id and chat_id != "moments" and chat_type in CHAT_TYPES:
+        from taobao_context import own_wishlist_context
+        activity = await own_wishlist_context(actor)
+        if activity:
+            return with_delivery_receipts("\n\n".join(b for b in (result, activity) if b), result)
     return result
 
 

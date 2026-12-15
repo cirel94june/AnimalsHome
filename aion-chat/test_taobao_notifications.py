@@ -145,3 +145,69 @@ class ShoppingNoticeTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnWishlistContextTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "chat.sqlite3"
+        async with aiosqlite.connect(self.path.with_name("taobao.sqlite3")) as db:
+            await db.executescript("""
+                CREATE TABLE candidates(id TEXT PRIMARY KEY,product_json TEXT);
+                CREATE TABLE wishlist(id TEXT PRIMARY KEY,actor TEXT,candidate_id TEXT,
+                                      reflection TEXT,purpose TEXT,recipient TEXT,saved_at REAL);
+            """)
+            for index, actor in enumerate(("aion", "connor", "ai3")):
+                for n in range(6):
+                    key = actor + str(n)
+                    await db.execute("INSERT INTO candidates VALUES(?,?)",
+                                     (key,json.dumps({"title":key+"商品","url":"外部地址"})))
+                    await db.execute("INSERT INTO wishlist VALUES(?,?,?,?,?,?,?)",
+                                     (key,actor,key,actor+"感想","装饰","家人",index*10+n))
+            await db.commit()
+
+    async def test_three_actors_independent_of_history_and_hub(self):
+        import memory_hub_bridge as bridge
+        import taobao_context
+        import autonomy
+        for actor in ("aion","connor","ai3"):
+            with self.subTest(actor=actor), \
+                 patch.object(taobao_context,"DB_PATH",self.path), \
+                 patch.object(bridge,"_context_block",new=AsyncMock(return_value="")), \
+                 patch.object(bridge,"_log_read"), \
+                 patch.object(autonomy,"_actor_context_base",new=AsyncMock(return_value=[])):
+                for scope in ("private","private_group"):
+                    text = await bridge.context_block(actor,"刚才收藏了什么","room1",scope)
+                    self.assertIn(actor+"5商品",text)
+                    self.assertIn(actor+"感想",text)
+                    self.assertIn("仅收藏、未购买",text)
+                    self.assertNotIn(actor+"0商品",text)
+                    self.assertNotIn("外部地址",text)
+                    for other in {"aion","connor","ai3"}-{actor}:
+                        self.assertNotIn(other+"5商品",text)
+                autonomous = await autonomy._actor_context(actor)
+                self.assertIn(actor+"5商品",autonomous[0]["content"])
+                self.assertEqual(await autonomy._actor_context(actor,include_history=False),[])
+                for scope in ("public_group",""):
+                    self.assertEqual(await bridge.context_block(actor,"","room1",scope),"")
+                self.assertEqual(await bridge.context_block(actor,"","moments","private_group"),"")
+
+    async def test_keeps_actual_hub_receipt(self):
+        import taobao_context
+        import memory_hub_bridge as bridge
+        original = bridge.HubContextBlock("原始接续块",({"token":"synthetic"},))
+        with patch.object(taobao_context,"DB_PATH",self.path), \
+             patch.object(bridge,"_context_block",new=AsyncMock(return_value=original)), \
+             patch.object(bridge,"_log_read"):
+            result = await bridge.context_block("ai3","","room1")
+            self.assertIn(str(original),result)
+            self.assertIn("ai35商品",result)
+            self.assertEqual(result._memory_hub_receipts,original._memory_hub_receipts)
+
+    async def test_missing_store_is_not_created(self):
+        import taobao_context
+        path = self.path.parent / "missing" / "chat.sqlite3"
+        with patch.object(taobao_context,"DB_PATH",path):
+            self.assertEqual(await taobao_context.own_wishlist_context("ai3"),"")
+            self.assertFalse(path.parent.exists())

@@ -177,3 +177,52 @@ class BoundedTimelineTest(unittest.IsolatedAsyncioTestCase):
                 # More equal-time visible rows than one page: no skips or duplicates.
                 tied = await cb.fetch_merged_timeline('connor', 90)
                 self.assertEqual([m['id'] for m in tied], [f'tie{i}' for i in range(10,100)])
+
+
+def test_shared_family_art_reaches_all_three_model_inputs(tmp_path, monkeypatch):
+    import ai_providers
+    import seat_chat
+    from PIL import Image
+    monkeypatch.setattr(ai_providers, "UPLOADS_DIR", tmp_path)
+    actors = ("aion", "connor", "ai3")
+    for author in actors:
+        filename = author + ".png"
+        Image.new("RGB", (4, 4), "blue").save(tmp_path / filename)
+        url = "/uploads/" + filename
+        rows = [
+            {"source":"private","room_id":"p","sender":author,"content":"",
+             "attachments":["/uploads/private.png"]},
+            {"source":"group","room_id":"g","sender":"user","content":"画一张画","attachments":[]},
+            {"source":"group","room_id":"g","sender":author,"content":"","attachments":[url]},
+            {"source":"group","room_id":"g","sender":"user","content":"你们看看","attachments":[]},
+        ]
+        for viewer in actors:
+            if viewer == "ai3":
+                rendered = seat_chat._history(viewer, rows, 30, group=True, image_room_id="g")
+            else:
+                rendered = render_merged_timeline(rows, viewer)
+            attachments = [a for m in rendered for a in m.get("attachments", [])]
+            assert attachments == [url], (author, viewer, attachments)
+            assert any("在家庭群分享的图片" in m["content"] for m in rendered)
+            wire = ai_providers.build_multimodal_messages(rendered)
+            images = [p for m in wire if isinstance(m["content"],list)
+                      for p in m["content"] if p.get("type") == "image_url"]
+            assert len(images) == 1 and images[0]["image_url"]["url"].startswith("data:image/png;base64,")
+            if viewer == "ai3":
+                off = seat_chat._history(viewer, rows, 30, group=True, image_room_id="g", include_image_attachments=False)
+            else:
+                off = render_merged_timeline(rows, viewer, include_image_attachments=False)
+            assert not any(m.get("attachments") for m in off)
+
+
+def test_shared_art_is_recent_and_local_only():
+    from context_builder import recent_shared_art_indices, shared_art_attachments
+    rows = [{"source":"group","sender":"aion","content":"","attachments":["/uploads/old.png"]}]
+    rows += [{"source":"group","sender":"user","content":"next"} for _ in range(2)]
+    for actor in ("aion","connor","ai3"):
+        rows.append({"source":"group","sender":actor,"content":"","attachments":["/uploads/"+actor+".png"]})
+    rows += [{"source":"private","sender":"ai3","content":"","attachments":["/uploads/private.png"]},
+             {"source":"group","sender":"ai3","content":"","attachments":["/uploads/../secret.png","https://example.invalid/x.png"]}]
+    assert recent_shared_art_indices(rows) == {4,5}
+    assert not shared_art_attachments(rows[-1])
+    assert not shared_art_attachments(rows[-2])

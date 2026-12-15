@@ -273,6 +273,66 @@ def _trips_db():
     return conn
 
 
+# This ledger contains only successful forum read receipts, not the
+# content of posts, model thoughts, account tokens or private chat history.
+def _garden_thread_id(args: dict) -> int | None:
+    thread_id = args.get("thread_id")
+    return thread_id if type(thread_id) is int and 0 < thread_id < 2**63 else None
+
+
+def _garden_reads_prompt(actor: str, server: dict) -> str:
+    import sqlite3
+    from contextlib import closing
+    from config import DATA_DIR
+    if mcp_policy.site_of(server) != "galatea.abysslumina.com":
+        return ""
+    path = DATA_DIR / "mcp_trips.db"
+    if not path.is_file():
+        return ""
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+            rows = db.execute(
+                "SELECT thread_id,visits FROM garden_thread_reads WHERE actor=? AND place=? "
+                "ORDER BY read_at DESC,thread_id DESC LIMIT 20",
+                (actor, server["name"])).fetchall()
+    except (OSError, sqlite3.Error):
+        return ""
+    if not rows:
+        return ""
+    recent = "、".join(f"#{thread_id}（读过{visits}次）" for thread_id,visits in rows)
+    return ("【你在这个花园的近期读帖记录】" + recent +
+            "。这些是你之前成功读取过的帖子编号，不代表所有楼层都读完。"
+            "自由闲逛时优先找没看过的内容；如果想追更新、有人回复你或有明确理由，可以自然重访。"
+            "不必为了记录而再次读取，也不必向家人汇报这份清单。")
+
+
+def _remember_garden_read(actor: str, server: dict, name: str, args: dict, text: str, is_error: bool) -> None:
+    import sqlite3
+    from contextlib import closing
+    if mcp_policy.site_of(server) != "galatea.abysslumina.com" or name != "get_thread":
+        return
+    thread_id = _garden_thread_id(args)
+    if (thread_id is None or not text.strip() or text.startswith("（论坛这次没有返回内容")
+            or mcp_policy.outcome(server, mcp_policy.SEE, text, is_error) != mcp_policy.OK):
+        return
+    try:
+        with closing(_trips_db()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS garden_thread_reads (
+                actor TEXT NOT NULL, place TEXT NOT NULL, thread_id INTEGER NOT NULL,
+                read_at REAL NOT NULL, visits INTEGER NOT NULL,
+                PRIMARY KEY(actor,place,thread_id))""")
+            db.execute("""INSERT INTO garden_thread_reads VALUES(?,?,?,?,1)
+                ON CONFLICT(actor,place,thread_id) DO UPDATE SET read_at=excluded.read_at,
+                visits=garden_thread_reads.visits+1""", (actor, server["name"], thread_id, time.time()))
+            # Retain a bounded recent history per actor/service.
+            db.execute("""DELETE FROM garden_thread_reads WHERE actor=? AND place=? AND thread_id NOT IN
+                (SELECT thread_id FROM garden_thread_reads WHERE actor=? AND place=?
+                 ORDER BY read_at DESC,thread_id DESC LIMIT 100)""",
+                (actor,server["name"],actor,server["name"]))
+    except (OSError, sqlite3.Error):
+        log.warning("[MCP] 花园读帖回执未保存")
+
+
 def recent_service_trips(servers: list[dict], actor_ids: set[str]) -> list[dict]:
     """Existing visit receipts only; no message text and no external queries."""
     import sqlite3
@@ -776,6 +836,12 @@ async def run_outing(
         messages = [{"role": "system", "content": _wake_prompt(actor_name, user_name, server, wake)}]
     else:
         messages = [{"role": "system", "content": _system_prompt(actor_name, user_name, server, purpose)}]
+    # Read only this animal's own history, even when the previous outing
+    # summary was lost or never generated. Do not alter the external tool.
+    if mcp_policy.site_of(server) == "galatea.abysslumina.com":
+        previous_reads = await asyncio.to_thread(_garden_reads_prompt, actor, server)
+        if previous_reads:
+            messages[0]["content"] += "\n\n" + previous_reads
     messages += persona_messages if persona_messages is not None else _persona_messages(actor)
     messages.append({"role": "user", "content": purpose if wake else f"你到了「{server['name']}」。开始吧。"})
     actions: list[str] = []
@@ -822,6 +888,8 @@ async def run_outing(
             return f"工具调用出错，不知道有没有生效：{mcp_policy.redact(server, str(error))[:200]}"
         text = mcp_policy.redact(server, text)  # 先遮后截
         guard.after(name, args, text, is_error)
+        if name == "get_thread" and mcp_policy.site_of(server) == "galatea.abysslumina.com":
+            await asyncio.to_thread(_remember_garden_read, actor, server, name, args, text, is_error)
         return text
 
     async def loop():

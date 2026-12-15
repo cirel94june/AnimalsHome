@@ -500,6 +500,17 @@ async def _call_actor(actor: str, messages: list[dict]) -> str:
 
 
 async def _actor_context(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
+    messages = await _actor_context_base(actor, limit, include_history=include_history)
+    if include_history:
+        from taobao_context import own_wishlist_context
+        activity = await own_wishlist_context(actor)
+        if activity:
+            return messages + [{"role": "user", "content": activity},
+                               {"role": "assistant", "content": "收到。"}]
+    return messages
+
+
+async def _actor_context_base(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
     if _is_seat(actor):
         return await _seat_actor_context(actor, limit, include_history=include_history)
     room_id = await _latest_group_room_id() if include_history else None
