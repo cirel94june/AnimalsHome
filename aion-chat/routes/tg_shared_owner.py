@@ -71,9 +71,11 @@ def _view(actor):
     if sdk_selected:
         selected={**selected,"output_tokens":None,"kind":"sdk"}
     receipt=budget.current_receipt(actor,selected["model_key"],selected["grant_revision"],selected["revision"]) if selected and valid else None
+    private=library.private_setting(actor)
     return {"actor":actor,"models":rows,"policy":selected,"policy_valid":valid,
             "server_state":ready,"current_receipt":receipt,
             "sdk_ready":sdk_ready,"usage":usage,
+            "private_enabled":private["enabled"],"private_revision":private["revision"],
             "limits":{"hourly":budget.MAX_HOUR,"daily":budget.MAX_DAY,
                       "input_bytes":budget.MAX_INPUT_BYTES,"output_tokens":budget.MAX_OUTPUT_TOKENS},
             "live_execution":bool(ready=="ready" and valid and selected["enabled"] and (not sdk_selected or sdk_ready))}
@@ -110,7 +112,8 @@ async def write(request: Request):
                       "hourly","daily","input_bytes","output_tokens"},
             "sdk_grant":{"action","actor","model_key","revision","ticket"},
             "sdk_policy":{"action","actor","model_key","grant_revision","revision","hourly","daily","input_bytes"},
-            "pause":{"action","actor","revision"}}
+            "pause":{"action","actor","revision"},
+            "private_toggle":{"action","actor","enabled","revision"}}
     if not isinstance(action,str) or action not in shapes or set(data)!=shapes[action]:
         raise HTTPException(400,"操作或字段不正确")
     actor=data["actor"]
@@ -118,8 +121,15 @@ async def write(request: Request):
     for name in ("model_key","revision","ticket","grant_revision"):
         if name in data and (not isinstance(data[name],str) or len(data[name])>256):
             raise HTTPException(400,"字段格式不正确")
+    if action=="private_toggle":
+        if type(data["enabled"]) is not bool:
+            raise HTTPException(400,"私聊共享开关参数不正确")
+        if data["enabled"] and not _view(actor)["live_execution"]:
+            raise HTTPException(409,"请先完成本成员的共享接线、口粮授权和换粮，再开启 TG 私聊共享")
     try:
-        if action=="grant":
+        if action=="private_toggle":
+            library.set_private_enabled(actor,data["enabled"],data["revision"])
+        elif action=="grant":
             library.grant(actor,data["model_key"],data["revision"],data["ticket"])
         elif action=="sdk_grant":
             sdk_grants.grant(actor,data["model_key"],data["revision"],data["ticket"],sdk_gateway.get_context)

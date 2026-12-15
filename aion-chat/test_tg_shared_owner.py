@@ -71,6 +71,7 @@ def test_owner_gets_page_and_inventory_without_database_creation(client):
     page=client.get("/tg-shared-library",headers=headers())
     assert page.status_code==200
     assert "正在读取共享状态" in page.text and "首版仅支持主人 TG 私聊文字" in page.text
+    assert 'id="private-switch"' in page.text and '<details id="other-models">' in page.text
     assert page.headers["cache-control"]=="no-store"
     data=read(client)
     assert data["live_execution"] is False
@@ -178,3 +179,37 @@ def test_owner_status_not_confused_with_actual_delivery_or_old_selection(client,
     view=read(client)
     assert view["server_state"]=="not_configured" and not view["live_execution"]
     assert KEY not in str(view) and OUTING not in str(view)
+
+@pytest.mark.parametrize("actor",["connor","aion","ai3"])
+def test_owner_private_toggle_is_visible_default_off_and_requires_live_policy(client,monkeypatch,actor):
+    data=read(client,actor)
+    assert data["private_enabled"] is False and data["private_revision"]==""
+    def owner_post(action,**kw):
+        return client.post(API,json={"action":action,"actor":actor,**kw},headers=headers())
+    # The switch is owner-only and cannot be enabled before a valid selected policy.
+    assert owner_post("private_toggle",enabled=True,revision="").status_code==409
+    assert client.post(API,json={"action":"private_toggle","actor":actor,"enabled":"true","revision":""},
+                       headers=headers()).status_code==400
+
+    from test_tg_shared_bot import KEY,OUTING,OWNER
+    for k,v in {"AIONSHOME_TG_SHARED_ENABLE_"+actor.upper():"1","AIONSHOME_TG_SHARED_KEY_"+actor.upper():KEY,
+                "AIONSHOME_OUTING_KEY_"+actor.upper():OUTING,"AIONSHOME_TG_SHARED_OWNER_ID":OWNER}.items():
+        monkeypatch.setenv(k,v)
+    model=next(x for x in read(client,actor)["models"] if x["model_key"]=="model-a")
+    grant=owner_post("grant",model_key=model["model_key"],revision=model["revision"],ticket=model["ticket"])
+    assert grant.status_code==200,grant.text
+    model=next(x for x in read(client,actor)["models"] if x["model_key"]=="model-a")
+    policy={"model_key":model["model_key"],"grant_revision":model["revision"],"revision":"",
+            "hourly":2,"daily":3,"input_bytes":4096,"output_tokens":200}
+    assert owner_post("policy",**policy).status_code==200
+    data=read(client,actor)
+    assert data["live_execution"] is True
+    enabled=owner_post("private_toggle",enabled=True,revision=data["private_revision"])
+    assert enabled.status_code==200,enabled.text
+    data=read(client,actor)
+    assert data["private_enabled"] is True and data["private_revision"]
+    stale=owner_post("private_toggle",enabled=False,revision="")
+    assert stale.status_code==409
+    disabled=owner_post("private_toggle",enabled=False,revision=data["private_revision"])
+    assert disabled.status_code==200,disabled.text
+    assert read(client,actor)["private_enabled"] is False

@@ -28,6 +28,7 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
             if(["grant","sdk_grant"].includes(d.action)){m.status="granted";m.revision="grant-rev";}
             if(["policy","sdk_policy"].includes(d.action)){s.policy={...d,revision:"policy-rev",enabled:1,...(d.action==="sdk_policy"?{kind:"sdk",output_tokens:null}:{})};s.policy_valid=true;}
             if(d.action==="pause"){s.policy.enabled=0;s.policy.revision="paused-rev";}
+            if(d.action==="private_toggle"){s.private_enabled=d.enabled;s.private_revision="private-rev";}
             if(d.action==="revoke"){m.status="not_granted";m.revision="revoked";s.policy_valid=false;}
             return {ok:true,json:async()=>({ok:true,live_execution:false})};
           }
@@ -36,6 +37,11 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         };
         """)
         page.add_script_tag(content=js)
+        page.get_by_text("尚未设置共享策略").wait_for()
+        assert not page.locator("#other-models").evaluate("(e)=>e.open")
+        assert page.get_by_role("button",name="开启 TG 私聊共享").is_disabled()
+        page.locator("#other-summary").click()
+        page.locator("#search").fill("fixture")
         page.get_by_text("SDK 尚未接入").wait_for()
         assert "家庭共享入口未启用" in page.locator("#runtime-notice").inner_text()
         assert page.locator("#models img").count()==0
@@ -106,9 +112,14 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_role("button",name="🦜 狗蛋").click()
         page.get_by_text("尚未设置共享策略").wait_for()
         assert page.get_by_text("SDK 尚未接入").count()==0
+        assert not page.locator("#other-models").evaluate("(e)=>e.open")
+        page.locator("#other-summary").click()
+        page.locator("#search").fill("fixture")
         assert page.get_by_role("button",name="允许共享").count()==1
         page.get_by_role("button",name="🦊 狐狸").click()
         page.get_by_text("已暂停共享策略").wait_for()
+        page.locator("#other-summary").click()
+        page.locator("#search").fill("fixture")
         page.once("dialog",lambda d:d.accept())
         page.get_by_role("button",name="撤销授权").first.click()
         page.get_by_role("button",name="允许共享").wait_for()
@@ -138,5 +149,19 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.evaluate("""window.stores.connor.usage=[{admitted_at:1796800000,model_key:"Codex-Fixture",status:"completed",kind:"sdk",input_bytes:100,reported_usage:null}]""")
         page.get_by_role("button",name="刷新").click()
         page.get_by_text("报告用量未知",exact=False).wait_for()
+        page.get_by_role("button",name="🦜 狗蛋").click()
+        page.get_by_text("尚未设置共享策略").wait_for()
+        page.evaluate("""Object.assign(window.stores.ai3,{server_state:"ready",live_execution:true,private_enabled:false,private_revision:""})""")
+        page.get_by_role("button",name="刷新").click()
+        page.get_by_role("button",name="开启 TG 私聊共享").wait_for()
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="开启 TG 私聊共享").click()
+        page.get_by_role("button",name="关闭 TG 私聊共享").wait_for()
+        assert page.evaluate("window.posts.at(-1).actor")== "ai3"
+        assert page.evaluate("window.posts.at(-1).enabled===true")
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="关闭 TG 私聊共享").click()
+        page.get_by_role("button",name="开启 TG 私聊共享").wait_for()
+        assert page.evaluate("window.posts.at(-1).enabled===false")
         assert not errors,errors
         browser.close()
