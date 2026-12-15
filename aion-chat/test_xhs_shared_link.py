@@ -31,7 +31,7 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         from PIL import Image
         img=io.BytesIO()
         Image.new("RGB",(32,24),"red").save(img,"JPEG")
-        state={"noteData":{"data":{"noteData":{"noteId":ID,"title":"测试笔记","desc":"真实读取的正文示例","user":{"nickname":"作者"},"imageList":[{"url":"https://sns-img-bd.xhscdn.com/p.jpg"}]}}}}
+        state={"noteData":{"data":{"noteData":{"noteId":ID,"title":"测试笔记","desc":"真实读取的正文示例","user":{"nickname":"作者"},"imageList":[{"url":"http://sns-img-bd.xhscdn.com/p.jpg"}]}}}}
         calls=[]
         async def handler(req):
             calls.append(str(req.url))

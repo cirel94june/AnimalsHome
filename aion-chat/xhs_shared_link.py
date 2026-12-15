@@ -182,6 +182,8 @@ def _image_urls(note):
         info=[i for i in info if isinstance(i,dict)] if isinstance(info,list) else []
         preferred=sorted(info,key=lambda i:i.get("imageScene")!="WB_DFT")
         choices=[i.get("url") or i.get("urlDefault") for i in preferred]+[img.get("urlDefault"),img.get("url"),img.get("urlPre")]
+        # Use HTTPS for public CDN URLs supplied by the actual note.
+        choices=["https:"+u[5:] if isinstance(u,str) and u.startswith("http:") else u for u in choices]
         url=next((u for u in choices if isinstance(u,str) and _media_url(u)),None)
         if url and url not in result:result.append(url)
     return result[:MAX_IMAGES]
@@ -214,7 +216,8 @@ async def _load_public(url):
         if not found or (target(url) and target(url)[0]!=found[0]):
             raise ReadUnavailable("分享链接未指向原笔记")
         nid=found[0]
-        note=_note(_state(html.decode("utf-8","replace")),nid)
+        state=_state(html.decode("utf-8","replace"))
+        note=_note(state,nid)
         author=note.get("user") or note.get("author") or note.get("userInfo") or {}
         author=author if isinstance(author,dict) else {}
         title=_text(note.get("title") or note.get("displayTitle"),120)
@@ -222,8 +225,16 @@ async def _load_public(url):
         urls=_image_urls(note)
         if not (title or body or urls):
             raise ReadUnavailable("没有读取到实际笔记内容")
+        comments=[]
+        for container in (note.get("comments"),note.get("commentList"),note.get("commentData")):
+            if isinstance(container,dict):container=container.get("comments") or container.get("list")
+            if isinstance(container,list):
+                for item in container[:6]:
+                    text=_text(item.get("content") or item.get("text"),240) if isinstance(item,dict) else ""
+                    if text and text not in comments:comments.append(text)
+        images=note.get("imageList") or note.get("images") or []
         data={"title":title,"author":_text(author.get("nickname") or author.get("nickName"),100),
-              "body":body,"images":[],"image_count":len(urls),"video":bool(note.get("video"))}
+              "body":body,"comments":comments[:6],"images":[],"image_count":len(images) if isinstance(images,list) else 0,"video":bool(note.get("video"))}
         for media_url in urls:
             try:
                 async with asyncio.timeout(6):
@@ -252,13 +263,15 @@ async def read(url):
                 async with asyncio.timeout(25):
                     nid,data=await _load_public(url)
                 _remember(url,nid,data)
-            card=xhs.note_preview(url,data["title"],data["author"],data["body"])
+            card=xhs.note_preview(url,data["title"],data["author"],data["body"],comments=[{"content":c} for c in data.get("comments",[])])
             images=[p for p in data["images"] if (UPLOADS_DIR/"xhs"/p.rsplit("/",1)[-1]).is_file()]
             card.update(xhs_images=images,xhs_image_count=data["image_count"],xhs_video=data["video"],xhs_cached=cached)
             if images:card["image"]=images[0]
             return card
         except ReadUnavailable as exc:
-            if exc.blocked:_pause()
+            if exc.blocked:
+                try:_pause()
+                except sqlite3.Error:pass
             return fail(str(exc))
         except (httpx.HTTPError,TimeoutError):
             return fail("公开分享页面暂不可读取，本次未重试")
