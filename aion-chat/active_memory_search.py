@@ -44,6 +44,8 @@ class MemorySearchRequest:
     include_detail: bool = False
     history: bool = False
     source_id: str = ""
+    keepsake_action: str = ""
+    keepsake_note: str | None = None
 
 
 @dataclass
@@ -84,6 +86,8 @@ def extract_memory_search_requests(
         include_detail = False
         history = False
         source_id = ""
+        keepsake_action = ""
+        keepsake_note = None
         for option in parts[1:]:
             option = re.sub(r"\s*[=＝]\s*", "=", option)
             lowered = option.lower()
@@ -93,13 +97,17 @@ def extract_memory_search_requests(
                 include_detail = True
             elif lowered == "history":
                 history = True
+            elif lowered.startswith("keepsake="):
+                keepsake_action = lowered.split("=", 1)[1]
+            elif lowered.startswith("note="):
+                keepsake_note = option.split("=", 1)[1]
             elif lowered.startswith("open="):
                 source_id = option.split("=", 1)[1].strip()[:160]
             elif lowered.startswith("date="):
                 date_text = option.split("=", 1)[1].strip()
             elif lowered.startswith("range="):
                 range_text = option.split("=", 1)[1].strip()
-        requests.append(MemorySearchRequest(query, mode, date_text, range_text, include_detail, history, source_id))
+        requests.append(MemorySearchRequest(query, mode, date_text, range_text, include_detail, history, source_id, keepsake_action, keepsake_note))
         used_chars += len(query)
     clean = _COMMAND_RE.sub("", text or "")
     return clean, requests
@@ -549,6 +557,8 @@ async def continue_memory_search(actor: str, messages: list[dict], generate, ori
                     from hub_active_search import hub_search_context
                     context = await asyncio.wait_for(hub_search_context(
                         actor, fresh, original_question, scene=scene, chat_id=chat_id), timeout=25)
+                if context is None and any(r.keepsake_action for r in fresh):
+                    context = "当前记忆柜不可用，没有执行珍藏操作。"
                 if context is None:
                     results = await asyncio.wait_for(search_actor_memories(actor, fresh), timeout=30)
                     context = format_memory_search_context(results, original_question)
