@@ -70,16 +70,16 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shared._image_urls({"imageList":[{"url":"https://127.0.0.1/private"},{"url":"https://sns-img-bd.xhscdn.com/a.jpg"}]}),["https://sns-img-bd.xhscdn.com/a.jpg"])
     async def test_exception_logs_stage_and_no_upstream_secret(self):
         with tempfile.TemporaryDirectory() as d:
-            with patch.object(xhs,"LOG_PATH",Path(d)/"runs.jsonl"),patch.object(xhs,"actor_label",return_value="Fox"),patch("random.random",return_value=0.9),patch.object(xhs,"_run_worker",AsyncMock(side_effect=RuntimeError("云浏览器暂时无法连接 secret"))):
+            with patch.object(xhs,"LOG_PATH",Path(d)/"runs.jsonl"),patch.object(xhs,"actor_label",return_value="Fox"),patch("random.random",return_value=0.9),patch.object(shared,"recommendations",AsyncMock(side_effect=shared.ReadUnavailable("公开推荐页暂不可读取"))):
                 result=await xhs._run_explore("aion",CFG,CFG["cookie"])
-                self.assertIn("首页推荐",result["error"])
-                self.assertIn("网络连接失败",result["error"])
+                self.assertIn("公开推荐",result["error"])
+                self.assertIn("暂不可读取",result["error"])
                 self.assertNotIn("secret",str(xhs.read_logs()))
     async def test_read_then_share_card_and_reflection_failure_preserves_link(self):
         for reflection in ({"thoughts":"想法","share":"group","message":"看这个"},RuntimeError("timeout")):
             with tempfile.TemporaryDirectory() as d:
                 sender=AsyncMock(return_value={"id":"message"})
-                with patch.object(xhs,"LOG_PATH",Path(d)/"runs.jsonl"),patch.object(xhs,"actor_label",return_value="Fox"),patch("random.random",return_value=0.9),patch.object(xhs,"load_config",return_value=CFG),patch.object(xhs,"_run_worker",AsyncMock(side_effect=[FEED,DETAIL])),patch.object(autonomy,"_ask_actor_json",AsyncMock(side_effect=[{"pick":0},reflection])),patch.object(autonomy,"_latest_group_room_id",AsyncMock(return_value="group")),patch.object(autonomy,"_save_autonomy_chatroom_message",sender):
+                with patch.object(xhs,"LOG_PATH",Path(d)/"runs.jsonl"),patch.object(xhs,"actor_label",return_value="Fox"),patch("random.random",return_value=0.9),patch.object(xhs,"load_config",return_value=CFG),patch.object(shared,"recommendations",AsyncMock(return_value=[{"note_id":ID,"title":"标题","url":URL}])),patch.object(shared,"read",AsyncMock(return_value=xhs.note_preview(URL,"测试笔记","作者","正文"))),patch.object(autonomy,"_ask_actor_json",AsyncMock(side_effect=[{"pick":0},reflection])),patch.object(autonomy,"_latest_group_room_id",AsyncMock(return_value="group")),patch.object(autonomy,"_save_autonomy_chatroom_message",sender):
                     result=await xhs._run_explore("aion",CFG,CFG["cookie"])
                 self.assertEqual(result["status"],"browsed")
                 self.assertIn(ID,result["note"]["url"])

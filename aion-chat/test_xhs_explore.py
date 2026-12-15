@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import autonomy
 import xhs_lite
+import xhs_shared_link as shared
 
 FEED = {"feeds": [{"id": "n1", "note_card": {"display_title": "秋天的银杏", "user": {"nickname": "小树"},
                                              "interact_info": {"liked_count": 12}}, "xsec_token": "t1"},
@@ -32,14 +33,18 @@ class ExploreTests(unittest.TestCase):
                     seat_room=None):
         calls = []
 
-        async def worker(endpoint, body=None, *, cookie=None, timeout=90):
-            calls.append((endpoint, body))
-            return DETAIL if endpoint == "get-feed-detail" else FEED
+        notes=[{"note_id":"n1","title":"秋天的银杏","url":"https://example.invalid/n1"},{"note_id":"n2","title":"猫咪睡觉合集","url":"https://example.invalid/n2"}]
+        async def recommend():
+            calls.append(("list-feeds",{}))
+            return notes
+        async def read(url, *, autonomous=False):
+            calls.append(("get-feed-detail",{"feed_id":url.rsplit("/",1)[-1],"xsec_source":"pc_feed"}))
+            return {"xhs_read_status":"read","title":"猫咪睡觉合集","xhs_body":"我家猫各种睡姿","xhs_images":["/uploads/xhs/test.jpg"]}
 
         ask = AsyncMock(side_effect=asks)
         private = AsyncMock(return_value={"id": "m1"})
         group = AsyncMock(return_value={"id": "m2"})
-        with patch.object(xhs_lite, "_run_worker", side_effect=worker), \
+        with patch.object(shared, "recommendations", side_effect=recommend), patch.object(shared,"read",side_effect=read), patch.object(xhs_lite,"_run_worker",AsyncMock(side_effect=AssertionError("legacy worker"))), \
                 patch.object(autonomy, "_ask_actor_json", new=ask), \
                 patch.object(autonomy, "_save_private_message", new=private), \
                 patch.object(autonomy, "_save_autonomy_chatroom_message", new=group), \
@@ -60,17 +65,17 @@ class ExploreTests(unittest.TestCase):
         private.assert_awaited_once()
         self.assertTrue(private.await_args.kwargs["force_private"])
         group.assert_not_awaited()
+        self.assertEqual(["/uploads/xhs/test.jpg"],[a["url"] for a in ask.await_args.kwargs["attachments"]])
         self.assertEqual(2, ask.await_count)  # 刷推荐：挑一篇 + 看完感想，两次
         self.assertNotIn("post-comment", [c[0] for c in calls])  # 只看，不评论
 
-    def test_interest_search_and_group_share(self):
+    def test_public_feed_and_group_share(self):
         result, calls, ask, private, group = self.run_explore([
-            {"keyword": "银杏"},
             {"pick": 0},
             {"thoughts": "金黄一片", "share": "group", "message": "大家看，银杏黄了"},
         ], source_roll=0.1)
-        self.assertEqual(("search", {"keyword": "银杏", "page": 1, "sort_by": "general"}), calls[0])
-        self.assertEqual("pc_search", calls[1][1]["xsec_source"])
+        self.assertEqual("list-feeds", calls[0][0])
+        self.assertEqual("pc_feed", calls[1][1]["xsec_source"])
         self.assertEqual("group", result["share"])
         group.assert_awaited_once()
         self.assertEqual(("grp", "aion", "大家看，银杏黄了"), group.await_args.args)
@@ -114,7 +119,7 @@ class ExploreTests(unittest.TestCase):
         private.assert_not_awaited()
 
     def test_explore_does_not_need_a_target_account(self):
-        cfg = {**self.cfg, "auto_enabled": True, "target_user_id": "", "target_nickname": ""}
+        cfg = {**self.cfg, "auto_enabled": True, "target_user_id": "", "target_nickname": "", "cookie": ""}
         with patch.object(xhs_lite, "load_config", return_value=cfg):
             self.assertTrue(xhs_lite.is_ready_for_auto("aion"))
         with patch.object(xhs_lite, "load_config", return_value={**cfg, "roam_mode": "target"}):

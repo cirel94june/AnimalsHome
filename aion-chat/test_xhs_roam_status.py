@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock,patch
 import xhs_lite as xhs
+import xhs_shared_link as shared
 
 
 class XhsRoamStatusTest(unittest.IsolatedAsyncioTestCase):
@@ -14,10 +15,15 @@ class XhsRoamStatusTest(unittest.IsolatedAsyncioTestCase):
             ask=AsyncMock(side_effect=asks)
             stub=types.ModuleType("autonomy")
             stub._ask_actor_json=ask
-            worker=AsyncMock(side_effect=responses)
-            with patch.dict(sys.modules,{"autonomy":stub}),patch.object(xhs,"actor_label",return_value="Test"),patch.object(xhs,"LOG_PATH",Path(tmp)/"log.jsonl"),patch.object(xhs,"_run_worker",worker),patch("random.random",return_value=0.9):
+            listing=responses[0]
+            if listing.get("success") is False:
+                recommend=AsyncMock(side_effect=shared.ReadUnavailable("平台要求登录"))
+            else:
+                recommend=AsyncMock(return_value=[{"note_id":n["id"],"url":"https://example.invalid/n","title":n.get("title","title")} for n in listing["feeds"]])
+            reader=AsyncMock(return_value={"xhs_read_status":"unread","description":"未取得正文"})
+            with patch.dict(sys.modules,{"autonomy":stub}),patch.object(xhs,"actor_label",return_value="Test"),patch.object(xhs,"LOG_PATH",Path(tmp)/"log.jsonl"),patch.object(shared,"recommendations",recommend),patch.object(shared,"read",reader),patch("random.random",return_value=0.9):
                 result=await xhs._run_explore("aion",xhs.DEFAULT_CONFIG,"test")
-                return result,xhs.read_logs(),ask.await_count,worker.await_count
+                return result,xhs.read_logs(),ask.await_count,recommend.await_count+reader.await_count
 
     async def test_empty_success_is_not_error(self):
         result,logs,asks,calls=await self.run_fake([{"success":True,"feeds":[]}],[])

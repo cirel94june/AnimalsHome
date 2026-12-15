@@ -79,7 +79,7 @@ def _db():
     db.commit()
     return db
 
-def _cached_or_reserve(url):
+def _cached_or_reserve(url, *, autonomous=False):
     now=time.time()
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -91,7 +91,7 @@ def _cached_or_reserve(url):
         today=int(now//86400)
         if day!=today:
             count=0
-        if count>=DAILY_LIMIT:
+        if count >= (6 if autonomous else DAILY_LIMIT):
             raise ReadUnavailable("今天全家公开笔记读取额度已用完")
         if now<next_at:
             raise ReadUnavailable("全家共用读取间隔或平台冷却中，请稍后再分享")
@@ -108,7 +108,7 @@ def _remember(url,nid,data):
         for key in {_key(url),"note:"+nid}:
             db.execute("INSERT OR REPLACE INTO cache VALUES (?,?,?)",(key,time.time()+CACHE_SECONDS,payload))
 
-async def _fetch(client,url,*,media=False):
+async def _fetch(client,url,*,media=False,homepage=False):
     valid=_media_url if media else valid_url
     limit=MAX_IMAGE if media else MAX_HTML
     for _ in range(5):
@@ -118,7 +118,7 @@ async def _fetch(client,url,*,media=False):
             p=urlsplit(url)
             if re.search(r"/(?:login|website-login|verify|captcha)(?:/|$)",p.path,re.I):
                 raise ReadUnavailable("平台要求登录或验证，已停止",blocked=True)
-            if not target(url) and p.netloc.lower() not in SHORT_HOSTS:
+            if not target(url) and p.netloc.lower() not in SHORT_HOSTS and not (homepage and p.netloc=="www.rednote.com" and p.path in ("/zh","/") and not p.query):
                 raise ReadUnavailable("分享链接没有指向具体笔记")
             url="https:"+url.split(":",1)[1]
         client.cookies.clear()
@@ -248,7 +248,63 @@ async def _load_public(url):
                 break
         return nid,data
 
-async def read(url):
+
+def _feed_cached_or_reserve():
+    now=time.time()
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT data FROM cache WHERE key='public-feed' AND expires>?",(now,)).fetchone()
+        if row:return json.loads(row[0])
+        if db.execute("SELECT next_at FROM quota WHERE id=1").fetchone()[0]>now+MIN_INTERVAL:
+            raise ReadUnavailable("平台冷却中，本次不巡游")
+        db.execute("INSERT OR IGNORE INTO quota VALUES (2,0,0,0)")
+        day,count,next_at=db.execute("SELECT day,count,next_at FROM quota WHERE id=2").fetchone()
+        today=int(now//86400)
+        if day!=today:count=0
+        if count>=4 or now<next_at:
+            raise ReadUnavailable("全家推荐页刷新额度已用完或正在冷却")
+        db.execute("UPDATE quota SET day=?,count=?,next_at=? WHERE id=2",(today,count+1,now+60))
+    return None
+
+def _feed_notes(state):
+    from urllib.parse import urlencode
+    stack=[state.get("home",{})] if isinstance(state,dict) else []
+    notes=[];seen=set()
+    while stack and len(notes)<12:
+        obj=stack.pop()
+        if isinstance(obj,dict):
+            nid=str(obj.get("id") or "")
+            token=obj.get("xsecToken")
+            title=_text(obj.get("title") or obj.get("displayTitle"),120)
+            if re.fullmatch(r"[0-9a-f]{24}",nid) and isinstance(token,str) and re.fullmatch(r"[A-Za-z0-9_+=/-]{1,1024}",token) and title and nid not in seen:
+                user=obj.get("user") or {}
+                notes.append({"note_id":nid,"title":title,"author":_text(user.get("nickname"),100) if isinstance(user,dict) else "",
+                              "url":"https://www.rednote.com/discovery/item/"+nid+"?"+urlencode({"xsec_token":token,"xsec_source":"pc_feed"})})
+                seen.add(nid)
+            stack.extend(reversed(list(obj.values())))
+        elif isinstance(obj,list):stack.extend(reversed(obj))
+    return notes
+
+async def recommendations():
+    async with _LOCK:
+        try:
+            notes=_feed_cached_or_reserve()
+            if notes is not None:return notes
+            async with asyncio.timeout(15):
+                async with httpx.AsyncClient(timeout=8,follow_redirects=False,trust_env=False,headers={"User-Agent":UA,"Accept":"text/html","Accept-Language":"zh-CN,zh;q=0.9"}) as client:
+                    _,raw=await _fetch(client,"https://www.rednote.com/zh",homepage=True)
+            notes=_feed_notes(_state(raw.decode("utf-8","replace")))
+            if not notes:raise ReadUnavailable("公开推荐页未返回可读笔记")
+            with _db() as db:
+                db.execute("INSERT OR REPLACE INTO cache VALUES ('public-feed',?,?)",(time.time()+3600,json.dumps(notes,ensure_ascii=False)))
+            return notes
+        except ReadUnavailable as exc:
+            if exc.blocked:_pause()
+            raise
+        except (httpx.HTTPError,TimeoutError):
+            raise ReadUnavailable("公开推荐页暂不可读取，本次不重试") from None
+
+async def read(url, *, autonomous=False):
     def fail(reason):
         return xhs.note_preview(url,"小红书笔记",desc=reason,status="unread")
     if not valid_url(url):
@@ -257,7 +313,7 @@ async def read(url):
         return fail("小红书功能尚未启用")
     async with _LOCK:
         try:
-            data=_cached_or_reserve(url)
+            data=_cached_or_reserve(url, autonomous=autonomous)
             cached=data is not None
             if data is None:
                 async with asyncio.timeout(25):
