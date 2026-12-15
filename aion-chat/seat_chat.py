@@ -18,7 +18,8 @@ import actors
 import memory_hub_bridge
 from config import MODELS, is_model_deprecated, load_worldbook
 from context_builder import (append_message_meta, _parse_timeline_attachments,
-                             _is_timeline_image_attachment, TIMELINE_IMAGE_CONTEXT_USER_TURNS)
+                             _is_timeline_image_attachment, TIMELINE_IMAGE_CONTEXT_USER_TURNS,
+                             shared_art_attachments, recent_shared_art_indices)
 from group_post import group_privacy_rule
 import group_mentions
 from conversation_hygiene import without_ai_locks
@@ -170,6 +171,7 @@ def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False
                     for a in _parse_timeline_attachments(msg.get("attachments")))
     ]
     retained = set(eligible[-TIMELINE_IMAGE_CONTEXT_USER_TURNS:]) if include_image_attachments else set()
+    shared_art_indices = recent_shared_art_indices(window, local_group=group) if include_image_attachments else set()
     for idx, msg in enumerate(window):
         sender = msg.get("sender")
         atts = _parse_timeline_attachments(msg.get("attachments"))
@@ -180,6 +182,18 @@ def _history(actor_id: str, msgs: list[dict], limit: int, *, group: bool = False
         if any(isinstance(a, dict) and a.get("type") == "chatroom_reply_failure" for a in atts):
             continue
         content = str(msg.get("content") or "").strip()
+        shared_art = shared_art_attachments(msg, local_group=group) if idx in shared_art_indices else []
+        if shared_art:
+            # Models consume images on user-side context, including when the
+            # original artist is the receiving animal itself.
+            line = append_message_meta(f"【{_speaker_name(sender, user_name)}】[在家庭群分享的图片]",
+                                       msg.get("created_at"), label)
+            if out and out[-1]["role"] == "user":
+                out[-1]["content"] += "\n" + line
+            else:
+                out.append({"role": "user", "content": line})
+            out[-1].setdefault("attachments", []).extend(shared_art[:1])
+            continue
         if not content:
             if sender == "user" and atts:
                 content = "[图片]"
