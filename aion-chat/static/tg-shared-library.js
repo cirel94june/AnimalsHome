@@ -56,29 +56,64 @@
     if(disabled)button.dataset.disabled="1";
     return button;
   }
+  function modelCard(m,current=false){
+    const card=el("div",undefined,"model");
+    card.append(el("strong",m.model||m.model_key),
+      el("p",[m.model_key,m.route_name,m.protocol].filter(Boolean).join(" · "),"muted"));
+    const line=el("div",undefined,"line");
+    line.append(el("span",current?"当前固定口粮 · "+(labels[m.status]||"未知"):(labels[m.status]||"未知")));
+    if(m.ticket&&m.status!=="granted"){
+      line.append(action(m.status==="identity_changed"?"重新授权":"允许共享",()=>save(
+        {action:m.kind==="sdk"?"sdk_grant":"grant",actor,model_key:m.model_key,revision:m.revision,ticket:m.ticket},
+        "允许 "+names[actor]+" 的 TG 使用 "+(m.model||m.model_key)+"？仅登记授权，不启用实际调用。")));
+    }
+    if(m.revision&&["granted","identity_changed","unavailable","sdk_pending"].includes(m.status)){
+      line.append(action("撤销授权",()=>save({action:"revoke",actor,model_key:m.model_key,revision:m.revision},
+        "撤销 "+names[actor]+" 对 "+(m.model||m.model_key)+" 的共享授权？未发出的请求将被拒绝。")));
+    }
+    if(m.kind==="sdk")card.append(el("p","Codex 订阅 · "+(state.sdk_ready?"运行环境已准备":"运行环境尚未就绪"),"muted"));
+    card.append(line);return card;
+  }
   function renderModels(){
-    const area=$("models");area.replaceChildren();
-    if(!state)return;
+    const currentArea=$("current-model"),area=$("models"),other=$("other-models");
+    currentArea.replaceChildren();area.replaceChildren();
+    if(!state){other.open=false;return;}
+    const selectedKey=state.policy&&state.policy.model_key;
+    const current=state.models.find(m=>m.model_key===selectedKey);
+    if(current)currentArea.append(modelCard(current,true));
+    else currentArea.append(el("p","还没有固定口粮。先在上方选择已授权口粮。","muted"));
     const q=$("search").value.trim().toLowerCase();
-    const rows=state.models.filter(m=>[m.model_key,m.model,m.route_name,m.protocol].join(" ").toLowerCase().includes(q));
-    if(!rows.length)area.append(el("p","没有符合条件的口粮。","muted"));
+    const rows=state.models.filter(m=>m.model_key!==selectedKey&&
+      [m.model_key,m.model,m.route_name,m.protocol].join(" ").toLowerCase().includes(q));
+    $("other-summary").textContent="查看其他可共享口粮（"+rows.length+"）";
+    if(q)other.open=true;
+    if(!rows.length){area.append(el("p",q?"没有符合条件的口粮。":"当前没有其他可共享口粮。","muted"));return;}
+    const groups=new Map();
     rows.forEach(m=>{
-      const card=el("div",undefined,"model");
-      card.append(el("strong",m.model_key),el("p",[m.route_name,m.model,m.protocol].filter(Boolean).join(" · "),"muted"));
-      const line=el("div",undefined,"line");
-      line.append(el("span",labels[m.status]||"未知"));
-      if(m.ticket&&m.status!=="granted"){
-        line.append(action(m.status==="identity_changed"?"重新授权":"允许共享",()=>save(
-          {action:m.kind==="sdk"?"sdk_grant":"grant",actor,model_key:m.model_key,revision:m.revision,ticket:m.ticket},
-          "允许 "+names[actor]+" 的 TG 使用 "+m.model_key+"？仅登记授权，不启用实际调用。")));
-      }
-      if(m.revision&&["granted","identity_changed","unavailable","sdk_pending"].includes(m.status)){
-        line.append(action("撤销授权",()=>save({action:"revoke",actor,model_key:m.model_key,revision:m.revision},
-          "撤销 "+names[actor]+" 对 "+m.model_key+" 的共享授权？未发出的请求将被拒绝。")));
-      }
-      if(m.kind==="sdk")card.append(el("p","Codex 订阅 · 仅狐狸私聊 · "+(state.sdk_ready?"运行环境已准备，仍需实际验收":"真实调用未启用"),"muted"));
-      card.append(line);area.append(card);
+      const name=m.kind==="sdk"?"Codex 订阅":(m.route_name||"其他 API 线路");
+      if(!groups.has(name))groups.set(name,[]);
+      groups.get(name).push(m);
     });
+    for(const [name,items] of groups){
+      const group=el("details",undefined,"model-group");
+      group.open=!!q;
+      const summary=el("summary",name+" · "+items.length+" 个模型");
+      group.append(summary);
+      items.forEach(m=>group.append(modelCard(m,false)));
+      area.append(group);
+    }
+  }
+  function renderPrivate(){
+    const area=$("private-switch");area.replaceChildren();
+    if(!state){area.append(el("p","共享状态尚未确认。","muted"));return;}
+    const enabled=state.private_enabled===true,ready=state.live_execution===true;
+    area.append(el("p",enabled?(ready?"已开启：已允许主人私聊使用固定口粮；实际接线以调用记录为准。":"开关已开启，但当前口粮或运行环境未就绪。"):
+      (ready?"当前关闭。开启后仅影响此成员与你的一对一 TG 私聊。":"先完成本成员的共享接线、口粮授权和换粮。"),enabled?"switch-state":"muted"));
+    area.append(action(enabled?"关闭 TG 私聊共享":"开启 TG 私聊共享",()=>save(
+      {action:"private_toggle",actor,enabled:!enabled,revision:state.private_revision||""},
+      enabled?"关闭 "+names[actor]+" TG 私聊共享？后续主人私聊恢复原来的 TG 模型。":
+        "开启 "+names[actor]+" TG 私聊共享？后续仅主人一对一 TG 文字私聊使用上方固定口粮；群聊、后台任务和其他动物不变。"),
+      !enabled,!enabled&&!ready));
   }
   function renderPolicy(){
     const area=$("policy");area.replaceChildren();
@@ -149,7 +184,7 @@
     if(!rows.length)area.append(el("p","还没有共享调用记录。","muted"));
     rows.forEach(r=>area.append(el("div",[new Date(r.admitted_at*1000).toLocaleString(),r.model_key,outcomes[r.status]||"未知",r.kind==="sdk"?(r.input_bytes+" bytes · "+(r.reported_usage?"报告用量 "+r.reported_usage.inputTokens+" 输入 / "+r.reported_usage.outputTokens+" 输出 Token":"报告用量未知")):r.input_bytes+" bytes / "+r.output_tokens+" 请求输出上限"].join(" · "),"usage")));
   }
-  function render(){renderPolicy();renderModels();renderUsage();lock();}
+  function render(){renderPolicy();renderPrivate();renderModels();renderUsage();lock();}
   $("actors").querySelectorAll("button").forEach(button=>button.onclick=()=>{
     if(busy||actor===button.dataset.actor)return;
     actor=button.dataset.actor;

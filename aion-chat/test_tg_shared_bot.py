@@ -67,6 +67,9 @@ def test_default_disabled_and_explicit_shared_policy(client,monkeypatch,fixture)
     calls=mock_relay(monkeypatch,fixture)
     assert post(client).status_code==403
     monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_private_enabled("aion",True,"")
+    status=client.post("/api/outing/tg-shared-status",json={},headers=headers())
+    assert status.status_code==200 and status.json()["private_enabled"] is True
     assert post(client).status_code==409
     assert not b.DB.exists()
     setup()
@@ -82,6 +85,7 @@ def test_default_disabled_and_explicit_shared_policy(client,monkeypatch,fixture)
 
 def test_no_owner_or_service_key_bypass(client,monkeypatch):
     monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_private_enabled("aion",True,"")
     for h in ({},headers(**{"X-AH-Shared-Key":""}),headers(Authorization="Bearer invalid"),
               headers(**{"Cf-Access-Jwt-Assertion":cf.token()}),headers(Host="localhost"),
               headers(**{"Cf-Access-Jwt-Assertion":cf.token(email="",common_name="fixture-service",aud=["outing-fixture"],exp=1)})):
@@ -101,12 +105,14 @@ def test_no_owner_or_service_key_bypass(client,monkeypatch):
     ({"api_key":"arbitrary"},400)])
 def test_wrong_scope_and_client_selected_route_refused(client,monkeypatch,changes,code):
     monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_private_enabled("aion",True,"")
     assert post(client,payload(**changes)).status_code==code
     assert not b.DB.exists()
 
 def test_pause_revocation_and_disable_during_dns(client,monkeypatch,fixture):
     calls=mock_relay(monkeypatch,fixture)
     monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_private_enabled("aion",True,"")
     grant,rev=setup()
     async def address(url,*,public_only):
         monkeypatch.delenv("AIONSHOME_TG_SHARED_ENABLE_AION")
@@ -118,3 +124,12 @@ def test_pause_revocation_and_disable_during_dns(client,monkeypatch,fixture):
     b.pause("aion",rev)
     assert post(client,payload(message_id="5679")).json()["detail"]=="policy_disabled"
     assert not calls
+
+def test_status_endpoint_is_authenticated_and_private_switch_defaults_off(client,monkeypatch):
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    r=client.post("/api/outing/tg-shared-status",json={},headers=headers())
+    assert r.status_code==200,r.text
+    assert r.json()=={"ok":True,"private_enabled":False}
+    denied=client.post(API,json=payload(),headers=headers())
+    assert denied.status_code==403 and denied.json()["detail"]=="private_disabled"
+    assert client.post("/api/outing/tg-shared-status",json={},headers={}).status_code==403
