@@ -107,7 +107,7 @@ def _raw_lines(packet):
     return lines
 
 
-async def _keepsake(client, base, headers, scope, request):
+async def _keepsake(client, base, headers, scope, request, on_saved=None):
     from capabilities import is_capability_enabled
     action = request.keepsake_action
     if scope["scene"] != "private":
@@ -159,10 +159,16 @@ async def _keepsake(client, base, headers, scope, request):
         raise ValueError("unexpected keepsake status")
     kid = payload.get("id")
     ref = " keep:"+kid if isinstance(kid,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,72}",kid) else ""
+    if action == "add" and status == "saved" and ref and on_saved:
+        try:
+            await on_saved({"type":"keepsake_notice","member":scope["actor"],"keepsake_id":kid})
+        except Exception:
+            # A display failure must not turn a confirmed save into a failed write.
+            pass
     return ["珍藏操作回执："+messages[status]+ref+"。"+quota]
 
 
-async def hub_search_context(actor, requests, question, *, scene, chat_id=""):
+async def hub_search_context(actor, requests, question, *, scene, chat_id="", on_saved=None):
     """None means Hub is explicitly off (keep old local-only operation).
     All other outcomes are bounded evidence text, including errors/empty.
     """
@@ -198,7 +204,7 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id=""):
                         continue
                     mutation_used |= action != "list"
                     try:
-                        lines.extend(await _keepsake(client,base,headers,{"actor":member,"scene":scene},request))
+                        lines.extend(await _keepsake(client,base,headers,{"actor":member,"scene":scene},request,on_saved=on_saved))
                     except Exception:
                         lines.append("珍藏操作未取得可靠回执，不能声称成功；请先查看珍藏柜核实，不盲目重试。")
                     continue

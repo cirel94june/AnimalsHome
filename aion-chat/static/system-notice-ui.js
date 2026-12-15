@@ -61,6 +61,13 @@
     const escapeHtml = typeof options?.escapeHtml === 'function'
       ? options.escapeHtml
       : fallbackEscape;
+    const keepsake = (options?.attachments || []).find(item => item?.type === 'keepsake_notice');
+    if (keepsake && /^[A-Za-z0-9_-]{1,72}$/.test(keepsake.member || '') &&
+        /^[A-Za-z0-9_-]{1,72}$/.test(keepsake.keepsake_id || '')) {
+      const names = {lucien:'狐狸',claude:'小克',jasper:'狗蛋'};
+      const url = '/hub-review?member='+encodeURIComponent(keepsake.member)+'&keepsake='+encodeURIComponent(keepsake.keepsake_id);
+      return `<a class="system-notice-text" href="${url}" onclick="event.stopPropagation();if(window.parent!==window&&typeof window.parent.openSubPage==='function'){event.preventDefault();window.parent.openSubPage(this.getAttribute('href'));}else if(typeof window.openSubPage==='function'){event.preventDefault();window.openSubPage(this.getAttribute('href'));}">♡ ${escapeHtml(names[keepsake.member] || '动物')}珍藏了一段记忆 · 查看 ›</a>`;
+    }
     const toyNotice = (options?.attachments || []).find(item => ['svakom_command_notice','ankni_command_notice'].includes(item?.type));
     if (toyNotice) {
       // Restyle existing saved notices too, without rewriting conversation history.

@@ -1963,7 +1963,7 @@ async def send_message(conv_id: str, body: MsgCreate):
     msg_id = f"msg_{int(now*1000)}"
 
     from xhs_shared_link import user_cards
-    user_atts = await _with_link_previews(body.content, await user_cards(body.content, without_ui_attachments(body.attachments)))
+    user_atts = await _with_link_previews(body.content, await user_cards(body.content, [a for a in without_ui_attachments(body.attachments) if not isinstance(a,dict) or a.get("type") != "keepsake_notice"]))
     att_json = json.dumps(user_atts, ensure_ascii=False) if user_atts else "[]"
     dedupe_key = build_message_dedupe_key(
         target_type="private",
@@ -3168,10 +3168,20 @@ async def perform_private_memory_search(
     original_question: str,
     status_msg_id: str = "",
 ):
+    async def on_saved(attachment):
+        now = time.time()
+        mid = f"msg_{time.time_ns()}_keepsake"
+        content = "珍藏了一段记忆"
+        async with get_db() as db:
+            await db.execute("INSERT INTO messages (id,conv_id,role,content,created_at,attachments) VALUES (?,?,?,?,?,?)",
+                             (mid,conv_id,"system",content,now,json.dumps([attachment],ensure_ascii=False)))
+            await db.commit()
+        await manager.broadcast({"type":"msg_created","data":{"id":mid,"conv_id":conv_id,"role":"system",
+                                 "content":content,"created_at":now,"attachments":[attachment]}})
     try:
         from hub_active_search import hub_search_context
         memory_context = await asyncio.wait_for(hub_search_context(
-            "aion", requests, original_question, scene="private", chat_id=conv_id), timeout=25)
+            "aion", requests, original_question, scene="private", chat_id=conv_id, on_saved=on_saved), timeout=25)
         if memory_context is None:
             results = await asyncio.wait_for(
                 search_actor_memories("aion", requests), timeout=30.0
@@ -3240,7 +3250,7 @@ async def perform_private_memory_search(
         return full_text
 
     try:
-        full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question, scene='private', chat_id=conv_id)
+        full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question, scene='private', chat_id=conv_id, on_saved=on_saved)
     except Exception as exc:
         resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
         full_text = resolution.visible_text

@@ -28,3 +28,11 @@ test('ordinary system notices remain one escaped text line', () => {
   const html = renderSystemNoticeContent('星<野>翻找了记忆', {escapeHtml});
   assert.equal(html, '<span class="system-notice-text">星&lt;野&gt;翻找了记忆</span>');
 });
+
+test('keepsake notice links only to current item', () => {
+  const html = renderSystemNoticeContent('珍藏了一段记忆', {attachments:[{type:'keepsake_notice',member:'lucien',keepsake_id:'k123'}]});
+  assert.match(html, /href="\/hub-review\?member=lucien&keepsake=k123"/);
+  assert.match(html, /狐狸珍藏了一段记忆/);
+  const bad = renderSystemNoticeContent('珍藏了一段记忆', {attachments:[{type:'keepsake_notice',member:'"><script>',keepsake_id:'k123'}]});
+  assert.doesNotMatch(bad, /href=|<script>/);
+});

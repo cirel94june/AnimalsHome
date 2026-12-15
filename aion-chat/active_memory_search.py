@@ -535,7 +535,7 @@ MEMORY_FOLLOWUP_INSTRUCTION = (
 
 
 async def continue_memory_search(actor: str, messages: list[dict], generate, original_question: str,
-                                 *, scene: str | None = None, chat_id: str = '') -> str:
+                                 *, scene: str | None = None, chat_id: str = '', on_saved=None) -> str:
     """One initial search is done by the route; allow at most two further evidence rounds."""
     seen = set()
     for attempt in range(3):
@@ -556,7 +556,8 @@ async def continue_memory_search(actor: str, messages: list[dict], generate, ori
                 if scene is not None:
                     from hub_active_search import hub_search_context
                     context = await asyncio.wait_for(hub_search_context(
-                        actor, fresh, original_question, scene=scene, chat_id=chat_id), timeout=25)
+                        actor, fresh, original_question, scene=scene, chat_id=chat_id,
+                        **({"on_saved":on_saved} if on_saved else {})), timeout=25)
                 if context is None and any(r.keepsake_action for r in fresh):
                     context = "当前记忆柜不可用，没有执行珍藏操作。"
                 if context is None:
