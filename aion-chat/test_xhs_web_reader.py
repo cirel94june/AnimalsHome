@@ -158,7 +158,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         page=FakePage(snap(cards=[card(href=REDNOTE_ORIGIN+"/zh/discovery/item/"+NOTE)]))
         reader=PageReader(page,origin=REDNOTE_ORIGIN)
         await reader.read("list-feeds")
-        self.assertEqual(page.url,REDNOTE_ORIGIN+"/explore")
+        self.assertEqual(page.url,REDNOTE_ORIGIN+"/zh")
         page.value=snap(detail={"desc":"测试正文"})
         await reader.read("get-feed-detail",note_id=NOTE)
         self.assertEqual(page.url,REDNOTE_ORIGIN+"/zh/discovery/item/"+NOTE)

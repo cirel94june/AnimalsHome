@@ -202,7 +202,13 @@ class PageReader:
         async with self._lock:
             if operation in {"list-feeds", "search"}:
                 self._notes = {}
-                path = "/explore" if operation == "list-feeds" else "/search_result"
+                # RedNote's public Chinese home is /zh. Its former /explore
+                # entry redirects to /, which our strict path guard rejects.
+                # Keep origin/detail/verification checks unchanged.
+                if operation == "list-feeds":
+                    path = "/zh" if self.origin == REDNOTE_ORIGIN else "/explore"
+                else:
+                    path = "/search_result"
                 if operation == "search":
                     if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 40 or any(ord(c) < 32 for c in keyword):
                         raise ReadUnavailable("invalid_keyword")
