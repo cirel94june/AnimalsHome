@@ -140,3 +140,69 @@ class HubSearchTests(unittest.IsolatedAsyncioTestCase):
         result=await self.query(req=[request() for _ in range(8)])
         self.assertEqual(self.client.post.await_count,10)
         self.assertLessEqual(len(result),8000)
+
+
+    async def test_keepsake_actions_use_server_actor_and_real_receipt(self):
+        from active_memory_search import extract_memory_search_requests
+        commands = [
+            ("[MEMORY_SEARCH:mem:m123|keepsake=add|note=我们的旅行]", "saved", "已珍藏", {"memory_id":"m123","note":"我们的旅行"}),
+            ("[MEMORY_SEARCH:keep:k123|keepsake=edit|note=新感想]", "edited","已修改个人感想",{"keepsake_id":"k123","note":"新感想"}),
+            ("[MEMORY_SEARCH:keep:k123|keepsake=release]", "released","已取消珍藏",{"keepsake_id":"k123"}),
+        ]
+        with patch("capabilities.is_capability_enabled", return_value=True):
+            for actor, member in (("aion","claude"),("connor","lucien"),("seat3","jasper")):
+                for cmd,status,label,fields in commands:
+                    _, req = extract_memory_search_requests(cmd)
+                    self.client.post.return_value = response({"status":status,"id":"k123","used":1,"limit":30,"remaining":29})
+                    result=await self.query(actor=actor,req=req)
+                    call=self.client.post.await_args
+                    self.assertTrue(call.args[0].endswith("/member-keepsakes"))
+                    self.assertEqual(call.kwargs["json"],{"actor":member,"scene":"private","action":req[0].keepsake_action,**fields})
+                    self.assertIn(label,result)
+                    self.assertIn("剩余 29 格",result)
+                    self.assertNotIn("synthetic-secret",result)
+
+    async def test_keepsake_list_and_reference(self):
+        from active_memory_search import extract_memory_search_requests
+        _, req=extract_memory_search_requests("[MEMORY_SEARCH:珍藏|keepsake=list]")
+        self.client.post.return_value=response({"items":[{"id":"k123","available":True,"content":"合成旅行","note":"好开心"},{"id":"k456","available":False,"content":"不得显示"}],"used":2,"limit":30,"remaining":28})
+        result=await self.query(req=req)
+        self.assertIn("keep:k123",result)
+        self.assertIn("好开心",result)
+        self.assertNotIn("不得显示",result)
+        self.assertIn("仅可取消珍藏",result)
+        self.client.post.return_value=response({"results":[{"id":"m123","status":"active","content":"合成旅行"}]})
+        result=await self.query()
+        self.assertIn("mem:m123",result)
+
+    async def test_keepsake_rejects_group_off_invalid_and_disabled(self):
+        from active_memory_search import extract_memory_search_requests
+        _, req=extract_memory_search_requests("[MEMORY_SEARCH:mem:m123|keepsake=add]")
+        with patch("capabilities.is_capability_enabled",return_value=True):
+            result=await self.query(scene="private_group",req=req)
+            self.assertIn("未执行",result)
+            self.client.post.assert_not_awaited()
+            self.cfg["enabled"]=False
+            self.assertIn("没有执行",await self.query(req=req))
+            self.cfg["enabled"]=True
+            for command in ("[MEMORY_SEARCH:旅行|keepsake=add]","[MEMORY_SEARCH:mem:m123|keepsake=edit]","[MEMORY_SEARCH:raw:42|keepsake=add]","[MEMORY_SEARCH:mem:m123|keepsake=delete]"):
+                _, bad=extract_memory_search_requests(command)
+                await self.query(req=bad)
+            self.client.post.assert_not_awaited()
+        with patch("capabilities.is_capability_enabled",return_value=False):
+            self.assertIn("写入能力已关闭",await self.query(req=req))
+        self.client.post.assert_not_awaited()
+
+    async def test_keepsake_full_failure_and_mutation_limit(self):
+        from active_memory_search import extract_memory_search_requests
+        _, req=extract_memory_search_requests("[MEMORY_SEARCH:mem:m123|keepsake=add] [MEMORY_SEARCH:mem:m456|keepsake=add]")
+        with patch("capabilities.is_capability_enabled",return_value=True):
+            self.client.post.return_value=response({"status":"full","id":"","used":30,"limit":30,"remaining":0})
+            result=await self.query(req=req)
+            self.assertIn("没有自动替换旧珍藏",result)
+            self.assertIn("其余未执行",result)
+            self.assertEqual(self.client.post.await_count,1)
+            self.client.post.side_effect=RuntimeError("synthetic-secret")
+            result=await self.query(req=req[:1])
+            self.assertIn("不能声称成功",result)
+            self.assertNotIn("synthetic-secret",result)
