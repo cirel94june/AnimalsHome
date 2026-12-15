@@ -26,31 +26,48 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(shared.valid_url(u))
         self.assertEqual(xhs.note_link(ID,"Abc_12","pc_search"),URL)
         self.assertEqual(xhs.note_link("fake-note"),"")
-    async def test_read_and_context_only_from_real_result(self):
-        worker=AsyncMock(return_value=DETAIL)
-        with patch.object(xhs,"load_config",return_value=CFG),patch.object(xhs,"_run_worker",worker):
+    async def test_public_read_cache_and_images(self):
+        import io
+        from PIL import Image
+        img=io.BytesIO()
+        Image.new("RGB",(32,24),"red").save(img,"JPEG")
+        state={"noteData":{"data":{"noteData":{"noteId":ID,"title":"测试笔记","desc":"真实读取的正文示例","user":{"nickname":"作者"},"imageList":[{"url":"http://sns-web-i10.rednotecdn.com/p.jpg"}]}}}}
+        calls=[]
+        async def handler(req):
+            calls.append(str(req.url))
+            self.assertNotIn("cookie",req.headers)
+            if req.url.host=="sns-web-i10.rednotecdn.com":
+                return shared.httpx.Response(200,content=img.getvalue())
+            return shared.httpx.Response(200,text="<script>window.__INITIAL_STATE__="+json.dumps(state)+";</script>")
+        original=shared.httpx.AsyncClient
+        with tempfile.TemporaryDirectory() as d,patch.object(shared,"CACHE_PATH",Path(d)/"cache.db"),patch.object(shared,"UPLOADS_DIR",Path(d)),patch.object(xhs,"load_config",return_value={**CFG,"cookie":""}),patch.object(xhs,"_run_worker",AsyncMock(side_effect=AssertionError("old worker"))),patch.object(shared.httpx,"AsyncClient",side_effect=lambda **kw:original(transport=shared.httpx.MockTransport(handler),**kw)):
             cards=await shared.user_cards("分享 "+URL,[{"type":"link_preview","url":URL,"xhs_read_status":"read","xhs_body":"spoof"}])
-        worker.assert_awaited_once()
-        self.assertEqual(worker.await_args.args,("get-feed-detail",{"feed_id":ID,"xsec_token":"Abc_12","xsec_source":"pc_search","load_all_comments":True}))
-        self.assertEqual(len(cards),1)
-        self.assertIn("真实读取的正文示例",shared.context_text(cards))
-        self.assertIn("测试评论",shared.context_text(cards))
-        self.assertNotIn("spoof",json.dumps(cards))
-        self.assertNotIn("synthetic-secret",json.dumps(cards))
-    async def test_fail_closed_when_unconfigured_or_rejected(self):
-        worker=AsyncMock(return_value={"success":False,"msg":"验证码 secret"})
-        for cfg in ({**CFG,"enabled":False},CFG):
-            with patch.object(xhs,"load_config",return_value=cfg),patch.object(xhs,"_run_worker",worker):
-                card=await shared.read(URL)
-            self.assertEqual(card["xhs_read_status"],"unread")
-            self.assertNotIn("xhs_body",card)
-            self.assertNotIn("secret",json.dumps(card,ensure_ascii=False))
-            self.assertIn("请勿编造",shared.context_text([card]))
-        worker.assert_awaited_once()
-    async def test_account_changed_never_returns_body(self):
-        with patch.object(xhs,"load_config",side_effect=[CFG,{**CFG,"cookie":"different"}]),patch.object(xhs,"_run_worker",AsyncMock(return_value=DETAIL)):
+            self.assertEqual(len(cards),2)
+            self.assertIn("真实读取的正文示例",shared.context_text(cards))
+            self.assertEqual(cards[1]["type"],"image")
+            self.assertTrue((Path(d)/"xhs"/Path(cards[1]["url"]).name).is_file())
+            again=await shared.read(URL+"&other=1")
+            self.assertTrue(again["xhs_cached"])
+            self.assertEqual(len(calls),2)
+            self.assertNotIn("spoof",json.dumps(cards))
+            self.assertNotIn("synthetic-secret",json.dumps(cards))
+    async def test_block_stops_no_worker_and_cooldown(self):
+        calls=[]
+        async def handler(req):
+            calls.append(str(req.url))
+            return shared.httpx.Response(302,headers={"Location":"/website-login/error"})
+        original=shared.httpx.AsyncClient
+        with tempfile.TemporaryDirectory() as d,patch.object(shared,"CACHE_PATH",Path(d)/"cache.db"),patch.object(xhs,"load_config",return_value=CFG),patch.object(xhs,"_run_worker",AsyncMock(side_effect=AssertionError("old worker"))),patch.object(shared.httpx,"AsyncClient",side_effect=lambda **kw:original(transport=shared.httpx.MockTransport(handler),**kw)):
             card=await shared.read(URL)
-        self.assertEqual(card["xhs_read_status"],"unread")
+            self.assertEqual(card["xhs_read_status"],"unread")
+            self.assertIn("登录或验证",card["description"])
+            again=await shared.read(URL)
+            self.assertIn("冷却",again["description"])
+            self.assertEqual(len(calls),1)
+    def test_exact_note_and_safe_media(self):
+        with self.assertRaises(shared.ReadUnavailable):
+            shared._note({"noteData":{"noteId":"other","desc":"unrelated"}},ID)
+        self.assertEqual(shared._image_urls({"imageList":[{"url":"https://127.0.0.1/private"},{"url":"https://sns-img-bd.xhscdn.com/a.jpg"}]}),["https://sns-img-bd.xhscdn.com/a.jpg"])
     async def test_exception_logs_stage_and_no_upstream_secret(self):
         with tempfile.TemporaryDirectory() as d:
             with patch.object(xhs,"LOG_PATH",Path(d)/"runs.jsonl"),patch.object(xhs,"actor_label",return_value="Fox"),patch("random.random",return_value=0.9),patch.object(xhs,"_run_worker",AsyncMock(side_effect=RuntimeError("云浏览器暂时无法连接 secret"))):
@@ -74,17 +91,15 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
                     sender.assert_not_awaited()
                     self.assertIn("超时",result["reflection_error"])
 
-    async def test_redirect_is_upgraded_and_never_follows_offsite(self):
+    async def test_redirect_never_follows_offsite(self):
         import httpx
         requested=[]
         async def handler(req):
             requested.append(str(req.url))
-            self.assertEqual(req.url.scheme,"https")
-            self.assertNotIn("cookie",req.headers)
             return httpx.Response(302,headers={"Location":"http://127.0.0.1/private"})
         original=httpx.AsyncClient
-        with patch.object(shared.httpx,"AsyncClient",side_effect=lambda **kw:original(transport=httpx.MockTransport(handler),**kw)):
-            self.assertIsNone(await shared.resolve("http://xhslink.com/a/sample"))
+        with tempfile.TemporaryDirectory() as d,patch.object(shared,"CACHE_PATH",Path(d)/"cache.db"),patch.object(xhs,"load_config",return_value=CFG),patch.object(shared.httpx,"AsyncClient",side_effect=lambda **kw:original(transport=httpx.MockTransport(handler),**kw)):
+            self.assertEqual((await shared.read("http://xhslink.com/a/sample"))["xhs_read_status"],"unread")
         self.assertEqual(requested,["https://xhslink.com/a/sample"])
 
 if __name__=="__main__":
