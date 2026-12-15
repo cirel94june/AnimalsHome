@@ -224,3 +224,72 @@ def test_outing_stops_if_line_changes_midway(env, forum, monkeypatch):
 def test_test_connection_lists_tools(env, forum):
     mcp_outings.save_tool({"name": "小论坛", "url": forum, "allow_unknown": True})
     assert asyncio.run(mcp_outings.test_tool("小论坛")) == {"ok": True, "tools": ["read_posts", "reply"]}
+
+
+def test_garden_reads_carry_between_outings_for_each_actor(env, monkeypatch):
+    # Simulate the real tool boundary; no external forum, model, or account call.
+    monkeypatch.setattr(config, "DATA_DIR", env)
+    import garden_wake
+    monkeypatch.setattr(garden_wake, "bridge_active", lambda actor: False)
+    monkeypatch.setattr(garden_wake, "games_on", lambda actor: False)
+    server = {"name": "花园测试", "url": "https://galatea.abysslumina.com/mcp", "enabled": True}
+    monkeypatch.setattr(mcp_outings, "_server", lambda name: server)
+    class Session:
+        tools = [{"type":"function","function":{"name":"get_thread","description":"read",
+                  "parameters":{"type":"object","properties":{"thread_id":{"type":"integer"},
+                  "view":{"type":"string"}},"required":["thread_id","view"]}}}]
+        def __init__(self, server): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        async def call_result(self,name,args):
+            if args["thread_id"] == 999:
+                return '{"ok":false,"error":"not found"}', True
+            return json.dumps({"thread":{"id":args["thread_id"],"title":"synthetic thread"}}), False
+    monkeypatch.setattr(mcp_outings, "_Session", Session)
+    for index, actor in enumerate(("aion","connor","ai3"), 1):
+        own_id = 100 + index
+        async def visit(thread_id, *, prior=False):
+            rounds = 0
+            async def model(key,messages,tools):
+                nonlocal rounds
+                if tools is None:
+                    return {"content":"逛完回家"}
+                rounds += 1
+                if rounds == 1:
+                    system = messages[0]["content"]
+                    if prior:
+                        assert f"#{own_id}（读过1次）" in system
+                        assert all(f"#{i}" not in system for i in (101,102,103) if i!=own_id)
+                        assert "#999" not in system
+                    else:
+                        assert "近期读帖记录" not in system
+                    return {"tool_calls":[
+                        {"id":"read","function":{"name":"get_thread","arguments":json.dumps({"thread_id":thread_id,"view":"full"})}},
+                        {"id":"fail","function":{"name":"get_thread","arguments":json.dumps({"thread_id":999,"view":"body"})}},
+                    ]}
+                return {"content":"逛完"}
+            await mcp_outings.run_outing(actor,server["name"],model_key="relay-gemini",
+                                        persona_messages=[],model_call=model)
+        asyncio.run(visit(own_id))
+        asyncio.run(visit(own_id,prior=True))
+        prompt = mcp_outings._garden_reads_prompt(actor, server)
+        assert f"#{own_id}（读过2次）" in prompt
+        assert "#999" not in prompt
+
+
+def test_garden_read_receipt_excludes_failed_and_other_services(env,monkeypatch):
+    monkeypatch.setattr(config,"DATA_DIR",env)
+    server={"name":"garden","url":"https://galatea.abysslumina.com/mcp"}
+    for args, text, err in [
+        ({"thread_id":1}, '{"error":"missing"}',False),
+        ({"thread_id":2}, "（论坛这次没有返回内容，可以换个参数或稍后再试）",False),
+        ({"thread_id":3}, "thread",True),
+        ({"thread_id":True}, "thread",False),
+    ]:
+        mcp_outings._remember_garden_read("aion",server,"get_thread",args,text,err)
+    assert mcp_outings._garden_reads_prompt("aion",server) == ""
+    mcp_outings._remember_garden_read("aion",server,"get_thread",{"thread_id":42},'{"title":"test"}',False)
+    assert "#42" in mcp_outings._garden_reads_prompt("aion",server)
+    assert not mcp_outings._garden_reads_prompt("connor",server)
+    assert not mcp_outings._garden_reads_prompt("aion",{**server,"name":"other account"})
+    assert not mcp_outings._garden_reads_prompt("aion",{**server,"url":"https://other.example/mcp"})
