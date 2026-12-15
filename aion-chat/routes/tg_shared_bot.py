@@ -114,6 +114,13 @@ def _policy(actor):
     return policy
 
 
+def private_enabled(actor):
+    # Report only the owner's explicit switch. If the selected route is later
+    # paused or becomes unavailable, execute() returns a refusal; the Bot must
+    # not silently return to its legacy model.
+    return library.private_setting(actor)["enabled"]
+
+
 def _check_owner(data):
     owner=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID","")
     if (not _id(owner) or data["chat_kind"]!="private"
@@ -123,9 +130,25 @@ def _check_owner(data):
         raise HTTPException(403,"owner_private_required")
 
 
+@router.post("/api/outing/tg-shared-status")
+async def status(request:Request):
+    actor=await _bot(request)
+    if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
+        raise HTTPException(400,"invalid_payload")
+    try:
+        body=await read_body_limited(request,1024)
+        if body not in (b"",b"{}"):
+            raise ValueError()
+    except (ValueError,UnicodeError):
+        raise HTTPException(400,"invalid_payload") from None
+    return JSONResponse({"ok":True,"private_enabled":private_enabled(actor)},headers=HEADERS)
+
+
 @router.post("/api/outing/tg-shared-execute")
 async def execute(request:Request):
     actor=await _bot(request)
+    if not library.private_setting(actor)["enabled"]:
+        raise HTTPException(403,"private_disabled")
     if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
         raise HTTPException(400,"invalid_payload")
     try:
@@ -142,11 +165,11 @@ async def execute(request:Request):
         p=_policy(actor)
         if p["output_tokens"]==0:
             result=await sdk_gateway.execute(actor,request_id,p,data,
-                    dispatch_allowed=lambda:configuration_state(actor)=="ready")
+                    dispatch_allowed=lambda:configuration_state(actor)=="ready" and private_enabled(actor))
         else:
             result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],
                         p["revision"],data["messages"],output_tokens=p["output_tokens"],
-                        dispatch_allowed=lambda:configuration_state(actor)=="ready")
+                        dispatch_allowed=lambda:configuration_state(actor)=="ready" and private_enabled(actor))
     except budget.Refused as error:
         raise HTTPException(429 if error.code in ("rate_limit","actor_busy","global_busy") else 409,error.code) from None
     except executor.ExecutionError as error:

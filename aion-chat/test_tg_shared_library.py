@@ -187,3 +187,15 @@ def test_ambiguous_or_ineligible_routes_never_receive_tickets(fixture,kind):
     with pytest.raises(lib.Refused):
         lib.resolve("aion","model-a")
     assert not lib.DB.exists()
+
+def test_private_switch_defaults_off_and_uses_revision_cas(fixture):
+    assert lib.private_setting("connor")=={"enabled":False,"revision":""}
+    assert lib.private_setting("aion")=={"enabled":False,"revision":""}
+    with pytest.raises(lib.Refused):
+        lib.set_private_enabled("ai4",True,"")
+    rev=lib.set_private_enabled("connor",True,"")
+    assert lib.private_setting("connor")=={"enabled":True,"revision":rev}
+    with pytest.raises(lib.Refused):
+        lib.set_private_enabled("connor",False,"")
+    off=lib.set_private_enabled("connor",False,rev)
+    assert off!=rev and lib.private_setting("connor")=={"enabled":False,"revision":off}

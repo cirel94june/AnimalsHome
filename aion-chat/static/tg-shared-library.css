@@ -29,3 +29,5 @@ label{display:block;font-size:13px;color:var(--soft);margin-top:8px}
 .protection{font-size:13px;color:var(--soft);padding:10px 0}
 .advanced{border-top:1px solid var(--line);padding-top:10px;margin-top:8px}
 .advanced summary{cursor:pointer;color:var(--soft);font-size:14px;padding:8px 0}
+
+.model-group{border-top:1px solid var(--line);padding:8px 0}.model-group summary,#other-models>summary{cursor:pointer;color:var(--accent);padding:8px 0;font-weight:600}.model-group .model{padding-left:10px}.switch-state{font-weight:600;color:var(--accent)}

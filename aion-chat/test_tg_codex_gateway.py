@@ -64,6 +64,8 @@ def test_sdk_selection_explicit_enable_and_full_signed_gateway(wired,monkeypatch
     v=select(c)
     assert v["policy"]["kind"]=="sdk" and v["policy"]["output_tokens"] is None
     assert v["policy_valid"] and not v["live_execution"]
+    from tg_shared_library import private_setting,set_private_enabled
+    set_private_enabled("connor",True,private_setting("connor")["revision"])
     assert post(c).json()["detail"]=="sdk_disabled"
     assert not io.writes and not budget_mod.recent("connor")
     monkeypatch.setenv("AIONSHOME_TG_CODEX_ENABLE","1")
@@ -112,3 +114,18 @@ def test_short_reply_and_deadline_contract():
     assert transport.TIMEOUT+runtime.STOP_TIMEOUT+3<=110
     unit=(Path(__file__).parent/"ops/tg-codex-runtime/animalshome-tg-codex-runner.service").read_text()
     assert "RuntimeMaxSec=100" in unit and "TimeoutStopSec=5" in unit
+
+def test_codex_private_status_gate_requires_owner_toggle(wired,monkeypatch):
+    c,io,_=wired
+    # A correctly authenticated Bot cannot execute just because Codex is prepared.
+    assert post(c).status_code==403
+    v=select(c)
+    monkeypatch.setenv("AIONSHOME_TG_CODEX_ENABLE","1")
+    assert view(c)["sdk_ready"] is True
+    assert post(c).status_code==403
+    from tg_shared_library import private_setting,set_private_enabled
+    revision=private_setting("connor")["revision"]
+    set_private_enabled("connor",True,revision)
+    status=c.post("/api/outing/tg-shared-status",json={},headers=headers())
+    assert status.status_code==200 and status.json()=={"ok":True,"private_enabled":True}
+    assert not io.writes
