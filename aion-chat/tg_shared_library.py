@@ -73,6 +73,50 @@ def set_private_enabled(actor, enabled, expected):
     return revision
 
 
+def group_setting(actor):
+    """Read the explicit owner-controlled TG group-chat gate; default off."""
+    _actor(actor)
+    conn = _connect()
+    if conn is None:
+        return {"enabled": False, "revision": ""}
+    with closing(conn):
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_settings'"
+        ).fetchone()
+        if not exists:
+            return {"enabled": False, "revision": ""}
+        row = conn.execute(
+            "SELECT enabled,revision FROM group_settings WHERE actor=?", (actor,)
+        ).fetchone()
+        if not row:
+            return {"enabled": False, "revision": ""}
+        return {"enabled": row["enabled"] == 1, "revision": row["revision"]}
+
+
+def set_group_enabled(actor, enabled, expected):
+    """Owner route only. Compare-and-set a default-off, per-actor feature gate."""
+    _actor(actor)
+    if (type(enabled) is not bool or not isinstance(expected, str) or len(expected) > 256):
+        raise Refused("群聊共享开关参数不正确")
+    with closing(_connect(True)) as conn, conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS group_settings (
+            actor TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+            revision TEXT NOT NULL, changed_at INTEGER NOT NULL)""")
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT enabled,revision FROM group_settings WHERE actor=?", (actor,)
+        ).fetchone()
+        current = row["revision"] if row else ""
+        if current != expected:
+            raise Refused("群聊共享开关已变化，请刷新")
+        revision = secrets.token_hex(16)
+        conn.execute(
+            "INSERT OR REPLACE INTO group_settings VALUES (?,?,?,?)",
+            (actor, int(enabled), revision, int(time.time()))
+        )
+    return revision
+
+
 class Refused(ValueError):
     """Sanitized failure; never interpolate raw credentials or config."""
 

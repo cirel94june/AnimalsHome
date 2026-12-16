@@ -115,14 +115,26 @@
         "开启 "+names[actor]+" TG 私聊共享？后续仅主人一对一 TG 文字私聊使用上方固定口粮；群聊、后台任务和其他动物不变。"),
       !enabled,!enabled&&!ready));
   }
+  function renderGroup(){
+    const area=$("group-switch");area.replaceChildren();
+    if(!state){area.append(el("p","群聊共享状态尚未确认。","muted"));return;}
+    const enabled=state.group_enabled===true,ready=state.live_execution===true;
+    area.append(el("p",enabled?(ready?"已开启：已配置大小群使用固定口粮；实际接线以调用记录为准。":"开关已开启，但口粮或运行环境未就绪。"):
+      (ready?"当前关闭。开启后仅影响此成员已配置的大小群文字回复。":"先完成本成员的共享接线、口粮授权和换粮。"),enabled?"switch-state":"muted"));
+    area.append(action(enabled?"关闭 TG 群聊共享":"开启 TG 群聊共享",()=>save(
+      {action:"group_toggle",actor,enabled:!enabled,revision:state.group_revision||""},
+      enabled?"关闭 "+names[actor]+" TG 群聊共享？后续群聊恢复原来的 TG 模型。":
+        "开启 "+names[actor]+" TG 群聊共享？已配置的大小群文字回复共用所选口粮及额度；群内其他成员也可能触发回复。私聊、其他群、图片和后台任务不变。"),
+      !enabled,!enabled&&!ready));
+  }
   function renderPolicy(){
     const area=$("policy");area.replaceChildren();
     const notice=$("runtime-notice");
-    if(!state){notice.textContent="共享状态尚未确认。首版仅支持主人 TG 私聊文字。";return;}
+    if(!state){notice.textContent="共享状态尚未确认。支持主人私聊及已配置大小群的文字回复。";return;}
     const p=state.policy, limits=state.limits;
     const ready=state.server_state==="ready";
     const selectedReady=ready&&(!(p&&p.kind==="sdk")||state.sdk_ready===true);
-    notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 首版仅支持主人 TG 私聊文字；群聊及后台任务保持原线路。";
+    notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 支持主人私聊及已配置大小群的文字回复；各开关独立，图片和后台任务保留原线路。";
     area.append(el("p",p?(p.enabled?(state.policy_valid?(selectedReady?"已保存固定线路":"已保存固定线路准备策略"):"旧授权已失效，策略不可用"):"已暂停共享策略"):"尚未设置共享策略"));
     if(state.live_execution===true){
       const receipt=state.current_receipt;
@@ -172,7 +184,7 @@
         data[key]=n;
       }
       if(data.daily<data.hourly){advanced.open=true;inputs.daily.focus();status("每24小时次数不能小于每小时次数。");return;}
-      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+(ready&&(m.kind!=="sdk"||state.sdk_ready)?" 下一条符合条件的TG私聊可使用此线路；保存本身不会发送推理请求。":" 目前仅保存准备配置，不会发送推理请求。"));
+      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+(ready&&(m.kind!=="sdk"||state.sdk_ready)?" 已开启共享的下一条符合条件的TG文字回复可使用此线路；保存本身不会发送推理请求。":" 目前仅保存准备配置，不会发送推理请求。"));
     },true,!rows.length));
     if(p&&p.enabled)buttons.append(action("暂停共享策略",()=>save({action:"pause",actor,revision:p.revision},"暂停 "+names[actor]+" 的共享策略？未发出的共享请求会停止；TG不会自动恢复旧线路，不会切换家庭模型。")));
     area.append(buttons);
@@ -184,7 +196,7 @@
     if(!rows.length)area.append(el("p","还没有共享调用记录。","muted"));
     rows.forEach(r=>area.append(el("div",[new Date(r.admitted_at*1000).toLocaleString(),r.model_key,outcomes[r.status]||"未知",r.kind==="sdk"?(r.input_bytes+" bytes · "+(r.reported_usage?"报告用量 "+r.reported_usage.inputTokens+" 输入 / "+r.reported_usage.outputTokens+" 输出 Token":"报告用量未知")):r.input_bytes+" bytes / "+r.output_tokens+" 请求输出上限"].join(" · "),"usage")));
   }
-  function render(){renderPolicy();renderPrivate();renderModels();renderUsage();lock();}
+  function render(){renderPolicy();renderPrivate();renderGroup();renderModels();renderUsage();lock();}
   $("actors").querySelectorAll("button").forEach(button=>button.onclick=()=>{
     if(busy||actor===button.dataset.actor)return;
     actor=button.dataset.actor;

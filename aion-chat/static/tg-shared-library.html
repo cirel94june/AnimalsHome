@@ -11,7 +11,7 @@
 <header><a href="/model-market">‹ 口粮超市</a><button type="button" id="refresh">刷新</button></header>
 <h1>TG 共享口粮管理</h1>
 <p class="intro">一份家庭粮仓，三只动物各自选粮。不会更改家里聊天模型。</p>
-<p class="notice" id="runtime-notice">正在读取共享状态。保存配置不会发送推理请求。首版仅支持主人 TG 私聊文字。</p>
+<p class="notice" id="runtime-notice">正在读取共享状态。保存配置不会发送推理请求。支持主人私聊及已配置大小群的文字回复。</p>
 <nav aria-label="动物" id="actors">
 <button type="button" data-actor="connor" aria-pressed="true">🦊 狐狸</button>
 <button type="button" data-actor="aion" aria-pressed="false">🐦 小克</button>
@@ -22,6 +22,9 @@
 <section><h2>TG Bot 私聊共享</h2>
 <p class="muted">单独控制当前成员是否在你的一对一 TG 私聊中使用上方固定口粮。群聊、后台任务和其他动物不受影响；关闭后恢复原来的 TG 模型。</p>
 <div id="private-switch"></div></section>
+<section><h2>TG 群聊共享</h2>
+<p class="muted">开启后，已配置的小群和大群内的文字回复使用同一固定口粮和限额；其他群、图片、后台任务保持原线路。群聊成员触发的回复也会消耗共享额度，不改变原有发言规则和记忆范围。</p>
+<div id="group-switch"></div></section>
 <section><h2>其他可共享口粮</h2>
 <p class="muted">当前固定口粮会单独显示。其他线路默认收起，展开后按供应商／分组查看；授权不等于选择。</p>
 <div id="current-model"></div>

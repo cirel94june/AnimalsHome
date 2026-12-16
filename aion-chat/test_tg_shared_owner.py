@@ -70,7 +70,7 @@ def give(client):
 def test_owner_gets_page_and_inventory_without_database_creation(client):
     page=client.get("/tg-shared-library",headers=headers())
     assert page.status_code==200
-    assert "正在读取共享状态" in page.text and "首版仅支持主人 TG 私聊文字" in page.text
+    assert "正在读取共享状态" in page.text and "支持主人私聊及已配置大小群的文字回复" in page.text
     assert 'id="private-switch"' in page.text and '<details id="other-models">' in page.text
     assert page.headers["cache-control"]=="no-store"
     data=read(client)
@@ -213,3 +213,23 @@ def test_owner_private_toggle_is_visible_default_off_and_requires_live_policy(cl
     disabled=owner_post("private_toggle",enabled=False,revision=data["private_revision"])
     assert disabled.status_code==200,disabled.text
     assert read(client,actor)["private_enabled"] is False
+
+def test_group_toggle_independent_of_private_and_other_actors(client,monkeypatch):
+    from test_tg_shared_bot import KEY,OUTING,OWNER
+    for k,v in {"AIONSHOME_TG_SHARED_ENABLE_AION":"1","AIONSHOME_TG_SHARED_KEY_AION":KEY,
+                "AIONSHOME_OUTING_KEY_AION":OUTING,"AIONSHOME_TG_SHARED_OWNER_ID":OWNER}.items():
+        monkeypatch.setenv(k,v)
+    data=read(client)
+    assert not data["group_enabled"] and data["group_revision"]==""
+    assert post(client,"group_toggle",enabled=True,revision="").status_code==409
+    grant=give(client)
+    assert post(client,"policy",model_key="model-a",grant_revision=grant,revision="",
+                hourly=4,daily=20,input_bytes=4096,output_tokens=200).status_code==200
+    assert post(client,"group_toggle",enabled=True,revision="").status_code==200
+    data=read(client)
+    assert data["group_enabled"] and not data["private_enabled"]
+    assert not read(client,"ai3")["group_enabled"]
+    assert post(client,"group_toggle",enabled=False,revision="").status_code==409
+    assert post(client,"group_toggle",enabled=False,revision=data["group_revision"]).status_code==200
+    assert not read(client)["group_enabled"]
+    assert budget_mod.recent("aion")==[]

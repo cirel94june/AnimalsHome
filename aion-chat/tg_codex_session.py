@@ -125,7 +125,7 @@ class Sessions:
 
     def begin(self, *, actor, chat_kind, scope, account_binding, model,
               route_revision, fixed_context, messages):
-        if actor!="connor" or chat_kind!="private":
+        if actor!="connor" or chat_kind not in ("private","small_group","big_group"):
             raise Refused("scope_not_supported")
         if not _opaque(scope) or not _opaque(account_binding):
             raise Refused("invalid_scope")
@@ -138,7 +138,7 @@ class Sessions:
         old=self._states.pop(scope,None)
         self._active.pop(scope,None)
         rows=_transcript(messages)
-        fingerprint=_digest(["tg-private-v1",actor,scope,account_binding,model,route_revision,fixed_context])
+        fingerprint=_digest(["tg-private-v1" if chat_kind=="private" else "tg-group-v1:"+chat_kind,actor,scope,account_binding,model,route_revision,fixed_context])
         hashes=tuple(_digest(x) for x in rows)
         prompt=_wire(fixed_context,rows)
         generation=object()

@@ -29,6 +29,7 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
             if(["policy","sdk_policy"].includes(d.action)){s.policy={...d,revision:"policy-rev",enabled:1,...(d.action==="sdk_policy"?{kind:"sdk",output_tokens:null}:{})};s.policy_valid=true;}
             if(d.action==="pause"){s.policy.enabled=0;s.policy.revision="paused-rev";}
             if(d.action==="private_toggle"){s.private_enabled=d.enabled;s.private_revision="private-rev";}
+            if(d.action==="group_toggle"){s.group_enabled=d.enabled;s.group_revision="group-rev";}
             if(d.action==="revoke"){m.status="not_granted";m.revision="revoked";s.policy_valid=false;}
             return {ok:true,json:async()=>({ok:true,live_execution:false})};
           }
@@ -163,5 +164,15 @@ def test_owner_mobile_grant_policy_pause_and_actor_isolation():
         page.get_by_role("button",name="关闭 TG 私聊共享").click()
         page.get_by_role("button",name="开启 TG 私聊共享").wait_for()
         assert page.evaluate("window.posts.at(-1).enabled===false")
+        assert page.get_by_role("button",name="开启 TG 群聊共享").is_enabled()
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="开启 TG 群聊共享").click()
+        page.get_by_role("button",name="关闭 TG 群聊共享").wait_for()
+        assert page.get_by_role("button",name="开启 TG 私聊共享").is_enabled()
+        assert page.evaluate("window.posts.at(-1).actor")=="ai3"
+        assert page.evaluate("window.posts.at(-1).action")=="group_toggle"
+        page.once("dialog",lambda d:d.accept())
+        page.get_by_role("button",name="关闭 TG 群聊共享").click()
+        page.get_by_role("button",name="开启 TG 群聊共享").wait_for()
         assert not errors,errors
         browser.close()

@@ -133,3 +133,30 @@ def test_status_endpoint_is_authenticated_and_private_switch_defaults_off(client
     denied=client.post(API,json=payload(),headers=headers())
     assert denied.status_code==403 and denied.json()["detail"]=="private_disabled"
     assert client.post("/api/outing/tg-shared-status",json={},headers={}).status_code==403
+
+def test_group_scope_is_explicit_separate_and_same_budget(client,monkeypatch,fixture):
+    calls=mock_relay(monkeypatch,fixture)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    small=payload(chat_kind="small_group",chat_id="-1234",sender_id="2345")
+    big=payload(chat_kind="big_group",chat_id="-5678",sender_id="3456")
+    endpoint="/api/outing/tg-shared-status"
+    for kind in ("small_group","big_group"):
+        assert client.post(endpoint,json={"chat_kind":kind},headers=headers()).json()=={"ok":True,"group_enabled":False}
+    assert post(client,small).json()["detail"]=="group_disabled"
+    lib.set_private_enabled("aion",True,"")
+    assert post(client,small).json()["detail"]=="group_disabled"
+    setup()
+    rev=lib.set_group_enabled("aion",True,"")
+    assert client.post(endpoint,json={"chat_kind":"big_group"},headers=headers()).json()=={"ok":True,"group_enabled":True}
+    assert post(client,small).status_code==200
+    # Same message in the same group under a different classification is not billed twice.
+    assert post(client,{**small,"chat_kind":"big_group"}).json()["detail"]=="duplicate_request"
+    assert post(client,big).status_code==200
+    assert len(calls)==2
+    assert {r["request_id"] for r in b.recent("aion")}=={"tg-group:-1234:5678","tg-group:-5678:5678"}
+    for change in ({"chat_id":"1234"},{"sender_id":"-99"},{"message_id":"0"},{"chat_kind":"public_group"}):
+        assert post(client,{**small,**change}).status_code==403
+    lib.set_group_enabled("aion",False,rev)
+    assert post(client,{**big,"message_id":"5679"}).json()["detail"]=="group_disabled"
+    assert lib.private_setting("aion")["enabled"] is True
+    assert len(calls)==2

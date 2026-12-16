@@ -33,14 +33,14 @@ class Completed:
 
 async def execute(actor,request_id,key,grant_revision,policy_revision,*,
                   scope,fixed_context,messages,get_context,registry,supervisor,
-                  dispatch_allowed):
+                  dispatch_allowed,chat_kind="private"):
     if (actor!="connor" or not isinstance(registry,sessions.Sessions)
             or not isinstance(supervisor,supervisor_module.Supervisor)
             or not callable(dispatch_allowed) or dispatch_allowed() is not True):
         raise b.Refused("sdk_disabled")
     with b.execution_lease(actor) as lease:
         auth=budget._authorize(get_context)(actor,key,grant_revision)
-        plan=registry.begin(actor=actor,chat_kind="private",scope=scope,
+        plan=registry.begin(actor=actor,chat_kind=chat_kind,scope=scope,
                     account_binding=auth.snapshot["account_binding"],
                     model=auth.snapshot["model"],route_revision=grant_revision+":"+policy_revision,
                     fixed_context=fixed_context,messages=messages)
