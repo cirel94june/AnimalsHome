@@ -3,44 +3,28 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>模型行情大厅</title>
+<title>鸡粮超市</title>
 <link rel="stylesheet" href="/static/common.css">
-<link rel="stylesheet" href="/static/model-market.css">
+<link rel="stylesheet" href="/static/model-market.css?v=compare-20261216">
 </head>
 <body>
 <div class="sub-page market-page">
   <header class="top-bar">
     <a class="back-btn" href="/" aria-label="返回桌面">‹</a>
-    <h2>模型行情大厅</h2>
+    <h2>鸡粮超市</h2>
     <button class="market-refresh" id="refreshButton" type="button">刷新报价</button>
   </header>
   <main class="page-content market-content">
     <section class="market-hero">
-      <div class="market-eyebrow">ANIMALSHOME · FEED MARKET</div>
-      <h1>口粮超市：先看能不能吃，再比哪家划算。</h1>
-      <p><a href="/tg-shared-library">TG 共享口粮管理（主人入口）</a></p>
-      <p>同一模型跨站、跨分组比价。已配置、分组待核实、尚未配置和公开监控状态分开显示；没有真实调用证据时，不冒充“放心吃”。</p>
-      <div class="market-summary" id="marketSummary">
-        <div><strong id="providerCount">—</strong><span>价格来源</span></div>
-        <div><strong id="modelCount">—</strong><span>模型分组报价</span></div>
-        <div><strong id="monitorCount">—</strong><span>实时监控来源</span></div>
-        <div><strong id="updatedAt">读取中</strong><span>最近更新</span></div>
-      </div>
-    </section>
-    <section class="market-provider-section" id="ownFeedOverview">
-      <div class="market-results-heading"><div><h2>我的口粮速览</h2><p>先看家庭已有线路的真实调用结果，再看公开参考价。不会发送新推理请求。</p></div><a href="#ownFeedInventory" class="market-own-settings">管理分组</a></div>
-      <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
-      <div class="market-quick-search" aria-label="搜索我的口粮"><button type="button" data-own-query="gemini">🦜 Gemini</button><button type="button" data-own-query="claude">🐦 Claude</button><button type="button" data-own-query="gpt">🦊 GPT</button><button type="button" data-own-query="">全部</button></div>
-      <label class="market-filter"><span>近期记录筛选</span><select id="ownEvidenceFilter"><option value="all">全部记录</option><option value="observed">有较充分的完成证据</option><option value="attention">需要留意</option><option value="unknown">样本不足或未知</option></select></label>
-      <p class="market-own-note" id="ownEvidenceSummary" role="status">正在读取家庭线路记录…</p>
-      <div id="ownEvidenceRows" class="market-own-evidence"></div>
-      <button id="ownEvidenceMore" type="button" class="market-show-more" hidden>显示更多已保存口粮</button>
-      <p class="market-own-note">依据服务器今天及昨天的结果记录，不是主动探测或成功率保证。完成证据较充分：至少10条结果、完成占比至少90%、最近48小时有结果，且无当前目录异常；其他记录单列。账本请求次数与结果记录可能不是同一批请求，不把差额当成失败。历史不能证明当前 Key、分组、TG 或未来可用性。</p>
+      <div class="market-hero-top"><div><div class="market-eyebrow">ANIMALSHOME · FEED MARKET</div><h1>今天吃哪家？</h1><p>先看自己的调用记录，再比较同型号各组价格。</p></div><a class="market-share-link" href="/tg-shared-library">TG 换粮 ↗</a></div>
+      <nav class="market-jumps" aria-label="快速导航"><a href="#ownFeedOverview">我的口粮</a><a href="#marketQuotes">市场比价</a><a href="#ownFeedInventory">线路管理</a></nav>
+      <details class="market-meta"><summary>数据来源与更新时间</summary><div class="market-summary" id="marketSummary">
+        <div><strong id="providerCount">—</strong><span>价格来源</span></div><div><strong id="modelCount">—</strong><span>模型分组报价</span></div><div><strong id="monitorCount">—</strong><span>监控来源</span></div><div><strong id="updatedAt">读取中</strong><span>最近更新</span></div></div></details>
     </section>
     <section class="market-search-panel">
       <label class="market-search">
         <span aria-hidden="true">⌕</span>
-        <input id="modelSearch" type="search" value="opus-4-6" placeholder="搜模型，例如 gemini、gemini 4、opus-4-6" autocomplete="off">
+        <input id="modelSearch" type="search" value="" placeholder="搜模型、站点或分组，例如 opus-4-6" autocomplete="off">
         <button id="clearSearch" type="button" aria-label="清空搜索">×</button>
       </label>
       <div class="market-quick-search" aria-label="快捷搜索">
@@ -51,55 +35,72 @@
         <button type="button" data-query="gemini">Gemini 全系列</button>
         <button type="button" data-query="gemini-4">Gemini 4</button>
       </div>
-      <div class="market-comparison">
+      <div class="market-primary-filters">
+        <label class="market-filter market-model-choice"><span>精确型号</span><select id="exactModel"><option value="">全部匹配型号</option></select></label>
+        <label class="market-filter"><span>比较方式</span><select id="comparisonMode"><option value="plain">统一用量 · 不计缓存</option><option value="cached" disabled>参考家庭缓存结构</option></select></label>
+        <label class="market-filter"><span>价格口径</span><select id="currencyFilter"><option value="cny">人民币参考价</option><option value="nominal">名义美元额度价</option></select></label>
+      </div>
+      <details class="market-comparison"><summary>100次参考费用怎么算？</summary>
         <strong>同样聊100次，要花多少钱？</strong>
         <p id="comparisonProfile">正在读取家庭聊天用量…</p>
-        <label class="market-filter"><span>比较方式</span><select id="comparisonMode"><option value="plain">统一用量 · 不计缓存</option><option value="cached" disabled>参考家庭缓存结构</option></select></label>
         <p>100次模型请求不一定等于100轮聊天；不包含图片、音频等额外计费。公开报价并非个人成交价。</p>
-      </div>
-      <div class="market-filters">
+      </details>
+      <details id="advancedFilters" class="market-advanced"><summary>更多筛选与排序</summary><div class="market-filters">
         <label class="market-filter"><span>中转站</span><select id="providerFilter"><option value="all">全部站点</option></select></label>
         <label class="market-filter"><span>报价分组</span><select id="groupFilter"><option value="all">全部分组</option></select></label>
         <label class="market-filter"><span>计费方式</span><select id="billingFilter"><option value="all">全部方式</option><option value="token">按量计费</option><option value="request">按次计费</option></select></label>
         <label class="market-filter"><span>站方监控状态</span><select id="statusFilter"><option value="all">全部状态</option><option value="healthy">正常</option><option value="warning">波动</option><option value="error">异常</option><option value="unknown">未知／未匹配监控</option></select></label>
-        <label class="market-filter"><span>价格口径</span><select id="currencyFilter"><option value="cny">人民币充值参考价</option><option value="nominal">名义美元额度价</option></select></label>
         <label class="market-filter"><span>按价格排序</span><select id="priceSort"><option value="comparison-asc">100次口粮费：低到高</option><option value="comparison-desc">100次口粮费：高到低</option><option value="input-asc">输入：低到高</option><option value="input-desc">输入：高到低</option><option value="output-asc">输出：低到高</option><option value="output-desc">输出：高到低</option><option value="cache_read-asc">缓存读：低到高</option><option value="cache_read-desc">缓存读：高到低</option><option value="cache_write-asc">缓存写：低到高</option><option value="cache_write-desc">缓存写：高到低</option><option value="request-asc">每次：低到高</option><option value="request-desc">每次：高到低</option></select></label>
         <label class="market-filter"><span id="priceCapLabel">100次口粮费最高不超过（选定币种）</span><input id="maxPrice" type="number" min="0" step="any" inputmode="decimal" placeholder="不限"></label>
         <label class="market-own-filter"><input id="onlyConfigured" type="checkbox"><span>只看有本机同名线路的报价（不代表已用该组）</span></label>
         <label class="market-own-filter"><input id="onlyRegistered" type="checkbox"><span>只看我已登记对应的分组</span></label>
       </div>
-      <button id="resetFilters" class="market-declare" type="button">清除筛选（保留搜索词）</button>
+      <button id="resetFilters" class="market-declare" type="button">清除筛选（保留搜索词）</button></details>
     </section>
-    <section class="market-results-section">
+    <section class="market-provider-section" id="ownFeedOverview">
+      <div class="market-results-heading"><div><h2>我的口粮</h2><p>真实结果记录 · 已登记分组参考价</p></div><a href="#ownFeedInventory" class="market-own-settings">管理分组</a></div>
+      <div class="market-primary-filters"><label class="market-filter"><span>我的口粮排序</span><select id="ownSort"><option value="evidence">近期完成证据优先</option><option value="price">100次费用从低到高</option><option value="usage">近期调用次数从高到低</option></select></label><label class="market-filter"><span>近期记录筛选</span><select id="ownEvidenceFilter"><option value="all">全部记录</option><option value="observed">有较充分的完成证据</option><option value="attention">需要留意</option><option value="unknown">样本不足或未知</option></select></label></div>
+      <p class="market-own-note" id="ownEvidenceSummary" role="status">正在读取家庭线路记录…</p>
+      <div id="ownEvidenceRows" class="market-own-evidence"></div>
+      <button id="ownEvidenceMore" type="button" class="market-show-more" hidden>显示更多已保存口粮</button>
+      <details class="market-meta"><summary>状态判断依据</summary><p class="market-own-note">近两天至少10条结果、完成占比≥90%、48小时内有结果且无目录异常，显示近期完成证据较充分。历史不保证当前 Key 或分组可用；用量账本与结果记录分别统计。</p></details>
+    </section>
+    <section class="market-results-section" id="marketQuotes">
       <div class="market-results-heading">
         <div><h2>口粮比价结果</h2><p id="resultCaption">正在读取公开价格目录…</p></div>
         <span class="market-result-count" id="resultCount">—</span>
       </div>
       <div id="marketError" class="market-error" hidden></div>
-      <div class="market-discovery">
-        <strong>供应商搜索总览</strong>
-        <p id="discoverySummary"></p>
-        <div id="discoveryProviders" class="market-discovery-providers"></div>
-        <p>点击站点查看全部匹配记录。正常仅指当前公开监控，非本 Key 实测；未见监控不等于不可用。</p>
-      </div>
-      <details class="market-discovery" id="catalogHistoryPanel">
-        <summary><strong>近期公开目录变动</strong> <span id="catalogHistoryCount"></span></summary>
-        <p>比较两次成功读取的目录；本次未列出不等于确定下架。初次读取只建立基线。随上方搜索词和供应商筛选，最多展示近期500条记录中的匹配项。</p>
-        <div id="catalogHistoryEvents" class="market-own-routes"></div>
-      </details>
+      <p id="comparisonHint" class="market-own-note">选择精确型号可避免把不同模型的价格混在一起。</p>
+      <div id="quoteComparison" class="market-compare" aria-live="polite"></div>
+      <details id="quoteDetails" class="market-details"><summary>完整报价与分组登记</summary>
       <div id="marketResults" class="market-results">
         <div class="market-loading"><span class="market-spinner"></span>正在读取公开价格目录…</div>
       </div>
+      </details>
       <button id="showMore" class="market-show-more" type="button" hidden>显示更多</button>
       <div id="marketEmpty" class="market-empty" hidden>
         <div class="market-empty-icon">⌕</div>
         <strong>没有找到匹配的模型</strong>
         <span>试试 gemini、opus、sonnet 或 gpt；也可以清除筛选，查看全部目录记录。</span>
       </div>
+      <details class="market-discovery" id="supplierOverview">
+        <summary><strong>供应商搜索总览</strong></summary>
+        <p id="discoverySummary"></p>
+        <div id="discoveryProviders" class="market-discovery-providers"></div>
+        <p>点击站点查看全部匹配记录。正常仅指当前公开监控，非本 Key 实测；未见监控不等于不可用。</p>
+      </details>
+      <details class="market-discovery" id="catalogHistoryPanel">
+        <summary><strong>近期公开目录变动</strong> <span id="catalogHistoryCount"></span></summary>
+        <p>比较两次成功读取的目录；本次未列出不等于确定下架。初次读取只建立基线。随上方搜索词和供应商筛选，最多展示近期500条记录中的匹配项。</p>
+        <div id="catalogHistoryEvents" class="market-own-routes"></div>
+      </details>
     </section>
     <section class="market-provider-section" id="ownFeedInventory">
       <div class="market-results-heading"><div><h2>我的口粮 · 供应商与分组</h2><p>同一保存地址下管理独立分组；每组保留自己的 Key 和模型。实际分组、参考价及近期调用放在一起。</p><a href="/settings" class="market-own-settings">前往设置：新增分组／编辑模型</a></div><span class="market-result-count" id="ownFeedCount">—</span></div>
-      <p class="market-own-note">与上方「我的口粮速览」共用搜索条件。</p>
+      <label class="market-filter"><span>搜索我的线路或模型</span><input id="ownFeedSearch" type="search" placeholder="例如 gemini" autocomplete="off"></label>
+      <div class="market-quick-search" aria-label="搜索我的口粮"><button type="button" data-own-query="gemini">🦜 Gemini</button><button type="button" data-own-query="claude">🐦 Claude</button><button type="button" data-own-query="gpt">🦊 GPT</button><button type="button" data-own-query="">全部</button></div>
+      <p class="market-own-note">与上方模型搜索同步；这里只做目录核验与分组登记。</p>
       <button id="ownCheckBatch" class="market-declare" type="button" disabled>核验搜索命中的线路目录</button>
       <p id="ownCheckStatus" class="market-own-note" role="status"></p>
       <div id="ownFeedRoutes" class="market-own-routes"></div>
@@ -124,6 +125,6 @@
   </main>
 </div>
 <script src="/static/common.js"></script>
-<script src="/static/model-market.js"></script>
+<script src="/static/model-market.js?v=compare-20261216"></script>
 </body>
 </html>

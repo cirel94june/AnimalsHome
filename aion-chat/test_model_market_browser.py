@@ -36,6 +36,7 @@ def test_market_page_search_and_configured_filter():
         page.add_style_tag(content=css)
         page.evaluate("""window.fetch = async () => ({ok:true,status:200,json:async()=> (FIXTURE)});""".replace("FIXTURE",__import__("json").dumps(fixture,ensure_ascii=False)))
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         page.locator(".market-card").first.wait_for()
         assert page.locator(".market-card").count()==2
         assert page.locator("#providerCount").inner_text() == "2/2"
@@ -184,8 +185,9 @@ def test_market_group_declaration_actions():
             };
         }""", fixture)
         page.add_script_tag(content=js)
-        cheap = page.get_by_text("cheap", exact=True).locator("xpath=ancestor::article")
-        standard = page.get_by_text("standard", exact=True).locator("xpath=ancestor::article")
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
+        cheap = page.locator(".market-card").filter(has=page.get_by_text("cheap", exact=True))
+        standard = page.locator(".market-card").filter(has=page.get_by_text("standard", exact=True))
         choose = cheap.get_by_label("实际使用的分组")
         save = cheap.get_by_role("button", name="保存所选分组")
         choose.wait_for()
@@ -280,6 +282,7 @@ def test_market_directory_check_requires_confirmation():
             };
         }""",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         b=page.get_by_role("button",name="核验本 Key 模型目录")
         b.wait_for()
         assert page.evaluate("window.checks.length")==0
@@ -345,6 +348,7 @@ def test_market_route_group_selection_is_independent_of_cheapest_card():
             };
         }""",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         cheap=page.locator(".market-card").first
         cheap.wait_for()
         assert "Claude-特惠" in cheap.inner_text()
@@ -398,11 +402,12 @@ def test_gemini_discovery_shows_all_suppliers_beyond_first_page_and_own_inventor
         page.add_style_tag(content=css)
         page.evaluate("fixture => {window.fetch=async()=>({ok:true,status:200,json:async()=>fixture});}",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         page.get_by_role("button",name="Gemini 全系列").click()
-        page.wait_for_function("document.querySelectorAll('.market-card').length===80")
+        page.wait_for_function("document.querySelectorAll('.market-card').length===20")
         assert "搜索命中 3 家 · 92 条目录记录" in page.locator("#discoverySummary").inner_text()
         assert "1 家有公开正常记录" in page.locator("#discoverySummary").inner_text()
-        assert "当前显示 80 / 92" in page.locator("#resultCaption").inner_text()
+        assert "当前显示 20 / 92" in page.locator("#resultCaption").inner_text()
         assert page.locator(".market-card").filter(has_text="gemini-4-neon").count()==0
         page.locator('[data-discovery-provider="B"]').click()
         assert page.locator(".market-card").count()==1
@@ -459,6 +464,7 @@ def test_inventory_batch_checks_only_search_matches_once_after_confirmation():
             };
         }""",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         page.locator("#ownFeedSearch").fill("gemini")
         b=page.locator("#ownCheckBatch")
         page.wait_for_function("!document.getElementById('ownCheckBatch').disabled")
@@ -524,6 +530,7 @@ def test_supplier_inventory_group_prices_and_catalog_history_on_mobile():
             };
         }""",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         page.locator(".market-own-supplier").wait_for()
         assert page.locator(".market-own-supplier").count()==1
         assert page.locator(".market-own-endpoint").count()==2
@@ -620,6 +627,7 @@ def test_reported_performance_without_sample_count_is_not_healthy():
         page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js"></script>',''))
         page.evaluate("fixture=>{window.catalog=fixture;window.fetch=async()=>({ok:true,status:200,json:async()=>structuredClone(window.catalog)});}",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         page.locator("#modelSearch").fill("gemini")
         page.locator(".market-card").wait_for(timeout=5000)
         assert "站方报告 100%（样本数未知，不计为正常）" in page.locator(".market-card").inner_text()
@@ -675,6 +683,7 @@ def test_own_evidence_overview_distinguishes_outcomes_directory_and_stale_on_mob
             };
         }""",fixture)
         page.add_script_tag(content=js)
+        page.evaluate("document.querySelectorAll('#advancedFilters,#quoteDetails,#supplierOverview,.market-meta,.market-comparison').forEach(e=>e.open=true)")
         page.locator("#ownEvidenceRows article").first.wait_for()
         assert page.locator("#ownEvidenceRows [data-evidence=observed]").count()==2
         page.locator("[data-own-query=gemini]").click()
@@ -696,4 +705,73 @@ def test_own_evidence_overview_distinguishes_outcomes_directory_and_stale_on_mob
         page.get_by_text("家庭记录尚未刷新，暂不提供近期判断。",exact=True).wait_for()
         assert page.locator("#ownEvidenceRows article").count()==0
         assert not errors,errors
+        browser.close()
+
+
+def test_comparison_first_exact_model_and_evidence():
+    import json
+    html=(ROOT/"static/model-market.html").read_text()
+    css=(ROOT/"static/common.css").read_text()+(ROOT/"static/model-market.css").read_text()
+    js=(ROOT/"static/model-market.js").read_text()
+    now=1797397000
+    base={"provider_id":"p","provider":"示例站","model_name":"claude-opus-4-6",
+          "pricing_available":True,"quota_type":0,"protocols":[],"group_ratio":1,
+          "price_quote":{"cny":{"input":1,"output":5,"cache_read":.1}},
+          "comparison_quote":{"cny":{"plain":1.25}}}
+    own={"route_id":"saved","route_name":"我的标准线","provider_id":"p","provider":"示例站",
+         "models":[{"model_name":"claude-opus-4-6","model_key":"opus","group":"标准",
+                    "group_status":"owner_declared","group_price_status":"quoted",
+                    "group_quote":{"quota_type":0,"price_quote":{"cny":{"input":4,"output":20}},"comparison_quote":{"cny":{"plain":5}}},
+                    "recent_activity":{"completed":19,"failed":1,"interrupted":0,"requests":25,"last_seen":now-60}}]}
+    route={"route_id":"saved","route_name":"我的标准线","model_key":"opus","group_association":{"status":"owner_declared","group":"标准"}}
+    fixture={"generated_at":now,"providers":[{"id":"p","name":"示例站","status":"ok","monitor_status":"ok"}],
+             "models":[{**base,"id":"cheap","group":"特惠","configured":True,"configured_routes":[{**route,"group_association":{"status":"declared_elsewhere","group":"标准"}}],
+                        "monitor":{"status":"healthy","success_rate":99,"total_requests":100}},
+                       {**base,"id":"std","group":"标准","configured":True,"configured_routes":[route],
+                        "comparison_quote":{"cny":{"plain":5}}},
+                       {**base,"id":"other","model_name":"[MAX]claude-opus-4-6","group":"其他型号"},
+                       {**base,"id":"unknown","group":"积分","price_quote":{"nominal":{"input":0.01}},"comparison_quote":{}}],
+             "own_routes":[own]}
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage"])
+        for width,height in [(390,844),(1440,900)]:
+            for theme in ("light","dark"):
+                page=browser.new_page(viewport={"width":width,"height":height})
+                errors=[]
+                page.on("pageerror",lambda e:errors.append(str(e)))
+                page.set_content(html.replace('<link rel="stylesheet" href="/static/common.css">','').replace('<link rel="stylesheet" href="/static/model-market.css?v=compare-20261216">','').replace('<script src="/static/common.js"></script>','').replace('<script src="/static/model-market.js?v=compare-20261216"></script>',''))
+                page.add_style_tag(content=css)
+                page.evaluate("(theme)=>document.documentElement.dataset.theme=theme",theme)
+                page.evaluate("""fixture=>{window.fail=false;window.calls=[];window.fetch=async(url,opts={})=>{window.calls.push(url);return window.fail?{ok:false,status:503}:{ok:true,json:async()=>fixture}}}""",fixture)
+                page.add_script_tag(content=js)
+                page.locator(".market-compare-row").first.wait_for()
+                assert not page.locator("#quoteDetails").evaluate("(e)=>e.open")
+                assert not page.locator("#advancedFilters").evaluate("(e)=>e.open")
+                assert page.locator(".market-compare-row").count()==4
+                page.locator("#modelSearch").fill("opus-4-6")
+                page.locator("#exactModel").select_option("claude-opus-4-6")
+                assert page.locator(".market-compare-row").count()==3
+                assert page.locator("#ownFeedSearch").input_value()=="opus-4-6"
+                cheap=page.locator(".market-compare-row").filter(has=page.get_by_text("特惠",exact=True))
+                std=page.locator(".market-compare-row").filter(has=page.get_by_text("标准",exact=True))
+                unknown=page.locator(".market-compare-row").filter(has=page.get_by_text("积分",exact=True))
+                assert "同名线路 · 分组未确认" in cheap.inner_text() and "公开正常" in cheap.inner_text()
+                assert "近期完成较稳定" in std.inner_text() and "95% · 19/20 完成" in std.inner_text()
+                assert "未知" in unknown.inner_text() and "¥0.01" not in unknown.inner_text()
+                assert "¥5" in page.locator("#ownEvidenceRows").inner_text()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.locator("#marketQuotes").scroll_into_view_if_needed()
+                page.screenshot(path=str(ROOT.parent.parent/f"compare-preview-{width}-{theme}.png"))
+                cheap.get_by_role("button",name="详情").click()
+                assert page.locator("#quoteDetails").evaluate("(e)=>e.open")
+                page.locator("#currencyFilter").select_option("nominal")
+                assert "未知" in std.locator(".market-compare-cost").inner_text()
+                page.evaluate("window.fail=true")
+                page.locator("#refreshButton").click()
+                page.get_by_text("家庭记录尚未刷新，暂不提供近期判断。",exact=True).wait_for()
+                assert "报价未刷新" in page.locator("#comparisonHint").inner_text()
+                assert not page.locator(".market-compare-state .positive").count()
+                assert page.evaluate("window.calls.every(x=>x==='/api/model-market/catalog'||x==='/api/model-market/refresh')")
+                assert not errors,errors
+                page.close()
         browser.close()
