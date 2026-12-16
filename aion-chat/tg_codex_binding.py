@@ -36,6 +36,16 @@ def private_scope(secret, *, actor, chat_kind, paired_owner_id, sender_id, chat_
     return _mac(secret,"tg-codex-private-v1",[actor,paired_owner_id,chat_id])
 
 
+def group_scope(secret, *, actor, chat_kind, paired_owner_id, sender_id, chat_id):
+    """Only from an authenticated configured-group update and owner gate."""
+    if actor!="connor" or chat_kind not in ("small_group","big_group"):
+        raise Refused("scope_not_supported")
+    if (any(type(x) is not int or not 0<x<2**63 for x in (paired_owner_id,sender_id))
+            or type(chat_id) is not int or not -2**63<chat_id<0):
+        raise Refused("group_scope_required")
+    return _mac(secret,"tg-codex-group-v1",[actor,paired_owner_id,chat_kind,chat_id])
+
+
 def _account(document):
     if not isinstance(document,dict) or document.get("auth_mode")!="chatgpt":
         raise Refused("subscription_login_required")

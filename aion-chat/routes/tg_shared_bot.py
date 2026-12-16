@@ -29,6 +29,8 @@ router=APIRouter()
 HEADERS={"Cache-Control":"no-store"}
 MAX_BODY=512*1024
 ID=re.compile(r"[1-9][0-9]{0,18}",re.ASCII)
+GROUP_ID=re.compile(r"-[1-9][0-9]{0,18}",re.ASCII)
+GROUP_KINDS=("small_group","big_group")
 
 
 def enabled(actor):
@@ -121,7 +123,16 @@ def private_enabled(actor):
     return library.private_setting(actor)["enabled"]
 
 
-def _check_owner(data):
+def _check_scope(data):
+    # Authenticated Bot attests an existing configured group; its own
+    # private/public context boundary is unchanged. Owner opts in separately.
+    if data["chat_kind"] in GROUP_KINDS:
+        cid=data["chat_id"]
+        if (not isinstance(cid,str) or not GROUP_ID.fullmatch(cid) or int(cid)<=-2**63
+                or not _id(data["sender_id"]) or not _id(data["message_id"])):
+            raise HTTPException(403,"group_scope_required")
+        return
+
     owner=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID","")
     if (not _id(owner) or data["chat_kind"]!="private"
             or not _id(data["chat_id"]) or not _id(data["sender_id"])
@@ -137,18 +148,19 @@ async def status(request:Request):
         raise HTTPException(400,"invalid_payload")
     try:
         body=await read_body_limited(request,1024)
-        if body not in (b"",b"{}"):
+        data=json.loads(body or b"{}")
+        if data!={} and (not isinstance(data,dict) or set(data)!={"chat_kind"} or data["chat_kind"] not in GROUP_KINDS):
             raise ValueError()
     except (ValueError,UnicodeError):
         raise HTTPException(400,"invalid_payload") from None
+    if data:
+        return JSONResponse({"ok":True,"group_enabled":library.group_setting(actor)["enabled"]},headers=HEADERS)
     return JSONResponse({"ok":True,"private_enabled":private_enabled(actor)},headers=HEADERS)
 
 
 @router.post("/api/outing/tg-shared-execute")
 async def execute(request:Request):
     actor=await _bot(request)
-    if not library.private_setting(actor)["enabled"]:
-        raise HTTPException(403,"private_disabled")
     if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
         raise HTTPException(400,"invalid_payload")
     try:
@@ -157,19 +169,22 @@ async def execute(request:Request):
         raise HTTPException(400,"invalid_payload") from None
     if not isinstance(data,dict) or set(data)!={"chat_kind","chat_id","sender_id","message_id","messages"}:
         raise HTTPException(400,"invalid_payload")
-    _check_owner(data)
-    # Stable ID across network retries, route changes and restarts. Not a
-    # caller-selected request UUID. One attempt per private Telegram update.
-    request_id="tg-private:"+data["chat_id"]+":"+data["message_id"]
+    _check_scope(data)
+    group=data["chat_kind"] in GROUP_KINDS
+    def scope_enabled():
+        return library.group_setting(actor)["enabled"] if group else private_enabled(actor)
+    if not scope_enabled():
+        raise HTTPException(403,"group_disabled" if group else "private_disabled")
+    request_id=("tg-group:" if group else "tg-private:")+data["chat_id"]+":"+data["message_id"]
     try:
         p=_policy(actor)
         if p["output_tokens"]==0:
             result=await sdk_gateway.execute(actor,request_id,p,data,
-                    dispatch_allowed=lambda:configuration_state(actor)=="ready" and private_enabled(actor))
+                    dispatch_allowed=lambda:configuration_state(actor)=="ready" and scope_enabled())
         else:
             result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],
                         p["revision"],data["messages"],output_tokens=p["output_tokens"],
-                        dispatch_allowed=lambda:configuration_state(actor)=="ready" and private_enabled(actor))
+                        dispatch_allowed=lambda:configuration_state(actor)=="ready" and scope_enabled())
     except budget.Refused as error:
         raise HTTPException(429 if error.code in ("rate_limit","actor_busy","global_busy") else 409,error.code) from None
     except executor.ExecutionError as error:

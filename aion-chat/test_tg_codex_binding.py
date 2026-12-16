@@ -47,3 +47,13 @@ def test_account_and_secret_change_binding():
     with pytest.raises(b.Refused):
         b.account_binding(b"short",auth(),auth())
     assert b.account_binding(SECRET,auth(),auth())!=b.account_binding(b"t"*32,auth(),auth())
+
+def test_group_scope_distinct_from_private_and_other_groups():
+    args=dict(actor="connor",paired_owner_id=1234,sender_id=2345,chat_id=-1234,chat_kind="small_group")
+    small=b.group_scope(SECRET,**args)
+    assert small!=scope()
+    assert small!=b.group_scope(SECRET,**{**args,"chat_kind":"big_group"})
+    assert small!=b.group_scope(SECRET,**{**args,"chat_id":-4321})
+    assert small==b.group_scope(SECRET,**{**args,"sender_id":3456})
+    for changes in ({"actor":"aion"},{"chat_id":1234},{"chat_kind":"private"},{"sender_id":-5}):
+        with pytest.raises(b.Refused):b.group_scope(SECRET,**{**args,**changes})

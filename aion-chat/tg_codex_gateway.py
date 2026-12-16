@@ -96,13 +96,14 @@ async def execute(actor,request_id,policy,data,*,dispatch_allowed):
     if not ready(actor) or dispatch_allowed() is not True:
         raise budget.Refused("sdk_disabled")
     owner=int(os.environ["AIONSHOME_TG_SHARED_OWNER_ID"])
-    scope=binding.private_scope(installed.scope_secret,actor=actor,chat_kind=data["chat_kind"],
+    bind=binding.private_scope if data["chat_kind"]=="private" else binding.group_scope
+    scope=bind(installed.scope_secret,actor=actor,chat_kind=data["chat_kind"],
                 paired_owner_id=owner,sender_id=int(data["sender_id"]),chat_id=int(data["chat_id"]))
     fixed,history=_prepare(data["messages"])
     # First release: new thread each request. No trusted TG save/receipt
     # interface exists yet. Never treat a model response as delivery.
     completed=await executor.execute(actor,request_id,policy["model_key"],policy["grant_revision"],
-        policy["revision"],scope=scope,fixed_context=fixed,messages=history,
+        policy["revision"],scope=scope,chat_kind=data["chat_kind"],fixed_context=fixed,messages=history,
         get_context=get_context,registry=sessions.Sessions(),supervisor=installed.supervisor,
         dispatch_allowed=lambda:_installation is installed and ready(actor) and dispatch_allowed() is True)
     return bounded_response(completed.response(),policy["model_key"])
