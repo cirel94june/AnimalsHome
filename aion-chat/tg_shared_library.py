@@ -73,47 +73,58 @@ def set_private_enabled(actor, enabled, expected):
     return revision
 
 
-def group_setting(actor):
-    """Read the explicit owner-controlled TG group-chat gate; default off."""
+GROUP_KINDS = ("small_group", "big_group")
+
+
+def _group_settings(conn, actor):
+    # Read both scopes together. Untouched animals inherit the previous shared switch.
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('group_settings','group_scopes')")}
+    if "group_scopes" in tables:
+        rows = conn.execute("SELECT kind,enabled,revision FROM group_scopes WHERE actor=?", (actor,)).fetchall()
+        if rows:
+            return {r["kind"]: {"enabled": r["enabled"] == 1, "revision": r["revision"]} for r in rows}
+    row = None
+    if "group_settings" in tables:
+        row = conn.execute("SELECT enabled,revision FROM group_settings WHERE actor=?", (actor,)).fetchone()
+    return {kind: {"enabled": bool(row and row["enabled"] == 1),
+                   "revision": row["revision"] if row else ""} for kind in GROUP_KINDS}
+
+
+def group_settings(actor):
     _actor(actor)
     conn = _connect()
     if conn is None:
-        return {"enabled": False, "revision": ""}
+        return {kind: {"enabled": False, "revision": ""} for kind in GROUP_KINDS}
     with closing(conn):
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_settings'"
-        ).fetchone()
-        if not exists:
-            return {"enabled": False, "revision": ""}
-        row = conn.execute(
-            "SELECT enabled,revision FROM group_settings WHERE actor=?", (actor,)
-        ).fetchone()
-        if not row:
-            return {"enabled": False, "revision": ""}
-        return {"enabled": row["enabled"] == 1, "revision": row["revision"]}
+        conn.execute("BEGIN")
+        return _group_settings(conn, actor)
 
 
-def set_group_enabled(actor, enabled, expected):
-    """Owner route only. Compare-and-set a default-off, per-actor feature gate."""
+def set_group_enabled(actor, kind, enabled, expected):
     _actor(actor)
-    if (type(enabled) is not bool or not isinstance(expected, str) or len(expected) > 256):
+    if (kind not in GROUP_KINDS or type(enabled) is not bool
+            or not isinstance(expected, str) or len(expected) > 256):
         raise Refused("群聊共享开关参数不正确")
     with closing(_connect(True)) as conn, conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS group_settings (
-            actor TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
-            revision TEXT NOT NULL, changed_at INTEGER NOT NULL)""")
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT enabled,revision FROM group_settings WHERE actor=?", (actor,)
-        ).fetchone()
-        current = row["revision"] if row else ""
-        if current != expected:
+        conn.execute("""CREATE TABLE IF NOT EXISTS group_scopes (
+            actor TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('small_group','big_group')),
+            enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), revision TEXT NOT NULL,
+            changed_at INTEGER NOT NULL, PRIMARY KEY(actor,kind))""")
+        settings = _group_settings(conn, actor)
+        if settings[kind]["revision"] != expected:
             raise Refused("群聊共享开关已变化，请刷新")
         revision = secrets.token_hex(16)
-        conn.execute(
-            "INSERT OR REPLACE INTO group_settings VALUES (?,?,?,?)",
-            (actor, int(enabled), revision, int(time.time()))
-        )
+        settings[kind] = {"enabled": enabled, "revision": revision}
+        now = int(time.time())
+        for scope, item in settings.items():
+            conn.execute("INSERT OR REPLACE INTO group_scopes VALUES (?,?,?,?,?)",
+                         (actor, scope, int(item["enabled"]), item["revision"], now))
+        # Older releases cannot represent a split. Never re-enable a disabled scope on rollback.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_settings'").fetchone():
+            conn.execute("UPDATE group_settings SET enabled=?,revision=?,changed_at=? WHERE actor=?",
+                         (int(all(s["enabled"] for s in settings.values())), secrets.token_hex(16), now, actor))
     return revision
 
 

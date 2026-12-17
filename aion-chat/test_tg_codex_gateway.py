@@ -136,8 +136,8 @@ def test_codex_group_uses_same_subscription_with_separate_scope(wired,monkeypatc
     monkeypatch.setenv("AIONSHOME_TG_CODEX_ENABLE","1")
     data=payload(chat_kind="small_group",chat_id="-9876",sender_id="4567")
     assert post(c,data).json()["detail"]=="group_disabled"
-    assert action(c,"group_toggle",enabled=True,revision="").status_code==200
-    assert not view(c)["private_enabled"]
+    assert action(c,"small_group_toggle",enabled=True,revision="").status_code==200
+    assert not view(c)["private_enabled"] and not view(c)["big_group_enabled"]
     r=post(c,data)
     assert r.status_code==200,r.text
     assert r.json()["model_key"]=="Codex-Fixture" and marker.read_bytes()==b"idle\n"

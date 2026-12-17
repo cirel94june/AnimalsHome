@@ -220,16 +220,21 @@ def test_group_toggle_independent_of_private_and_other_actors(client,monkeypatch
                 "AIONSHOME_OUTING_KEY_AION":OUTING,"AIONSHOME_TG_SHARED_OWNER_ID":OWNER}.items():
         monkeypatch.setenv(k,v)
     data=read(client)
-    assert not data["group_enabled"] and data["group_revision"]==""
-    assert post(client,"group_toggle",enabled=True,revision="").status_code==409
+    assert not data["small_group_enabled"] and data["small_group_revision"]==""
+    assert post(client,"small_group_toggle",enabled=True,revision="").status_code==409
     grant=give(client)
     assert post(client,"policy",model_key="model-a",grant_revision=grant,revision="",
                 hourly=4,daily=20,input_bytes=4096,output_tokens=200).status_code==200
-    assert post(client,"group_toggle",enabled=True,revision="").status_code==200
+    assert post(client,"small_group_toggle",enabled=True,revision="").status_code==200
     data=read(client)
-    assert data["group_enabled"] and not data["private_enabled"]
-    assert not read(client,"ai3")["group_enabled"]
-    assert post(client,"group_toggle",enabled=False,revision="").status_code==409
-    assert post(client,"group_toggle",enabled=False,revision=data["group_revision"]).status_code==200
-    assert not read(client)["group_enabled"]
+    assert data["small_group_enabled"] and not data["private_enabled"] and not data["big_group_enabled"]
+    assert post(client,"group_toggle",enabled=True,revision="").status_code==400
+    assert post(client,"big_group_toggle",enabled=True,revision="").status_code==200
+    assert post(client,"big_group_toggle",enabled=False,revision="").status_code==409
+    assert not read(client,"ai3")["big_group_enabled"]
+    assert not read(client,"ai3")["small_group_enabled"]
+    assert post(client,"small_group_toggle",enabled=False,revision="").status_code==409
+    assert post(client,"small_group_toggle",enabled=False,revision=data["small_group_revision"]).status_code==200
+    assert not read(client)["small_group_enabled"]
     assert budget_mod.recent("aion")==[]
+    assert read(client)["big_group_enabled"]
