@@ -115,17 +115,18 @@
         "开启 "+names[actor]+" TG 私聊共享？后续仅主人一对一 TG 文字私聊使用上方固定口粮；群聊、后台任务和其他动物不变。"),
       !enabled,!enabled&&!ready));
   }
-  function renderGroup(){
-    const area=$("group-switch");area.replaceChildren();
-    if(!state){area.append(el("p","群聊共享状态尚未确认。","muted"));return;}
-    const enabled=state.group_enabled===true,ready=state.live_execution===true;
-    area.append(el("p",enabled?(ready?"已开启：已配置大小群使用固定口粮；实际接线以调用记录为准。":"开关已开启，但口粮或运行环境未就绪。"):
-      (ready?"当前关闭。开启后仅影响此成员已配置的大小群文字回复。":"先完成本成员的共享接线、口粮授权和换粮。"),enabled?"switch-state":"muted"));
-    area.append(action(enabled?"关闭 TG 群聊共享":"开启 TG 群聊共享",()=>save(
-      {action:"group_toggle",actor,enabled:!enabled,revision:state.group_revision||""},
-      enabled?"关闭 "+names[actor]+" TG 群聊共享？后续群聊恢复原来的 TG 模型。":
-        "开启 "+names[actor]+" TG 群聊共享？已配置的大小群文字回复共用所选口粮及额度；群内其他成员也可能触发回复。私聊、其他群、图片和后台任务不变。"),
-      !enabled,!enabled&&!ready));
+  function renderGroup(kind,label){
+    const area=$(kind+"-switch");area.replaceChildren();
+    if(!state){area.append(el("p",label+"共享状态尚未确认。","muted"));return;}
+    const enabled=state[kind+"_enabled"]===true,ready=state.live_execution===true;
+    const description=enabled?(ready?"已开启，文字回复使用上方固定口粮。":"已开启，当前口粮或运行环境未就绪。"):
+      (ready?"已关闭，文字回复使用原 TG 线路。":"已关闭。请先授权并选好固定口粮。");
+    area.append(el("p",description,enabled?"switch-state":"muted"));
+    area.append(action((enabled?"关闭":"开启")+" TG "+label+"共享",()=>save(
+      {action:kind+"_toggle",actor,enabled:!enabled,revision:state[kind+"_revision"]||""},
+      (enabled?"关闭":"开启")+" "+names[actor]+" TG "+label+"共享？"+
+      (enabled?"本群恢复原 TG 线路。":"本群文字回复使用固定口粮，其他成员也可触发额度消耗。")+
+      "其他开关不变。"),!enabled,!enabled&&!ready));
   }
   function renderPolicy(){
     const area=$("policy");area.replaceChildren();
@@ -196,7 +197,7 @@
     if(!rows.length)area.append(el("p","还没有共享调用记录。","muted"));
     rows.forEach(r=>area.append(el("div",[new Date(r.admitted_at*1000).toLocaleString(),r.model_key,outcomes[r.status]||"未知",r.kind==="sdk"?(r.input_bytes+" bytes · "+(r.reported_usage?"报告用量 "+r.reported_usage.inputTokens+" 输入 / "+r.reported_usage.outputTokens+" 输出 Token":"报告用量未知")):r.input_bytes+" bytes / "+r.output_tokens+" 请求输出上限"].join(" · "),"usage")));
   }
-  function render(){renderPolicy();renderPrivate();renderGroup();renderModels();renderUsage();lock();}
+  function render(){renderPolicy();renderPrivate();renderGroup("small_group","小群");renderGroup("big_group","大群");renderModels();renderUsage();lock();}
   $("actors").querySelectorAll("button").forEach(button=>button.onclick=()=>{
     if(busy||actor===button.dataset.actor)return;
     actor=button.dataset.actor;

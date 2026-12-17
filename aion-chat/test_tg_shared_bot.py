@@ -146,7 +146,11 @@ def test_group_scope_is_explicit_separate_and_same_budget(client,monkeypatch,fix
     lib.set_private_enabled("aion",True,"")
     assert post(client,small).json()["detail"]=="group_disabled"
     setup()
-    rev=lib.set_group_enabled("aion",True,"")
+    rev=lib.set_group_enabled("aion","small_group",True,"")
+    assert client.post(endpoint,json={"chat_kind":"big_group"},headers=headers()).json()["group_enabled"] is False
+    assert post(client,big).json()["detail"]=="group_disabled"
+    assert not calls
+    big_rev=lib.set_group_enabled("aion","big_group",True,"")
     assert client.post(endpoint,json={"chat_kind":"big_group"},headers=headers()).json()=={"ok":True,"group_enabled":True}
     assert post(client,small).status_code==200
     # Same message in the same group under a different classification is not billed twice.
@@ -156,7 +160,25 @@ def test_group_scope_is_explicit_separate_and_same_budget(client,monkeypatch,fix
     assert {r["request_id"] for r in b.recent("aion")}=={"tg-group:-1234:5678","tg-group:-5678:5678"}
     for change in ({"chat_id":"1234"},{"sender_id":"-99"},{"message_id":"0"},{"chat_kind":"public_group"}):
         assert post(client,{**small,**change}).status_code==403
-    lib.set_group_enabled("aion",False,rev)
+    lib.set_group_enabled("aion","big_group",False,big_rev)
+    assert client.post(endpoint,json={"chat_kind":"small_group"},headers=headers()).json()["group_enabled"]
+    assert post(client,{**big,"message_id":"5679"}).json()["detail"]=="group_disabled"
+    lib.set_group_enabled("aion","small_group",False,rev)
     assert post(client,{**big,"message_id":"5679"}).json()["detail"]=="group_disabled"
     assert lib.private_setting("aion")["enabled"] is True
     assert len(calls)==2
+
+@pytest.mark.parametrize("initial",[0,1])
+def test_inherit_legacy_switch_and_split_once(fixture,initial):
+    import sqlite3
+    with sqlite3.connect(lib.DB) as db:
+        db.execute("CREATE TABLE group_settings(actor TEXT PRIMARY KEY,enabled INTEGER,revision TEXT,changed_at INTEGER)")
+        db.execute("INSERT INTO group_settings VALUES ('aion',?,'before',0)",(initial,))
+    assert all(s["enabled"]==bool(initial) for s in lib.group_settings("aion").values())
+    lib.set_group_enabled("aion","big_group",not initial,"before")
+    groups=lib.group_settings("aion")
+    assert groups["small_group"]=={"enabled":bool(initial),"revision":"before"}
+    assert groups["big_group"]["enabled"]!=bool(initial)
+    assert not lib.group_settings("ai3")["big_group"]["enabled"]
+    with sqlite3.connect(lib.DB) as db:
+        assert db.execute("SELECT enabled FROM group_settings WHERE actor='aion'").fetchone()[0]==0

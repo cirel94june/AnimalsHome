@@ -154,7 +154,7 @@ async def status(request:Request):
     except (ValueError,UnicodeError):
         raise HTTPException(400,"invalid_payload") from None
     if data:
-        return JSONResponse({"ok":True,"group_enabled":library.group_setting(actor)["enabled"]},headers=HEADERS)
+        return JSONResponse({"ok":True,"group_enabled":library.group_settings(actor)[data["chat_kind"]]["enabled"]},headers=HEADERS)
     return JSONResponse({"ok":True,"private_enabled":private_enabled(actor)},headers=HEADERS)
 
 
@@ -172,7 +172,7 @@ async def execute(request:Request):
     _check_scope(data)
     group=data["chat_kind"] in GROUP_KINDS
     def scope_enabled():
-        return library.group_setting(actor)["enabled"] if group else private_enabled(actor)
+        return library.group_settings(actor)[data["chat_kind"]]["enabled"] if group else private_enabled(actor)
     if not scope_enabled():
         raise HTTPException(403,"group_disabled" if group else "private_disabled")
     request_id=("tg-group:" if group else "tg-private:")+data["chat_id"]+":"+data["message_id"]
