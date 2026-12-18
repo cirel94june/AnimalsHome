@@ -1047,6 +1047,8 @@ async def build_capability_prompt_items(
             "一轮最多输出 5 条，查询应是互补的关键词或短语；选项可省略，"
             "直接写 [MEMORY_SEARCH:查询] 即按相关性搜索。选项可用 relevant（默认）、latest、"
             "earliest、date=昨天/前天/明确日期、range=开始日期..结束日期、detail。"
+            "只按日期浏览正式记忆，不把日期当成正文关键词："
+            "[MEMORY_SEARCH:@date|date=昨天] 或 [MEMORY_SEARCH:@date|range=2026-12-01..2026-12-15]（至多31天）。"
             "摘要找不到细节时用 history 选项直接搜索自己可访问的历史聊天（包括你别的私聊窗口）；"
             "用 open=检索回执中的来源ID 打开原文及前后消息。"
             "例如：[MEMORY_SEARCH:过敏药|latest] [MEMORY_SEARCH:开思亭|latest]。"

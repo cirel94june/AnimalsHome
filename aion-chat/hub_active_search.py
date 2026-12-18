@@ -213,6 +213,8 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id="", on
         return "当前对话的记忆访问范围未确认，本轮不查询。"
     cfg = bridge.load_config()
     if not cfg.get("enabled"):
+        if any(r.query.strip().lower() == "@date" for r in requests):
+            return "跨端日期检索未连接；不能据此认定没有记忆。"
         return "珍藏柜未连接，没有执行操作。" if any(getattr(r,"keepsake_action","") or getattr(r,"manage_action","") for r in requests) else None
     if not bridge._is_active(cfg):
         return UNAVAILABLE
@@ -234,6 +236,11 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id="", on
                 lines.append("本轮检索预算已用完，以上是已取得的部分结果。")
                 break
             try:
+                date_only = request.query.strip().lower() == "@date"
+                if date_only and (request.history or request.source_id or request.include_detail or
+                                  getattr(request, "manage_action", "") or getattr(request, "keepsake_action", "")):
+                    lines.append("只按日期浏览正式记忆不能与展开原文、历史或修改选项混用。")
+                    continue
                 if getattr(request,"manage_action",""):
                     if mutation_used:
                         lines.append("本轮仅执行一次记忆修改，其余未执行。")
@@ -258,6 +265,11 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id="", on
                 dates = _dates(request)
                 scope = {"actor": member, "scene": scene, **dates}
                 query = request.query[:80]
+                if date_only:
+                    if not dates or (date.fromisoformat(dates["date_to"]) - date.fromisoformat(dates["date_from"])).days > 30:
+                        lines.append("只按日期浏览正式记忆须指定有效日期；不要和原文选项混用。")
+                        continue
+                    query = ""
                 if request.source_id:
                     match = re.fullmatch(r"raw:([1-9][0-9]{0,18})", request.source_id)
                     if not match or int(match[1]) > 9223372036854775807:
@@ -273,7 +285,7 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id="", on
                                           "include_history": bool(request.history),
                                           "include_evidence": True})
                     found = _formal_lines(packet)
-                    if request.history or request.include_detail or not packet["results"]:
+                    if not date_only and (request.history or request.include_detail or not packet["results"]):
                         try:
                             raw = await _post(client, base, headers, "/api/memory/active-raw-lookup",
                                               {**scope, "platform": bridge._capture_platform(cfg, scene),
