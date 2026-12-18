@@ -858,11 +858,14 @@ def _merged_timeline_sources(
     room_id: str = None,
     since_ts: float = None,
     until_ts: float = None,
+    group_only: bool = False,
 ) -> list[tuple[str, str, str, list[str], list]]:
     """Return the visible timeline sources and their bound filter parameters."""
+    if group_only and not room_id:
+        return []
     sources = []
 
-    if who == "aion":
+    if not group_only and who == "aion":
         conditions = ["role IN ('user','assistant','system')"]
         params = []
         if conv_id:
@@ -877,7 +880,7 @@ def _merged_timeline_sources(
         sources.append((
             "private", "role", "FROM messages", conditions, params,
         ))
-    elif who == "connor":
+    elif not group_only and who == "connor":
         conditions = ["r.type = 'connor_1v1'"]
         params = []
         if since_ts is not None:
@@ -890,7 +893,7 @@ def _merged_timeline_sources(
             "private", "m.sender", "FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id", conditions, params,
         ))
-    elif _is_seat(who):  # 座位 3～6：TA 自己的私聊（所有窗口），不含别的座位
+    elif not group_only and _is_seat(who):  # 座位 3～6：TA 自己的私聊（所有窗口），不含别的座位
         conditions = ["r.type = 'seat_1v1'", "r.actor = ?"]
         params = [who]
         if since_ts is not None:
@@ -929,6 +932,7 @@ async def _load_model_visible_merged_timeline(
     room_id: str = None,
     since_ts: float = None,
     until_ts: float = None,
+    group_only: bool = False,
     limit: int = None,
 ) -> list[dict]:
     """Read newest pages until each source has enough model-visible messages.
@@ -944,7 +948,7 @@ async def _load_model_visible_merged_timeline(
         await db.execute("BEGIN")
         for source, sender, from_sql, conditions, params in _merged_timeline_sources(
             who, conv_id=conv_id, room_id=room_id,
-            since_ts=since_ts, until_ts=until_ts,
+            since_ts=since_ts, until_ts=until_ts, group_only=group_only,
         ):
             prefix = "" if from_sql == "FROM messages" else "m."
             collected = []
@@ -1032,6 +1036,7 @@ async def fetch_merged_timeline(
     since_ts: float = None,
     until_ts: float = None,
     stable_window: bool = False,
+    group_only: bool = False,
 ) -> list[dict]:
     """
     从私聊和群聊同时获取最近的模型可见消息，按时间升序返回。
@@ -1040,6 +1045,8 @@ async def fetch_merged_timeline(
     and since/until bounds describe one stable learning-day snapshot.
     stable_window=True（聊天回复用）：条数在 limit 到 limit+CACHE_WINDOW_STEP 之间，开头尽量保持不变。
     """
+    if group_only and not room_id:
+        return []
     normalized_limit = max(0, int(limit))
     if normalized_limit == 0:
         return []
@@ -1051,6 +1058,7 @@ async def fetch_merged_timeline(
         since_ts=since_ts,
         until_ts=until_ts,
         limit=fetch_limit,
+        **({"group_only": True} if group_only else {}),
     )
     results = (
         results[-fetch_limit:]
@@ -1058,7 +1066,8 @@ async def fetch_merged_timeline(
         else results
     )
     if stable_window:
-        results = _stable_window(results, normalized_limit, (who, conv_id, room_id, normalized_limit))
+        key = (who, conv_id, room_id, normalized_limit)
+        results = _stable_window(results, normalized_limit, (*key, "group-only") if group_only else key)
     cards = [(message, trip_card(_parse_timeline_attachments(message.get("attachments", []))))
              for message in results if message.get("sender") == "system"]
     trip_ids = {card["trip_id"] for _, card in cards if card and card.get("trip_id")}
@@ -1067,6 +1076,34 @@ async def fetch_merged_timeline(
         if card is not None:
             message["taobao_products"] = products.get(card.get("trip_id"))
     return results
+
+
+def group_prompt_rows(messages, room_id: str) -> list[dict]:
+    """Rows must carry the current room identity; missing/mixed scopes fail closed."""
+    if not room_id:
+        return []
+    return [
+        msg for msg in messages
+        if isinstance(msg, dict) and msg.get("room_id") == room_id
+        and msg.get("source") in (None, "group")
+        and msg.get("_source") in (None, "group")
+    ]
+
+
+async def scoped_group_hub(actor: str, room_id: str, room_messages, *, background: bool = False) -> str:
+    """Keep the family Hub lane, but never send a caller's unscoped query or cross-room override."""
+    if not room_id or str(room_id).startswith("billiards_"):
+        return ""
+    async with get_db() as db:
+        cur = await db.execute("SELECT 1 FROM chatroom_rooms WHERE id=? AND type='group'", (room_id,))
+        if not await cur.fetchone():
+            return ""
+    import memory_hub_bridge
+    rows = group_prompt_rows(room_messages, room_id)
+    turn = memory_hub_bridge.pending_user_turn(rows, actor) if not background else None
+    query = memory_hub_bridge.spoken_text(turn.get("content"), turn.get("attachments")) if turn else ""
+    return await memory_hub_bridge.context_block(actor, query, room_id, "private_group",
+                                                 **({"background": True} if background else {}))
 
 
 async def count_merged_timeline(

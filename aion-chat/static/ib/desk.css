@@ -102,20 +102,21 @@ html[data-skin="ib"] .home-quick-row:has(#homeBoardNotice[hidden]) { display: no
   pointer-events: none;
 }
 .ib-hero-side { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 12px; }
-.ib-duo { position: relative; width: 82px; height: 50px; }
+.ib-duo {
+  display: flex; gap: 5px; padding: 0; border: 0; background: transparent;
+  color: var(--ib-tx2); text-align: center;
+}
+.ib-duo-person { display: grid; justify-items: center; gap: 3px; width: 43px; font-size: 10px; }
+.ib-duo-person > span { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .ib-duo img {
-  position: absolute;
-  top: 0;
-  width: 50px;
-  height: 50px;
+  width: 37px;
+  height: 37px;
   border-radius: 50%;
   object-fit: cover;
   border: 2px solid rgba(255, 255, 255, 0.92);
   box-shadow: 0 6px 16px rgba(60, 90, 140, 0.22);
   background: #e9f0f9;
 }
-.ib-duo img.me { left: 0; z-index: 2; }
-.ib-duo img.ai { right: 0; }
 .ib-icon-btn {
   width: 34px;
   height: 34px;

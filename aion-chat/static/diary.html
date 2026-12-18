@@ -345,40 +345,59 @@ let diaryTtsPlayingId = null;
 let diaryTtsLoadingId = null;
 const diaryTtsAudio = new Audio();
 
-async function initNames() {
-  try {
-    const wb = await api('GET', '/api/worldbook');
-    const crCfg = await api('GET', '/api/chatroom/config');
-    nameMap = {
-      user: wb.user_name || '我',
-      aion: wb.ai_name || 'AI',
-      connor: crCfg.connor_name || 'Connor',
-    };
-    document.getElementById('userTab').textContent = nameMap.user;
-    document.getElementById('aionTab').textContent = nameMap.aion;
-    document.getElementById('connorTab').textContent = nameMap.connor;
-  } catch(e) {}
-  // 狗蛋等座位：和小克、Lucien 一样有自己的日记标签（名字用 textContent，不拼 HTML）
-  try {
-    const people = await api('GET', '/api/actors');
-    const holder = document.getElementById('seatTabs');
-    (people.actors || []).forEach(a => {
-      if (!a || !/^ai[3-6]$/.test(a.id || '')) return;
-      nameMap[a.id] = a.name || a.id;
-      const btn = document.createElement('button');
-      btn.className = 'diary-tab';
-      btn.dataset.author = a.id;
-      btn.textContent = nameMap[a.id];
-      if (!a.enabled) {  // 还没入住的座位：留个灰色空位，不能点
+const DIARY_NAMES_KEY = 'diary_actor_names_v1';
+const DIARY_ROLE = /^(?:user|aion|connor|ai[3-6])$/;
+const diaryAuthorName = author => nameMap[author] || (author === 'user' ? '我' : 'AI 伙伴');
+function diarySetName(id,name) {
+  if (DIARY_ROLE.test(id || '') && typeof name === 'string' && name.trim() && name.length <=100) nameMap[id]=name.trim();
+}
+try {
+  const saved=JSON.parse(localStorage.getItem(DIARY_NAMES_KEY)||'{}');
+  for(const [id,name] of Object.entries(saved||{})) diarySetName(id,name);
+} catch (_) {}
+async function initNames(retry = true) {
+  const read = async url => {
+    const res=await fetch(url,{cache:'no-store'});
+    if(!res.ok) throw new Error('author name unavailable');
+    return res.json();
+  };
+  const [roster, worldbook, chatroom] = await Promise.allSettled([
+    read('/api/actors'),read('/api/worldbook'),read('/api/chatroom/config')
+  ]);
+  if(worldbook.status==='fulfilled') {
+    diarySetName('user',worldbook.value.user_name);
+    diarySetName('aion',worldbook.value.ai_name);
+  }
+  if(chatroom.status==='fulfilled') diarySetName('connor',chatroom.value.connor_name);
+  if(roster.status==='fulfilled' && Array.isArray(roster.value.actors)) {
+    const holder=document.getElementById('seatTabs');
+    holder?.replaceChildren();
+    for(const a of roster.value.actors) {
+      if(!a || !DIARY_ROLE.test(a.id))continue;
+      diarySetName(a.id,a.name);
+      if(!holder || !/^ai[3-6]$/.test(a.id))continue;
+      const btn=document.createElement('button');
+      btn.className='diary-tab';
+      btn.dataset.author=a.id;
+      btn.textContent=a.enabled ? diaryAuthorName(a.id) : '空位';
+      if(!a.enabled) {
         btn.classList.add('placeholder');
-        btn.disabled = true;
-        btn.title = '这个位置还空着';
+        btn.disabled=true;
+        btn.title='这个位置还空着';
       } else {
-        btn.addEventListener('click', () => switchAuthor(a.id));
+        btn.addEventListener('click',()=>switchAuthor(a.id));
       }
       holder.appendChild(btn);
-    });
-  } catch(e) {}
+    }
+    try { localStorage.setItem(DIARY_NAMES_KEY,JSON.stringify(nameMap)); } catch (_) {}
+  } else if(retry) {
+    setTimeout(()=>{ void initNames(false); },750);
+  }
+  for(const id of ['user','aion','connor']) {
+    const tab=document.getElementById(id+'Tab');
+    if(tab)tab.textContent=diaryAuthorName(id);
+  }
+  if(allItems.length)renderList();
 }
 
 async function loadDiaries(page = 1, append = false) {
@@ -427,7 +446,7 @@ function renderList() {
     const expanded = expandedDiaryIds.has(id);
     const d = new Date(item.created_at * 1000);
     const timeStr = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
-    const authorName = nameMap[item.author] || item.author;
+    const authorName = diaryAuthorName(item.author);
     const title = item.title || '无题';
     const mood = item.mood ? `<span class="diary-mood">${escHtml(item.mood)}</span>` : '';
     const source = formatSource(item);

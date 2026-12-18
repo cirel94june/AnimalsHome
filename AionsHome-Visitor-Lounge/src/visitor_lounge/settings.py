@@ -9,6 +9,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from cryptography.fernet import Fernet
 
 
+def _lounge_data_root(root: Path) -> Path:
+    layout = os.environ.get("AIONSHOME_STATE_LAYOUT")
+    if not layout and not os.environ.get("INVOCATION_ID"):
+        return root / "data"
+    if layout != "canonical-v1":
+        raise RuntimeError("Lounge service requires explicit canonical-v1 state")
+    target = Path("/var/lib/animalshome/lounge")
+    if not target.is_dir() or target.resolve(strict=True) != target:
+        raise RuntimeError("Lounge canonical state missing or aliased")
+    return target
+
+
 MAX_GENERATIONS = 2
 MAX_WAITING = 3
 
@@ -70,7 +82,7 @@ class Settings:
         pricing = raw.get("pricing", {})
         settings = cls(
             root=root,
-            database_path=root / "data/visitor-lounge.sqlite3",
+            database_path=_lounge_data_root(root) / "visitor-lounge.sqlite3",
             visitor_host="127.0.0.1",
             visitor_port=8001,
             admin_host="127.0.0.1",

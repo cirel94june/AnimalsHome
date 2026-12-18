@@ -5,12 +5,10 @@
 import json, os
 from pathlib import Path
 from fastapi import APIRouter, UploadFile, File
-from config import PUBLIC_DIR, DATA_DIR
+from config import WALLPAPER_DIR, DATA_DIR
 
 router = APIRouter(prefix="/api/wallpaper", tags=["wallpaper"])
 
-WALLPAPER_DIR = PUBLIC_DIR / "wallpaper"
-WALLPAPER_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = DATA_DIR / "wallpaper_config.json"
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}

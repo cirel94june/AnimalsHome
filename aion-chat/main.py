@@ -28,7 +28,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietCamFilter())
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, load_cam_config
+from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, WALLPAPER_DIR, load_cam_config
 import memory_hub_bridge
 import memory_hub_jobs
 from request_limits import BodySizeLimitMiddleware
@@ -363,6 +363,7 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 app.mount("/songs", StaticFiles(directory=str(SONGS_DIR)), name="songs")
 app.mount("/cr-uploads", StaticFiles(directory=str(CODEX_UPLOADS_DIR)), name="cr-uploads")
 from public_overrides import OverridableStaticFiles  # 原作者的几张图可换成服务器上自己的
+app.mount("/public/wallpaper", StaticFiles(directory=str(WALLPAPER_DIR)), name="wallpaper-files")
 app.mount("/public", OverridableStaticFiles(directory=str(PUBLIC_DIR)), name="public")
 app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
 app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), name="aion-pet")
@@ -381,6 +382,7 @@ app.include_router(create_chat_thumbnail_router({
     "/uploads/album/": ALBUM_IMAGES_DIR,
     "/uploads/": UPLOADS_DIR,
     "/cr-uploads/": CODEX_UPLOADS_DIR,
+    "/public/wallpaper/": WALLPAPER_DIR,
     "/public/": PUBLIC_DIR,
     "/screenshots/": SCREENSHOTS_DIR,
 }, DATA_DIR / "chat_thumbnails"))

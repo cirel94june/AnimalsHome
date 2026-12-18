@@ -9,10 +9,6 @@ from pathlib import Path
 # ── 路径 ─────────────────────────────────────────
 BASE_DIR = Path(__file__).parent
 PUBLIC_DIR = BASE_DIR.parent / "public"
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
-
-
 def _is_test_process() -> bool:
     entrypoint = Path(str(sys.argv[0] or "")).name.lower()
     return (
@@ -22,6 +18,30 @@ def _is_test_process() -> bool:
         or "pytest" in entrypoint
         or "unittest" in entrypoint
     )
+
+
+CANONICAL_STATE_ROOT = Path("/var/lib/animalshome")
+
+
+def _state_dir(label: str, development: Path) -> Path:
+    if _is_test_process():
+        return development
+    layout = os.environ.get("AIONSHOME_STATE_LAYOUT")
+    if not layout and not os.environ.get("INVOCATION_ID"):
+        return development  # standalone development, not systemd deployment
+    if layout != "canonical-v1":
+        raise RuntimeError("Home service requires explicit canonical-v1 state")
+    target = CANONICAL_STATE_ROOT / label
+    if not target.is_dir() or target.resolve(strict=True) != target:
+        raise RuntimeError("Home canonical state missing or aliased: " + label)
+    return target
+
+
+DATA_DIR = _state_dir("home", BASE_DIR / "data")
+DATA_DIR.mkdir(exist_ok=True)
+LOUNGE_DATA_DIR = _state_dir("lounge", BASE_DIR.parent / "AionsHome-Visitor-Lounge/data")
+WALLPAPER_DIR = _state_dir("wallpaper", PUBLIC_DIR / "wallpaper")
+WALLPAPER_DIR.mkdir(parents=True, exist_ok=True)
 
 
 if _is_test_process():
@@ -37,7 +57,7 @@ ALBUM_IMAGES_DIR = ALBUM_DIR / "images"
 ALBUM_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 SONGS_DIR = DATA_DIR / "songs"
 SONGS_DIR.mkdir(exist_ok=True)
-CODEX_UPLOADS_DIR = BASE_DIR.parent / "Connor-Codex" / "uploads"
+CODEX_UPLOADS_DIR = _state_dir("codex-uploads", BASE_DIR.parent / "Connor-Codex/uploads")
 CODEX_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 CHATS_DIR = DATA_DIR / "chats"
 CHATS_DIR.mkdir(exist_ok=True)

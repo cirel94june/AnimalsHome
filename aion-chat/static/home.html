@@ -29,6 +29,9 @@ body[data-theme="dark"] { background: #06091f; }
   position: relative;
   background: url('/public/BackGround.png') center/cover no-repeat;
 }
+@media (min-width: 760px) {
+  .phone-screen { max-width: 720px; margin-inline: auto; }
+}
 body[data-theme="dark"] .phone-screen {
   background-image: url('/public/BackGroundN.png');
 }
@@ -1227,10 +1230,9 @@ function getHighestUsedCell(layout = appLayout) {
   return values.length ? Math.max(...values) : -1;
 }
 
-function getPageCountForLayout() {
-  const highest = getHighestUsedCell();
+function getPageCountForLayout(highest = getHighestUsedCell()) {
   const usedPages = highest >= 0 ? Math.floor(highest / pageCapacity) + 1 : 1;
-  return Math.max(MIN_FREE_PAGES, usedPages + 1);
+  return dragState.active ? Math.max(MIN_FREE_PAGES, usedPages + 1) : usedPages;
 }
 
 function makeCellMap() {
@@ -1271,7 +1273,7 @@ function renderApps() {
   const placement = homeWidgets.size ? currentPlacement() : null;
   if (placement) {
     const highest = Math.max(0, ...Object.values(placement));
-    pageCount = Math.max(MIN_FREE_PAGES, Math.floor(highest / pageCapacity) + 2);
+    pageCount = getPageCountForLayout(highest);
   } else {
     pageCount = getPageCountForLayout();
   }

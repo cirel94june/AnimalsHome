@@ -86,7 +86,7 @@
   // IB 桌面挂件只挂在桌面（/）上
   function loadDesk() {
     if (location.pathname !== '/' || document.getElementById('ib-desk-js')) return;
-    var v = VERSION;
+    var v = VERSION + '-desk-layout1';
     var css = document.createElement('link');
     css.rel = 'stylesheet'; css.href = '/static/ib/desk.css?v=' + v;
     document.head.appendChild(css);

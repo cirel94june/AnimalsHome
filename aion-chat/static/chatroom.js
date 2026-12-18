@@ -161,23 +161,56 @@ function crIsSeat(sender) {
   return SEAT_IDS.includes(sender);
 }
 
-async function crLoadSeats() {
+const CR_NEUTRAL_AVATAR = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2232%22 fill=%22%23e2e8f0%22/%3E%3Ccircle cx=%2232%22 cy=%2225%22 r=%2210%22 fill=%22%2394a3b8%22/%3E%3Cpath d=%22M13 55c0-20 38-20 38 0%22 fill=%22%2394a3b8%22/%3E%3C/svg%3E';
+const CR_DISPLAY_KEY = 'chatroom_actor_display_v1';
+const crDisplayNames = {};
+function crMergeDisplay(list) {
+  for (const a of Array.isArray(list) ? list : []) {
+    if (!a || !['aion','connor',...SEAT_IDS].includes(a.id)) continue;
+    if (typeof a.name === 'string' && a.name.trim() && a.name.length <= 100) crDisplayNames[a.id] = a.name.trim();
+    if (typeof a.avatar === 'string' && /^\/(?:skin-assets|public|static)\/[A-Za-z0-9_.\/-]+$/.test(a.avatar) && !a.avatar.includes('..')) AVATARS[a.id] = a.avatar;
+  }
+}
+try { crMergeDisplay(JSON.parse(localStorage.getItem(CR_DISPLAY_KEY) || '[]')); } catch (_) {}
+
+async function crLoadSeats(retry = true) {
   try {
-    const data = await fetch('/api/actors').then(r => r.json());
-    crSeats = {};
-    for (const a of (data.actors || [])) {
-      if (!crIsSeat(a.id)) continue;
-      crSeats[a.id] = a;
-      AVATARS[a.id] = a.avatar || '/public/AIIcon.png';
-    }
+    const response = await fetch('/api/actors', {cache:'no-store'});
+    if (!response.ok) throw new Error('actor profiles unavailable');
+    const data = await response.json();
+    if (!Array.isArray(data.actors)) throw new Error('invalid actor profiles');
+    crMergeDisplay(data.actors);
+    crSeats = Object.fromEntries(data.actors.filter(a => a && crIsSeat(a.id)).map(a => [a.id,a]));
+    try {
+      localStorage.setItem(CR_DISPLAY_KEY, JSON.stringify(['aion','connor',...SEAT_IDS].map(id => ({
+        id, name:crDisplayNames[id], avatar:AVATARS[id],
+      }))));
+    } catch (_) {}
     crShowRoomWho();
-    updateHeaderActions();  // 座位名单读到了：手动轮流的按钮跟上
-  } catch (e) { /* 登记表读不到时保持默认名字 */ }
+    updateHeaderActions();
+    renderRoomList();
+  } catch (_) {
+    if (retry) setTimeout(() => { void crLoadSeats(false); }, 750);
+  }
 }
 
 function crName(sender) {
-  if (crIsSeat(sender)) return crSeats[sender]?.name || sender;
-  return { user: crUserName || '我', aion: crAiName || 'AI', connor: crConnorName || '第二AI' }[sender] || sender;
+  if (sender === 'user') return crUserName || '我';
+  if (sender === 'aion') return crDisplayNames.aion || crAiName || 'AI 伙伴';
+  if (sender === 'connor') return crDisplayNames.connor || crConnorName || 'AI 伙伴';
+  if (sender === 'system') return '系统';
+  return crDisplayNames[sender] || 'AI 伙伴';
+}
+
+function crAvatar(sender) {
+  const avatar = AVATARS[sender];
+  // Only the matching original uses this smaller presentation copy.
+  if (sender === 'connor' && avatar === '/skin-assets/7f8ca928dc798629.png') return '/static/connor-avatar-7f8ca928dc798629-160.webp';
+  return avatar || CR_NEUTRAL_AVATAR;
+}
+
+function crSenderForStreamRow(row) {
+  return ['aion','connor',...SEAT_IDS,'user'].find(id => row?.classList.contains(id)) || 'assistant';
 }
 
 // 顶部写明在和谁聊（私聊写 TA 的名字，群聊写「群聊」）
@@ -2289,14 +2322,17 @@ function renderModelOptions(selected, { withoutCodex = false } = {}) {
   const usable = withoutCodex ? chatroomModels.filter(m => m.provider !== 'codex_cli') : chatroomModels;
   const keys = chatroomModels.length ? usable.map(m => m.key) : (withoutCodex ? [] : [chatroomModel || 'Codex', 'Codex']);
   const options = [...new Set(keys.filter(Boolean))].map(k => `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${esc(k)}</option>`);
+  const keepMissing = selected && !keys.includes(selected) && !(withoutCodex && (/^Codex(?:[- ]|$)/.test(selected) || chatroomModels.some(m => m.key === selected && m.provider === 'codex_cli')));
+  if (keepMissing) options.unshift(`<option value="${esc(selected)}" selected>${esc(selected)}（当前可选列表未返回，保留原选择）</option>`);
   if (withoutCodex && !options.length) return '<option value="">还没有线路（去设置 → 🧭 模型线路 接中转站）</option>';
-  return (withoutCodex && selected && !keys.includes(selected) ? ['<option value="">默认模型</option>'] : []).concat(options).join('');
+  if (withoutCodex && selected && !keys.includes(selected) && !keepMissing) options.unshift('<option value="">默认模型</option>');
+  return options.join('');
 }
 
 // ── 发言顺序（按我排的顺序）──
 function crMemberName(id) {
   const m = crGroupMembers.find(x => x.id === id);
-  return (m && m.names && m.names[0]) || id;
+  return (m && m.names && m.names[0]) || crName(id);
 }
 function crOrderedMembers(order) {
   const ids = crGroupMembers.map(m => m.id);
@@ -2391,6 +2427,17 @@ function switchTab(tab) {
   renderRoomList();
 }
 
+function crRoomListAvatars(room) {
+  if (room.type === 'group' && String(room.id).startsWith('billiards_')) return '';
+  const members = room.type === 'group'
+    ? crGroupMembers.map(member => member?.id)
+    : [crRoomAi(room)];
+  const ids = [...new Set(members)].filter(id => id === 'aion' || id === 'connor' || crIsSeat(id));
+  if (!ids.length) return '';
+  return '<span class="room-avatars" aria-hidden="true">' + ids.slice(0, 3).map(id =>
+    '<img src="' + esc(crAvatar(id)) + '" alt="" width="24" height="24" decoding="async">').join('') + '</span>';
+}
+
 function renderRoomList() {
   // 「私聊」标签同时列出第二 AI 和座位 3～6 的私聊
   const filtered = rooms.filter(r => r.type === activeTab || (activeTab === 'connor_1v1' && r.type === 'seat_1v1'));
@@ -2402,6 +2449,7 @@ function renderRoomList() {
     return `
       <div class="room-item ${active}" onclick="selectRoom('${r.id}')">
         ${typeBadge}
+        ${crRoomListAvatars(r)}
         <span class="title">${esc(r.title)}</span>
         <span class="msg-count">${r.message_count || 0}</span>
         <button class="del-btn" onclick="event.stopPropagation(); deleteRoom('${r.id}')" title="删除">✕</button>
@@ -2472,12 +2520,15 @@ async function deleteRoom(roomId) {
 }
 
 async function selectRoom(roomId) {
-  closeCrReaction(); cancelCrReactionPress();
+  closeCrReaction();
   document.getElementById('chatroomReplyPreparation')?.remove();
   const room = rooms.find(r => r.id === roomId);
   if (!room) return;
   currentRoom = room;
-  if (crRoomServerLoadedId !== roomId) crRoomServerLoadedId = null;
+  if (crRoomServerLoadedId !== roomId) {
+    crRoomServerLoadedId = null;
+    crServerSnapshotReadAt = 0;
+  }
   crRenderProactiveOrbit();
   // 自动切换到对应 tab
   if (activeTab !== room.type) switchTab(room.type);
@@ -2512,20 +2563,43 @@ function crPageInFront() {
 // 这个窗口的消息确实从服务器取到、显示出来了，才记已读；只记到屏幕上最后一条（Codex §122 M1）
 let crRoomServerLoadedId = null;
 
+let crServerSnapshotReadAt = 0;
+const crSeenRoomAck = new Map();
+const crSeenRoomPending = new Map();
+
+function crReadAtFromRendered(messages, roomId) {
+  return (messages || []).reduce((hi, m) => {
+    if (!m || m.room_id !== roomId || !crIsAiSender(m.sender)
+        || String(m.id || '').startsWith('temp_')) return hi;
+    const at = Number(m.created_at);
+    return Number.isFinite(at) && at > 0 ? Math.max(at, hi) : hi;
+  }, 0);
+}
+
 function crMarkRoomRead() {
   if (!currentRoom || !crPageInFront()) return;
   const roomId = currentRoom.id;
   if (crRoomServerLoadedId !== roomId || crRenderedRoomId !== roomId) return;
-  const seen = Object.values(crMessagesById)
-    .filter(m => m && !String(m.id || '').startsWith('temp_'))
-    .reduce((latest, m) => Math.max(latest, Number(m.created_at) || 0), 0);
-  if (!seen) return;
+  // Restored rows may lack IDs but still have authoritative server timestamps.
+  // Only snapshot rows that actually render, or canonical rendered live rows.
+  const visibleIds = new Set(Array.from(messagesEl.querySelectorAll('[data-msg-id]'), row => row.dataset.msgId));
+  const renderedLive = Object.values(crMessagesById).filter(m => m?.id && visibleIds.has(String(m.id)));
+  const seen = Math.max(crServerSnapshotReadAt, crReadAtFromRendered(renderedLive, roomId));
+  if (seen <= (crSeenRoomAck.get(roomId) || 0) || crSeenRoomPending.has(roomId)) return;
+  crSeenRoomPending.set(roomId, seen);
+  let acknowledged = false;
   fetch('/api/unread/read', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ container: `room:${roomId}`, at: seen }),
-  }).then(() => {
-    try { window.top?.refreshUnread?.(); } catch (_) {}  // 让首页、聊天页的红点马上跟着消
-  }).catch(() => {});
+    body: JSON.stringify({ container: 'room:' + roomId, at: seen }),
+  }).then(response => {
+    if (!response.ok) return;
+    acknowledged = true;
+    crSeenRoomAck.set(roomId, Math.max(seen, crSeenRoomAck.get(roomId) || 0));
+    try { window.top?.refreshUnread?.(); } catch (_) {}
+  }).catch(() => {}).finally(() => {
+    crSeenRoomPending.delete(roomId);
+    if (acknowledged && currentRoom?.id === roomId) crMarkRoomRead();
+  });
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) crMarkRoomRead(); });
 window.addEventListener('focus', crMarkRoomRead);
@@ -2607,6 +2681,7 @@ function crFetchRoomMessages(options = {}) {
       }
       if (options.scroll) scrollToBottom(true);
       crRoomServerLoadedId = roomId;
+      crServerSnapshotReadAt = crReadAtFromRendered(crMessagesForDisplay(msgs), roomId);
       crMarkRoomRead();
       try {
         const payload = JSON.stringify({ savedAt: Date.now(), messages: msgs });
@@ -3305,7 +3380,7 @@ function msgHTML(m, nextMessage = null) {
   }
 
   const name = crName(sender);
-  const avatar = AVATARS[sender] || AVATARS.user;
+  const avatar = crAvatar(sender);
   const isUser = sender === 'user';
   const richUI = !isUser ? window.AionRichUI?.prepare(m, 'room') : null;
   const workMessage = richUI ? {...m, content: richUI.content} : m;
@@ -3439,23 +3514,7 @@ function openCrReaction(ev, msgId) {
   const close=make('button','关闭','cr-reaction-close');close.type='button';close.onclick=closeCrReaction;pop.appendChild(close);
   backdrop.addEventListener('click',e=>{if(e.target===backdrop&&!crReactionBusy&&Date.now()-openedAt>350)closeCrReaction();});
 }
-let crReactionPress=null;
-function cancelCrReactionPress(){if(crReactionPress)clearTimeout(crReactionPress.timer);crReactionPress=null;}
-document.addEventListener('pointerdown',e=>{
-  cancelCrReactionPress();
-  if(e.pointerType==='mouse'||currentRoom?.type!=='group'||e.target.closest('button,a,input,textarea,img,.msg-menu-wrap'))return;
-  const row=e.target.closest('.message-row[data-msg-id]');
-  if(!row||!e.target.closest('.bubble')||!crMessagesById[row.dataset.msgId])return;
-  const press={id:e.pointerId,x:e.clientX,y:e.clientY,room:currentRoom.id,msg:row.dataset.msgId};
-  crReactionPress=press;
-  press.timer=setTimeout(()=>{if(crReactionPress===press&&currentRoom?.id===press.room){cancelCrReactionPress();openCrReaction(null,press.msg);}},520);
-},{passive:true});
-document.addEventListener('pointermove',e=>{const p=crReactionPress;if(p&&p.id===e.pointerId&&Math.hypot(e.clientX-p.x,e.clientY-p.y)>12)cancelCrReactionPress();},{passive:true});
-for(const type of ['pointerup','pointercancel','scroll'])document.addEventListener(type,cancelCrReactionPress,true);
-document.addEventListener('contextmenu',e=>{
-  const row=e.target.closest('.message-row[data-msg-id]');
-  if(currentRoom?.type==='group'&&row&&e.target.closest('.bubble')&&!e.target.closest('a,img,button'))openCrReaction(e,row.dataset.msgId);
-});
+// Keep native text selection and its copy menu. Reactions are explicit menu/chip actions.
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCrReaction();});
 
 let crMsgFeedbackPopover = null;
@@ -3767,7 +3826,7 @@ function editChatroomAiMsg(msgId) {
 
 function editChatroomMsg(msgId) {
   const msg = crMessagesById[msgId];
-  if (!msg || msg.sender !== 'user' || !crCanEditMessage()) return;
+  if (!currentRoom || !msg || msg.sender !== 'user') return;
   const row = document.querySelector(`[data-msg-id="${msgId}"]`);
   const bubble = row?.querySelector('.bubble');
   if (!bubble) return;
@@ -3794,43 +3853,78 @@ function cancelChatroomEdit() {
   loadMessages();
 }
 
+function crConfirmEditResend(needsStop, hasLater) {
+  const hint = [
+    needsStop ? '会先停止正在生成的回复。' : '',
+    hasLater ? '这条消息之后的聊天会被清除。' : '',
+    '确定保存并重发？',
+  ].filter(Boolean).join('');
+  const dialog = document.createElement('dialog');
+  if (typeof dialog.showModal !== 'function') return Promise.resolve(window.confirm(hint));
+  dialog.className = 'cr-reaction-popover';
+  dialog.setAttribute('aria-label','确认编辑并重发');
+  const text = document.createElement('p');
+  text.textContent = hint;
+  const actions = document.createElement('div');
+  actions.className = 'cr-reaction-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button'; cancel.textContent = '取消'; cancel.autofocus = true;
+  const confirm = document.createElement('button');
+  confirm.type = 'button'; confirm.textContent = '继续重发';
+  actions.append(cancel, confirm); dialog.append(text, actions);
+  return new Promise(resolve => {
+    let accepted = false;
+    dialog.addEventListener('close', () => { dialog.remove(); resolve(accepted); }, {once:true});
+    cancel.onclick = () => dialog.close();
+    confirm.onclick = () => { accepted = true; dialog.close(); };
+    document.body.appendChild(dialog);
+    try { dialog.showModal(); } catch (_) { dialog.remove(); resolve(false); }
+  });
+}
+
 async function saveChatroomEdit(msgId) {
   if (!crRequireModels()) return;
   const ta = document.getElementById(`edit_${msgId}`);
   const msg = crMessagesById[msgId];
-  if (!ta || ta.disabled || !msg || !crCanEditMessage()) return;
+  const roomId = currentRoom?.id;
+  if (!roomId || !ta || ta.disabled || !msg || msg.sender !== 'user' || (msg.room_id && msg.room_id !== roomId)) return;
   const content = ta.value.trim();
+  const originalContent = msg.content;
   if (!content) { toast('内容不能为空'); return; }
   if (content === msg.content) { cancelChatroomEdit(); return; }
+  const inFlight = _crControl.active || _crControl.retryStop;
+  if ((inFlight?.target && inFlight.target !== roomId) || (!inFlight && (isSending || isAiChatting))) {
+    toast('另有回复正在进行，请先结束再重发'); return;
+  }
   const hasLater = Object.values(crMessagesById).some(m =>
-    m && m.id !== msgId && (!m.room_id || m.room_id === currentRoom?.id)
+    m && m.id !== msgId && (!m.room_id || m.room_id === roomId)
       && Number(m.created_at) > Number(msg.created_at));
-  if (hasLater && !window.confirm('编辑重发会删除这条消息之后的所有聊天（包括你和动物们的话），然后重新生成回复。确定继续吗？')) return;
   ta.disabled = true;
-
-  if (_crControl.active || _crControl.retryStop) {
-    await _crControl.stop();
-    if (_crControl.active || _crControl.retryStop) {
-      ta.disabled = false;
-      toast('上一轮还在停止，请稍后再次确认重发');
-      return;
-    }
-  }
-
-  const generation = _crControl.begin(currentRoom.id);
-  isSending = true;
-  crShowGenerationStop();
-  msg.content = content;
-  const row = document.querySelector(`[data-msg-id="${msgId}"]`);
-  removeRowsAfter(row, false);
-  if (row) {
-    const div = document.createElement('div');
-    div.innerHTML = msgHTML(msg);
-    row.replaceWith(div.firstElementChild);
-  }
-
+  let generation = null;
+  let sent = false;
   try {
-    const resp = await _crControl.fetch(generation, `${API}/messages/${msgId}/edit-resend`, {
+    if ((inFlight || hasLater) && !await crConfirmEditResend(!!inFlight,hasLater)) return;
+    if (currentRoom?.id !== roomId || ta.isConnected === false) return;
+    const pending = _crControl.active || _crControl.retryStop;
+    const latestMsg = crMessagesById[msgId];
+    const newLater = !hasLater && Object.values(crMessagesById).some(m =>
+      m && m.id !== msgId && (!m.room_id || m.room_id === roomId)
+        && Number(m.created_at) > Number(msg.created_at));
+    if (newLater || latestMsg?.content !== originalContent ||
+        (pending && pending !== inFlight) || (pending?.target && pending.target !== roomId) ||
+        (!pending && !inFlight && (isSending || isAiChatting))) {
+      toast('有新消息或回复，草稿已保留，请重新确认'); return;
+    }
+    if (pending) {
+      await _crControl.stop();
+      if (_crControl.active || _crControl.retryStop) {
+        toast('上一轮还在停止，草稿已保留，请稍后再试'); return;
+      }
+    }
+    if (currentRoom?.id !== roomId || !crMessagesById[msgId]) return;
+    generation = _crControl.begin(roomId);
+    isSending = true;
+    const resp = await _crControl.fetch(generation, `${API}/messages/${encodeURIComponent(msgId)}/edit-resend`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3843,18 +3937,24 @@ async function saveChatroomEdit(msgId) {
         whisper_mode: crWhisperMode,
       }),
     });
+    if (!resp.headers?.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+      toast('服务没有确认重发，草稿已保留'); return;
+    }
+    sent = true;
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return;
-    toast('编辑重发失败: ' + err.message);
-    await loadMessages();
+    if (generation?.stopped || err.name === 'AbortError') return;
+    toast(sent ? '新回复接收失败，已发送的内容以服务器为准' : '编辑重发未确认，草稿已保留');
   } finally {
-    if (_crControl.isCurrent(generation)) {
+    ta.disabled = false;
+    if (generation && _crControl.isCurrent(generation)) {
       isSending = false;
-      crShowGenerationSend();
       endStreamingBubble();
-      crRefocusComposerAfterSend();
-      _crControl.finish(generation);
+      await _crControl.finish(generation);
+      if (sent && currentRoom?.id === roomId) {
+        crRefocusComposerAfterSend();
+        await loadMessages({force:true});
+      }
     }
   }
 }
@@ -3932,6 +4032,7 @@ function appendMessage(m) {
   if (crIsAiSender(m?.sender)) crMovePrecedingRelatedSystemNoticesAfter(row, m.id || '');
   if (m?.id && crMemoryRecordMsgIds.has(m.id)) crApplyMemoryHint(m.id);
   scrollToBottom(m.sender === 'user');
+  if (m?.id && m.room_id === currentRoom?.id && crIsAiSender(m.sender)) setTimeout(crMarkRoomRead, 0);
   return row;
 }
 
@@ -4047,7 +4148,7 @@ function startStreamingBubble(sender, id) {
     return;
   }
   const name = crName(sender);
-  const avatar = AVATARS[sender] || AVATARS.user;
+  const avatar = crAvatar(sender);
   const liveContentClass = (sender === 'user' || currentRoom?.type === 'group') ? 'bubble markdown-body' : 'ai-message-content markdown-body';
   const createdAt = Date.now() / 1000;
   const senderLine = crMsgSenderLineHtml(sender, name, id, { id, sender, created_at: createdAt }, { tts: false });
@@ -4119,6 +4220,7 @@ function endStreamingBubble(messageOrAttachments) {
     const renderedRow = div.firstElementChild;
     if (renderedRow) {
       streamRow.replaceWith(renderedRow);
+      if (finalMsg.room_id === currentRoom?.id && crIsAiSender(finalMsg.sender)) setTimeout(crMarkRoomRead, 0);
       if (crIsAiSender(finalMsg.sender)) crMovePrecedingRelatedSystemNoticesAfter(renderedRow, finalMsg.id || '');
       if (crMemoryRecordMsgIds.has(finalMsg.id)) crApplyMemoryHint(finalMsg.id);
       crShowToyCapsule(finalMsg.id, crToyCommandsFromAttachments(finalMsg.attachments));
@@ -4138,9 +4240,9 @@ function endStreamingBubble(messageOrAttachments) {
 
   // 流结束后一次性排版 Markdown，避免未闭合标记在流式阶段闪烁。
   if (streamingBubble && streamingText) {
-    const sender = streamRow?.classList.contains('connor') ? 'connor' : (streamRow?.classList.contains('aion') ? 'aion' : 'user');
+    const sender = crSenderForStreamRow(streamRow);
     const name = crName(sender);
-    const avatar = AVATARS[sender] || AVATARS.user;
+    const avatar = crAvatar(sender);
     const msgId = streamRow?.id?.startsWith('streaming-') ? streamRow.id.replace('streaming-', '') : '';
     const stack = streamingBubble.closest('.message-stack') || streamingBubble.closest('.msg-content');
     const items = crMessageContentItems(streamingText, sender === 'user');
@@ -4159,7 +4261,7 @@ function endStreamingBubble(messageOrAttachments) {
   if (streamRow && streamRow.id && streamRow.id.startsWith('streaming-')) {
     const msgId = streamRow.id.replace('streaming-', '');
     streamRow.setAttribute('data-msg-id', msgId);
-    const sender = streamRow.classList.contains('connor') ? 'connor' : (streamRow.classList.contains('aion') ? 'aion' : 'user');
+    const sender = crSenderForStreamRow(streamRow);
     crEnsureMsgMenu(streamRow, sender, msgId);
     if (crMemoryRecordMsgIds.has(msgId)) crApplyMemoryHint(msgId);
     crShowToyCapsule(msgId, crToyCommandsFromAttachments(attachments));
@@ -7620,6 +7722,7 @@ function crToyCloseEditor() { document.getElementById('crToyEditorOverlay').clas
   try {
     const cfg = await configPromise;
     applyChatroomNames(cfg);
+    if (Array.isArray(cfg.group_members)) crGroupMembers = cfg.group_members;
     crTtsEnabled = !!cfg.tts_enabled;
     crTtsAionVoice = cfg.tts_aion_voice || '';
     crTtsConnorVoice = cfg.tts_connor_voice || '';

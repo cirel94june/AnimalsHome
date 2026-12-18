@@ -754,7 +754,9 @@ class ScheduleManager:
         else:
             # Aion 来源 → 沿用原有逻辑
             from context_builder import fetch_merged_timeline, render_merged_timeline
-            merged = await fetch_merged_timeline("aion", 20)  # 所有私聊窗口 + 群聊
+            merged = await fetch_merged_timeline(
+                "aion", 20, **({"room_id": target["room_id"], "group_only": True} if is_chatroom else {}),
+            )
             history = render_merged_timeline(
                 merged,
                 "aion",
@@ -815,7 +817,7 @@ class ScheduleManager:
             elif is_app_checkpoint:
                 trigger_prompt += "\n本次手机屏幕未能在等待时间内取得，请根据应用状态和对话继续判断。"
 
-            recalled, _ = await recall_memories(trigger_prompt[:300])
+            recalled, _ = ([], []) if is_chatroom else await recall_memories(trigger_prompt[:300])
             debug_recalled = recalled
             mem_inject = []
             if recalled:
@@ -1179,7 +1181,9 @@ class ScheduleManager:
         else:
             # Aion 来源 → 沿用原有逻辑
             from context_builder import fetch_merged_timeline, render_merged_timeline
-            merged = await fetch_merged_timeline("aion", 20)  # 所有私聊窗口 + 群聊
+            merged = await fetch_merged_timeline(
+                "aion", 20, **({"room_id": target["room_id"], "group_only": True} if is_chatroom else {}),
+            )
             history = render_merged_timeline(
                 merged,
                 "aion",

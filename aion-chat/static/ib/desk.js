@@ -113,12 +113,15 @@
 
   // ── Hero ──
   function heroHtml() {
+    var actor = meetActor();
+    var duoImages = '<span class="ib-duo-person"><img src="' + esc(safeUrl(people.user.avatar) || '/public/UserIcon.png') + '" alt=""><span>' + esc(people.user.name || '你') + '</span></span>';
+    if (actor) duoImages += '<span class="ib-duo-person"><img src="' + esc(avatarOf(actor)) + '" alt=""><span>' + esc(actor.name || '伙伴') + '</span></span>';
     return '<div class="ib-hero-main">' +
       '<div class="ib-hero-date"><span data-k="fdate"></span><i></i><span data-k="week"></span></div>' +
       '<div class="ib-time"><span class="t-shadow" data-k="time2"></span><span class="t-face" data-k="time"></span></div>' +
       '</div>' +
       '<div class="ib-hero-side">' +
-      '<div class="ib-duo" data-act="cards"><img class="me" src="' + esc(safeUrl(people.user.avatar) || '/public/UserIcon.png') + '" alt=""><img class="ai" src="' + esc(avatarOf(meetActor())) + '" alt=""></div>' +
+      '<button class="ib-duo" type="button" data-act="cards" aria-label="查看名片">' + duoImages + '</button>' +
       '<button class="ib-icon-btn" type="button" data-act="search" aria-label="搜索聊天记录">' +
       '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg></button>' +
       '</div>';
