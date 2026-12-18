@@ -183,12 +183,12 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
             ["\n\n[回复失败：连不上线路（中转站或网络连不通），已自动停止生成。]"],
         )
         self.assertNotIn("regenerated partial", "".join(visible_chunks))
-        self.assertEqual(
-            lounge_commands.await_args.kwargs["user_text"],
-            "latest user prompt",
-        )
-        debug_event = next(event for event in events if event.get("type") == "debug")
-        self.assertEqual(debug_event["error_text"], "peer closed connection")
+        self.assertEqual(lounge_commands.await_count, 0)
+        self.assertFalse(any(event.get("type") == "debug" for event in events))
+        failures = [event for event in events if event.get("type") == "stream_error"]
+        self.assertEqual(len(failures), 1)
+        self.assertIn("原消息已保留", failures[0]["content"])
+        self.assertNotIn("peer closed connection", failures[0]["content"])
 
 
 if __name__ == "__main__":

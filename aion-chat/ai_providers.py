@@ -1136,6 +1136,11 @@ async def call_custom_anthropic(messages: list, cfg: dict, meta: dict | None = N
                             usage["reasoning_output_tokens"] = details["thinking_tokens"]
                         _apply_openai_compatible_usage_meta(meta, usage)
                         if meta is not None: observe_usage(meta, usage)
+                    if kind == "message_delta" and meta is not None and meta.get("_aion_private_strict_response") and (
+                        (event.get("delta") or {}).get("stop_reason") in ("refusal", "content_filter")
+                    ):
+                        meta["provider_error"] = "refusal"
+                        return
                     if kind == "error":
                         error = safe_error(json.dumps(event.get("error") or {}, ensure_ascii=False))
                         if meta is not None: meta["provider_error"] = error or "Anthropic stream error"
@@ -1205,6 +1210,9 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
                     yield piece
             if started or (meta or {}).get('provider_error') or (not recovered_empty and not (meta or {}).get('reasoning_content')):
                 return
+            if meta is not None and meta.get("_aion_private_strict_response"):
+                meta["provider_error"] = "empty_visible_response"
+                return  # An empty completion requires explicit user retry.
             # 上游正常结束但只有思考，没有正文；不复制或执行思考中的半成品。
             if recovered_empty or attempt == RELAY_ATTEMPTS:
                 if meta is not None: meta['provider_error'] = 'empty_visible_response'
@@ -1412,7 +1420,15 @@ async def _call_custom_openai_once(messages: list, cfg: dict, meta: dict | None 
                                 _apply_openai_compatible_usage_meta(meta, u)
                                 from cache_request_trace import observe_usage
                                 observe_usage(meta, u)
-                            delta = chunk["choices"][0].get("delta", {}) if chunk.get("choices") else {}
+                            choice = chunk["choices"][0] if chunk.get("choices") else {}
+                            delta = choice.get("delta", {})
+                            if meta is not None and meta.get("_aion_private_strict_response") and (
+                                choice.get("finish_reason") in ("content_filter", "refusal")
+                                or delta.get("refusal") or (choice.get("message") or {}).get("refusal")
+                                or chunk.get("type") in ("error", "response.failed", "refusal")
+                            ):
+                                meta["provider_error"] = "refusal"
+                                return
                             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                             if reasoning:
                                 saw_reasoning = True
@@ -1463,6 +1479,10 @@ def _custom_openai_whole_reply(resp: httpx.Response, meta: dict | None) -> list[
     message = first.get("message") if isinstance(first, dict) else None
     if not isinstance(message, dict):
         return fail("一次性返回格式不对：没有 choices[0].message", "[自定义中转站错误] 返回格式不对")
+    if meta is not None and meta.get("_aion_private_strict_response") and (
+        first.get("finish_reason") in ("content_filter", "refusal") or message.get("refusal")
+    ):
+        return fail("refusal", "")
     # 缺字段或 null 是正常的；字段在、类型却不对，按协议错误记下来（复审 L2 余项）
     usage = data.get("usage")
     content = message.get("content")

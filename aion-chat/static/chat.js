@@ -2023,9 +2023,13 @@ function renderPrivateMessageHTML(m) {
   const isAssistant = m.role === 'assistant';
   const roleLabel = isUser ? (worldBook.user_name || '你') : (worldBook.ai_name || 'AI');
   const time = m.created_at ? fmtTime(m.created_at) : '';
+  const latestTurn = currentMessages.slice().reverse().find(row => row.role === 'user' || row.role === 'assistant');
+  const retryReply = isUser && latestTurn?.id === m.id
+    ? '<button onclick="closeMsgMenus();regenerateMsg(null,decodeURIComponent(this.dataset.retryId))" data-retry-id="' + encodeURIComponent(m.id) + '">重试回复</button>'
+    : '';
   const starLabel = m.starred ? '取消星标' : '⭐ 星标';
   const storyHtml = `<button onclick="location.href='/story-spark?kind=conv&id='+encodeURIComponent('${m.conv_id || ''}'||currentConvId)+'&around=${m.id}'">变成小故事</button>`;
-  const actionsHtml = `${storyHtml}${isUser ? `<button onclick="editMsg('${m.id}');closeMsgMenus()">编辑</button>` : `<button onclick="editAiMsg('${m.id}');closeMsgMenus()">编辑</button><button onclick="regenerateMsg('${m.id}');closeMsgMenus()">重新生成</button>`}<button onclick="delMsg('${m.id}');closeMsgMenus()">删除</button><button onclick="copyMsg('${m.id}');closeMsgMenus()">复制</button><button onclick="toggleStar('${m.id}');closeMsgMenus()">${starLabel}</button>`;
+  const actionsHtml = `${storyHtml}${retryReply}${isUser ? `<button onclick="editMsg('${m.id}');closeMsgMenus()">编辑</button>` : `<button onclick="editAiMsg('${m.id}');closeMsgMenus()">编辑</button><button onclick="regenerateMsg('${m.id}');closeMsgMenus()">重新生成</button>`}<button onclick="delMsg('${m.id}');closeMsgMenus()">删除</button><button onclick="copyMsg('${m.id}');closeMsgMenus()">复制</button><button onclick="toggleStar('${m.id}');closeMsgMenus()">${starLabel}</button>`;
   const starBadge = m.starred ? '<span class="msg-star-badge">✨</span>' : '';
   const dotsLeft = isUser ? `<button class="msg-dots" onclick="event.stopPropagation();toggleMsgMenu('${m.id}')">&#8943;</button>` : '';
   const dotsRight = !isUser ? `<button class="msg-dots" onclick="event.stopPropagation();toggleMsgMenu('${m.id}')">&#8943;</button>` : '';
@@ -3259,6 +3263,7 @@ async function _processSSEStream(res) {
             scrollBottom();
           } else if (data.type === "stream_error") {
             handleRealtimeStreamError(aiMsgId, data.content, $("modelSelect")?.value);
+            aiMsgId = null;
           } else if (data.type === "debug" && aiMsgId) {
             msgDebugData[aiMsgId] = data;
             renderDebugBar(aiMsgId);
@@ -3446,6 +3451,7 @@ async function saveEdit(id) {
             scrollBottom();
           } else if (data.type === 'stream_error') {
             handleRealtimeStreamError(aiMsgId, data.content, $("modelSelect")?.value);
+            aiMsgId = null;
           } else if (data.type === 'debug' && aiMsgId) {
             msgDebugData[aiMsgId] = data;
             renderDebugBar(aiMsgId);
@@ -3516,11 +3522,13 @@ function copyMsg(id) {
   if (msg) navigator.clipboard.writeText(msg.content);
 }
 
-async function regenerateMsg(aiMsgId) {
-  if (sending || !currentConvId) return;
-  await api("DELETE", `/api/messages/${aiMsgId}`);
-  currentMessages = currentMessages.filter(m => m.id !== aiMsgId);
-  renderMessages();
+async function regenerateMsg(aiMsgId, retryUserId) {
+  if (sending || !currentConvId || (!aiMsgId && !retryUserId) || (retryUserId && _chatControl.active)) return;
+  if (aiMsgId) {
+    await api("DELETE", `/api/messages/${aiMsgId}`);
+    currentMessages = currentMessages.filter(m => m.id !== aiMsgId);
+    renderMessages();
+  }
 
   sending = true;
   _showStopBtn();
@@ -3532,7 +3540,8 @@ async function regenerateMsg(aiMsgId) {
     const temperature = parseFloat($("tempSlider").value);
     const maxTokens = _getMaxTokens();
     const mtParam = maxTokens ? `&max_tokens=${maxTokens}` : '';
-    const res = await _chatControl.fetch(generation, `/api/conversations/${currentConvId}/regenerate?context_limit=${cl}&whisper_mode=${whisperMode}&temperature=${temperature}${mtParam}&tts_enabled=${ttsEnabled}&tts_voice=${encodeURIComponent(ttsVoiceId)}`, {
+    const retryParam = retryUserId ? "&retry_user_id="+encodeURIComponent(retryUserId) : "";
+    const res = await _chatControl.fetch(generation, `/api/conversations/${currentConvId}/regenerate?context_limit=${cl}&whisper_mode=${whisperMode}&temperature=${temperature}${mtParam}&tts_enabled=${ttsEnabled}&tts_voice=${encodeURIComponent(ttsVoiceId)}${retryParam}`, {
       method: "POST", headers: {"Content-Type": "application/json"},
       signal: generation.controller.signal
     });
@@ -3573,6 +3582,7 @@ async function regenerateMsg(aiMsgId) {
             scrollBottom();
           } else if (d.type === "stream_error") {
             handleRealtimeStreamError(newId, d.content, $("modelSelect")?.value);
+            newId = null;
           } else if (d.type === "debug" && newId) {
             msgDebugData[newId] = d;
             renderDebugBar(newId);
@@ -3615,6 +3625,9 @@ async function regenerateMsg(aiMsgId) {
     if (err.name === 'AbortError') {
       console.log("用户中止重新生成");
     } else {
+      if (retryUserId) {
+        showToast(err.message === '请求失败 (409)' ? '正在回复或消息已变化，请稍后刷新查看。' : '这次未能重试，原消息仍在。');
+      }
       console.error("重新生成失败:", err);
       _stopTypingAnim();
       addErrorToSystemLog(`重新生成失败: ${err.message || err}`, $("modelSelect")?.value);

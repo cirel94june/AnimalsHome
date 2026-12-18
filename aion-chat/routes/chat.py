@@ -20,7 +20,7 @@ from config import DEFAULT_MODEL, MODELS, aion_model_key as private_model_key, a
 from database import get_db
 from ws import manager
 from reply_timing import model_started
-from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task)
+from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation)
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context
@@ -41,7 +41,7 @@ from stream_reply import resolve_stream_failure
 from widget_control import process_widget_control_commands
 from stream_safety import (
     CHAT_STREAM_POLICY,
-    StreamSafetyResult,
+    StreamSafetyResult, StreamActivity, describe_failure,
     consume_safe_stream,
 )
 from safe_live_stream import consume_safe_live_stream
@@ -415,6 +415,8 @@ async def _consume_chat_realtime_stream(
 _AI_ERROR_PREFIXES = (
     "[CodexCLI错误",
     "[Gemini错误",
+    "[GeminiCLI错误",
+    "[自定义中转站错误",
     "[AntigravityCLI错误",
     "[硅基流动错误",
     "[中转站错误",
@@ -435,6 +437,129 @@ def _is_ai_error_text(text: str) -> bool:
             return False
         return isinstance(payload, dict) and bool(payload.get("error"))
     return False
+
+
+def _private_reply_rejection(text: str, *, complete: bool = True) -> bool:
+    """Recognize explicit relay envelopes, not conversational refusals."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return complete
+    if stripped.startswith(_AI_ERROR_PREFIXES):
+        return True
+    # Some relays return only a plaintext status (including HTTP-200 bodies).
+    # Keep an exact complete marker distinct from ordinary prose that quotes it.
+    if complete and re.fullmatch(r"(?:HTTP(?:/\S+)?\s+)?403[ :：-]+Access[ \t]+denied[.!。]?", stripped, re.I):
+        return True
+    if re.match(r"^(?:HTTP(?:/\S+)?\s*)?(?:40[013]|422|429|5\d\d)\s*[:： -]\s*(?:unauthori[sz]ed|forbidden|bad request|too many requests|upstream|bad gateway|service unavailable|error)|^(?:upstream (?:rejection|error)|request (?:rejected|blocked)(?: by (?:the )?(?:provider|upstream|safety|content filter))?|(?:model|provider) refused to (?:answer|respond)|content[_ -]filter(?:ed)?|中转站拒绝(?:了)?请求|模型拒绝回答|线路拒绝(?:了)?请求)(?:\b|[：:。]|$)", stripped, re.I):
+        return True
+    if not stripped.startswith("{"):
+        return False
+    try:
+        value = json.loads(stripped)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(value, dict):
+        return False
+    return bool(value.get("error") or value.get("refusal") or
+                value.get("type") in ("error", "refusal", "response.failed") or
+                value.get("finish_reason") == "content_filter")
+
+
+async def _private_provider_output(source, meta, cancel_event):
+    """Hold a suspect prefix until classification; never forward a relay body."""
+    from contextlib import aclosing
+    meta["_aion_private_strict_response"] = True
+    meta.pop("provider_error", None)
+    held = ""
+    checking = True
+    async with aclosing(source):
+        async for chunk in source:
+            if meta.get("provider_error"):
+                return
+            if isinstance(chunk, StreamActivity) or chunk.startswith(CLI_STATUS_PREFIX):
+                yield chunk
+                continue
+            if not checking:
+                if chunk.lstrip().startswith(_AI_ERROR_PREFIXES):
+                    meta["provider_error"] = "provider rejection"
+                    return
+                yield chunk
+                continue
+            held += chunk
+            clean = held.lstrip()
+            if _private_reply_rejection(held, complete=False):
+                meta["provider_error"] = "provider rejection"
+                return
+            if clean.startswith("{") and len(clean) <= CHAT_STREAM_POLICY.max_chars:
+                yield StreamActivity()
+            elif len(clean) < 64 and not clean.startswith("{") and len(held) <= CHAT_STREAM_POLICY.max_chars:
+                yield StreamActivity()
+            else:
+                if clean.startswith("{"):
+                    meta["provider_error"] = "upstream returned an oversized envelope"
+                    return
+                checking = False
+                yield held
+                held = ""
+    if meta.get("provider_error") or cancel_event.is_set():
+        return
+    if held:
+        if _private_reply_rejection(held):
+            meta["provider_error"] = "provider rejection"
+        else:
+            yield held
+
+
+async def _private_publish_failure(queue, result, meta, *, manual_retry=False):
+    detail = meta.get("provider_error") or result.diagnostic_error
+    if not (manual_retry or result.stop_reason or detail or _private_reply_rejection(result.committed_text)):
+        return False
+    reason = describe_failure(detail) if detail else ""
+    if not reason:
+        if detail == "empty_visible_response":
+            reason = "模型没返回可用的回复"
+        elif detail:
+            reason = "线路拒绝了请求或返回异常"
+        elif result.stop_reason in ("idle_timeout", "total_timeout"):
+            reason = "线路太久没有回应"
+        elif result.stop_reason == "transport" or manual_retry:
+            reason = "回复连接异常"
+        elif result.stop_reason:
+            reason = "回复未能完整生成"
+        else:
+            reason = "模型没返回可用的回复"
+    await queue.put({"type": "stream_reset"})
+    await queue.put({"type": "stream_error", "content": f"{reason}。原消息已保留，可重试回复。"})
+    return True
+
+
+_private_retry_scopes = {}
+
+
+def _track_private_retry(conv_id, scope, task, cancel_event=None):
+    def release(_):
+        if _private_retry_scopes.get(conv_id) is not scope or scope.tasks:
+            return
+        if scope.stop_task is not None and not scope.stop_task.done():
+            scope.stop_task.add_done_callback(release)
+            return
+        _private_retry_scopes.pop(conv_id, None)
+    def finished(result):
+        if cancel_event is not None and active_generations.get(conv_id) is cancel_event:
+            active_generations.pop(conv_id, None)
+        release(result)
+    task.add_done_callback(finished)
+
+
+def _claim_private_retry(conv_id):
+    scope = current_generation()
+    if scope is None:
+        return None
+    if _private_retry_scopes.get(conv_id) or active_generations.get(conv_id):
+        raise HTTPException(409, "该对话正在回复，请稍后再试")
+    _private_retry_scopes[conv_id] = scope
+    _track_private_retry(conv_id, scope, asyncio.current_task())
+    return scope
 
 
 def _conversation_dict(row) -> dict:
@@ -1556,7 +1681,12 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
 
             async def content_stream():
                 _mark_first_text = model_started()
-                async for chunk in isolate_model_stream(stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event), usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
+                raw_source = stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event)
+                checked_source = _private_provider_output(raw_source, usage_meta, cancel_event)
+                async for chunk in isolate_model_stream(checked_source, usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
+                    if isinstance(chunk, StreamActivity):
+                        yield chunk
+                        continue
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
@@ -1567,22 +1697,17 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 content_stream,
                 _q,
                 model_key=model_key,
-                tts_streamer=tts_streamer,
+                # Do not speak unvalidated content as a real reply.
+                tts_streamer=None,
             )
-            if manual_retry:
-                await _q.put({"type": "stream_error", "content": "回复连接异常，可重试"})
+            if cancel_event.is_set():
+                return
+            if await _private_publish_failure(_q, stream_result, usage_meta, manual_retry=manual_retry):
                 return
             full_text = stream_result.committed_text
             safety_notice = stream_result.notice
-            has_error = stream_result.stop_reason is not None
-            error_text = stream_result.diagnostic_error or stream_result.stop_reason
-
-            stripped = full_text.strip()
-            if not has_error and _is_ai_error_text(stripped):
-                has_error = True
-                error_text = stripped
-            if safety_notice:
-                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+            if tts_streamer and visible_text:
+                await tts_streamer.feed_async(visible_text)
 
             if not has_error:
                 full_text = await process_music_playlists(full_text, actor="aion", source_type="private",
@@ -2274,7 +2399,12 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             async def content_stream():
                 _mark_first_text = model_started()
-                async for chunk in isolate_model_stream(stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event), usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
+                raw_source = stream_ai(history, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event)
+                checked_source = _private_provider_output(raw_source, usage_meta, cancel_event)
+                async for chunk in isolate_model_stream(checked_source, usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
+                    if isinstance(chunk, StreamActivity):
+                        yield chunk
+                        continue
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
@@ -2285,23 +2415,17 @@ async def send_message(conv_id: str, body: MsgCreate):
                 content_stream,
                 _q,
                 model_key=model_key,
-                tts_streamer=tts_streamer,
+                # Do not speak unvalidated content as a real reply.
+                tts_streamer=None,
             )
-            if manual_retry:
-                await _q.put({"type": "stream_error", "content": "回复连接异常，可重试"})
+            if cancel_event.is_set():
+                return
+            if await _private_publish_failure(_q, stream_result, usage_meta, manual_retry=manual_retry):
                 return
             full_text = stream_result.committed_text
             safety_notice = stream_result.notice
-            has_error = stream_result.stop_reason is not None
-            error_text = stream_result.diagnostic_error or stream_result.stop_reason
-
-            # 检查 AI 返回的错误文本
-            stripped = full_text.strip()
-            if not has_error and _is_ai_error_text(stripped):
-                has_error = True
-                error_text = stripped
-            if safety_notice:
-                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+            if tts_streamer and visible_text:
+                await tts_streamer.feed_async(visible_text)
 
             if not has_error:
                 full_text = await process_music_playlists(full_text, actor="aion", source_type="private",
@@ -3778,15 +3902,30 @@ async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
 # ── 重新生成 AI 回复 ──────────────────────────────
 @router.post("/api/conversations/{conv_id}/regenerate")
 @cancellable("private", _save_cancelled_reply)
-async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode: bool = False, fast_mode: bool = False, temperature: Optional[float] = None, max_tokens: Optional[int] = None, tts_enabled: bool = False, tts_voice: str = ""):
+async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode: bool = False, fast_mode: bool = False, temperature: Optional[float] = None, max_tokens: Optional[int] = None, tts_enabled: bool = False, tts_voice: str = "", retry_user_id: str = ""):
+    retry_scope = _claim_private_retry(conv_id) if retry_user_id else None
     async with get_db() as db:
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
         model_key = private_model_key(conv["model"] if conv else "")  # 先看名片上的（见 aion_model_key）
 
+        retry_row = None
+        if retry_user_id:
+            latest = await db.execute(
+                "SELECT * FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (conv_id,),
+            )
+            retry_row = await latest.fetchone()
+            if retry_row is None or retry_row["role"] != "user" or retry_row["id"] != retry_user_id:
+                raise HTTPException(409, "消息已变化，请刷新后再试")
+
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", context_limit, stable_window=True)  # 所有私聊窗口 + 群聊
+    if retry_row is not None:
+        # Retry this original turn, regardless of newer traffic in other windows.
+        merged = [m for m in merged if not (m.get("id") == retry_user_id and m.get("source") == "private")]
+        merged.append({**dict(retry_row), "sender": "user", "source": "private"})
     history = render_merged_timeline(merged, "aion")
 
     # 图片保留最近两轮用户上下文 + 语音消息处理（与 send_message 一致）
@@ -3803,6 +3942,11 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         memory_hub_bridge.spoken_text(history[last_user_idx].get("content"), history[last_user_idx].get("attachments"))
         if last_user_idx >= 0 else ""
     )
+    if retry_row is not None:
+        lounge_request_text = retry_row["content"]
+        hub_query_text = memory_hub_bridge.spoken_text(
+            retry_row["content"], _decode_message_attachments(retry_row["attachments"]),
+        )
     _process_voice_attachments_in_history(history, keep_idx=last_user_idx)
 
     # 本地前置路由：取最近实际对话用于记忆查询
@@ -3972,7 +4116,12 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             async def content_stream():
                 _mark_first_text = model_started()
-                async for chunk in isolate_model_stream(stream_ai(history, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event), usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
+                raw_source = stream_ai(history, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event)
+                checked_source = _private_provider_output(raw_source, usage_meta, cancel_event)
+                async for chunk in isolate_model_stream(checked_source, usage_meta, status_prefix=CLI_STATUS_PREFIX, cancel_event=cancel_event):
+                    if isinstance(chunk, StreamActivity):
+                        yield chunk
+                        continue
                     if chunk.startswith(CLI_STATUS_PREFIX):
                         await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
                         continue
@@ -3983,23 +4132,17 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 content_stream,
                 _q,
                 model_key=model_key,
-                tts_streamer=regen_tts,
+                # Do not speak unvalidated content as a real reply.
+                tts_streamer=None,
             )
-            if manual_retry:
-                await _q.put({"type": "stream_error", "content": "回复连接异常，可重试"})
+            if cancel_event.is_set():
+                return
+            if await _private_publish_failure(_q, stream_result, usage_meta, manual_retry=manual_retry):
                 return
             full_text = stream_result.committed_text
             safety_notice = stream_result.notice
-            has_error = stream_result.stop_reason is not None
-            error_text = stream_result.diagnostic_error or stream_result.stop_reason
-
-            # 检查 AI 返回的错误文本
-            stripped = full_text.strip()
-            if not has_error and _is_ai_error_text(stripped):
-                has_error = True
-                error_text = stripped
-            if safety_notice:
-                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+            if regen_tts and visible_text:
+                await regen_tts.feed_async(visible_text)
 
             if not has_error:
                 full_text = await process_music_playlists(full_text, actor="aion", source_type="private",
@@ -4368,7 +4511,9 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                     pass
             await _q.put({"type": "done"})
 
-    spawn_generation_task(_bg_generate())
+    reply_task = spawn_generation_task(_bg_generate())
+    if retry_scope is not None:
+        _track_private_retry(conv_id, retry_scope, reply_task, cancel_event)
 
     async def generate():
         """SSE 转发：从队列读取事件转发给客户端。客户端断开时生成器关闭，后台任务不受影响。"""
