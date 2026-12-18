@@ -40,7 +40,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from config import BASE_DIR, DATA_DIR
+from config import BASE_DIR, DATA_DIR, LOUNGE_DATA_DIR
 from request_limits import read_body_limited
 
 router = APIRouter()
@@ -63,7 +63,7 @@ DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 
 def sources() -> list[tuple[Path, str]]:
     """要备份的目录和它在包里的名字。不存在的跳过（本机开发时没有会客室）。"""
-    lounge = BASE_DIR.parent / "AionsHome-Visitor-Lounge" / "data"
+    lounge = LOUNGE_DATA_DIR
     return [(path, name) for path, name in ((DATA_DIR, "data"), (lounge, "lounge")) if path.is_dir()]
 
 

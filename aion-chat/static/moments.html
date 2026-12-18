@@ -120,6 +120,7 @@
 }
 .moment-images.one { grid-template-columns:minmax(0, 220px); max-width:220px; }
 .moment-images.one img { aspect-ratio:auto; max-height:260px; object-fit:contain; }
+.moment-image-missing { min-height:46px; display:grid; place-items:center; padding:6px; border-radius:6px; background:var(--bg); color:var(--text3); font-size:12px; text-align:center; }
 .moment-del {
   position:absolute; top:2px; right:10px;
   background:none; border:none; color:var(--text3);
@@ -320,35 +321,63 @@ let nameMap = {};  // author → display name
 let avatarMap = {};  // author → 头像地址（来自相遇卡）
 let pendingMomentAttachments = [];
 
+// Cache presentation only; never retain auth, model settings or Moments bodies here.
+const ACTOR_DISPLAY_KEY = 'moments_actor_display_v1';
+const ACTOR_KEY = /^(?:user|aion|connor|ai[3-6])$/;
+const NEUTRAL_AVATAR = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2232%22 fill=%22%23e2e8f0%22/%3E%3Ccircle cx=%2232%22 cy=%2225%22 r=%2210%22 fill=%22%2394a3b8%22/%3E%3Cpath d=%22M13 55c0-20 38-20 38 0%22 fill=%22%2394a3b8%22/%3E%3C/svg%3E';
+function rememberActorDisplay(entries) {
+  if (!Array.isArray(entries)) return false;
+  let updated = false;
+  for (const a of entries) {
+    if (!a || !ACTOR_KEY.test(String(a.id || ''))) continue;
+    if (typeof a.name === 'string' && a.name.trim() && a.name.length <= 100) {
+      nameMap[a.id] = a.name.trim(); updated = true;
+    }
+    if (typeof a.avatar === 'string' && /^\/(?:skin-assets|public|static)\/[A-Za-z0-9_.\/-]+$/.test(a.avatar) && !a.avatar.includes('..')) {
+      avatarMap[a.id] = a.avatar; updated = true;
+    }
+  }
+  return updated;
+}
+function restoreActorDisplay() {
+  try { rememberActorDisplay(JSON.parse(localStorage.getItem(ACTOR_DISPLAY_KEY) || '[]')); } catch (_) {}
+}
+function rememberActorDisplayCache() {
+  try {
+    localStorage.setItem(ACTOR_DISPLAY_KEY, JSON.stringify(
+      Object.keys({...nameMap, ...avatarMap}).filter(k => ACTOR_KEY.test(k))
+        .map(id => ({id, name: nameMap[id], avatar: avatarMap[id]}))
+    ));
+  } catch (_) {}
+}
+async function readActorDisplay() {
+  const read = async path => {
+    const response = await fetch(path, {cache: 'no-store'});
+    if (!response.ok) throw new Error('actor display unavailable');
+    return response.json();
+  };
+  const [people, wb, cr] = await Promise.allSettled([
+    read('/api/actors'), read('/api/worldbook'), read('/api/chatroom/config'),
+  ]);
+  const result = [];
+  if (wb.status === 'fulfilled') result.push({id:'user',name:wb.value.user_name},{id:'aion',name:wb.value.ai_name});
+  if (cr.status === 'fulfilled') result.push({id:'connor',name:cr.value.connor_name});
+  if (people.status === 'fulfilled' && Array.isArray(people.value.actors)) result.push(...people.value.actors);
+  if (rememberActorDisplay(result)) {
+    rememberActorDisplayCache();
+    renderList();
+  }
+  return people.status === 'fulfilled' && Array.isArray(people.value.actors);
+}
+
 // ── 初始化 ──
 async function init() {
+  restoreActorDisplay();
   restoreMomentsSnapshot();
   const momentsPromise = loadMoments(1, false);
-  // 名字、已读状态和朋友圈首屏互不依赖，弱网下并行完成。
-  try {
-    const [wb, crCfg] = await Promise.all([
-      api('GET', '/api/worldbook'),
-      api('GET', '/api/chatroom/config'),
-    ]);
-    nameMap = {
-      user: wb.user_name || '用户',
-      aion: wb.ai_name || 'AI',
-      connor: crCfg.connor_name || 'Connor',
-    };
-  } catch(e) {
-    nameMap = { user: '用户', aion: 'AI', connor: 'Connor' };
-  }
-  // 座位 3～6（狗蛋等）的名字和头像
-  try {
-    const people = await api('GET', '/api/actors');
-    (people.actors || []).forEach(a => {
-      if (!a || !a.id) return;
-      if (a.name && !['user', 'aion', 'connor'].includes(a.id)) nameMap[a.id] = a.name;
-      if (a.avatar) avatarMap[a.id] = a.avatar;
-    });
-  } catch(e) {}
-  renderList();
-
+  void readActorDisplay().then(ok => {
+    if (!ok) setTimeout(() => { void readActorDisplay(); }, 750);
+  });
   // 标记已读
   api('POST', '/api/moments/mark-read').then(() => {
     try { window.top?.refreshUnread?.(); } catch (_) {}  // 首页「家里的事」的红点马上跟着消
@@ -427,14 +456,15 @@ function restoreMomentsSnapshot() {
 }
 
 function getAuthorName(author) {
-  return nameMap[author] || author;
+  return nameMap[author] || (author === 'user' ? '你' : 'AI 伙伴');
 }
 
 function getAvatarUrl(author) {
-  if (author === 'user') return '/public/UserIcon.png';
+  if (author === 'user') return avatarMap[author] || '/public/UserIcon.png';
   if (avatarMap[author]) return avatarMap[author];
   if (author === 'aion') return '/public/AIIcon.png';
-  return '/public/codexicon.png';
+  if (author === 'connor') return '/public/codexicon.png';
+  return NEUTRAL_AVATAR;
 }
 
 function relativeTime(ts) {
@@ -474,8 +504,15 @@ function renderMomentImages(atts) {
   if (!urls.length) return '';
   const cls = urls.length === 1 ? 'moment-images one' : 'moment-images';
   return `<div class="${cls}">` + urls.map(url =>
-    `<img src="${escapeHtml(url)}" alt="配图" loading="lazy" onclick="openMomentImage('${escapeHtml(url)}')">`
+    `<img src="${escapeHtml(url)}" alt="配图" loading="lazy" onclick="openMomentImage(this.getAttribute('src'))" onerror="showMomentImageUnavailable(this)">`
   ).join('') + '</div>';
+}
+
+function showMomentImageUnavailable(img) {
+  const notice = document.createElement('span');
+  notice.className = 'moment-image-missing';
+  notice.textContent = '原图暂不可用';
+  img.replaceWith(notice);
 }
 
 function openMomentImage(url) {
@@ -619,7 +656,7 @@ function renderMomentCard(m) {
   const authorName = getAuthorName(m.author);
   const avatarUrl = getAvatarUrl(m.author);
   const timeStr = relativeTime(m.created_at);
-  const comments = m.comments || [];
+  const comments = (m.comments || []).filter(c => !(["mt_1795990044618", "mt_1796076261906", "mt_1796112267235", "mt_1796131659737", "mt_1796358554011", "mt_1796358561987", "mt_1796375149707", "mt_1796391178234", "mt_1796767760517", "mt_1796831984381", "mt_1796959522961", "mt_1797058331893", "mt_1797071234831", "mt_1797114132457", "mt_1797171446477", "mt_1797219444384", "mt_1797285994047", "mt_1797314444076", "mt_1797315585507"].includes(m.id) && c.id === null && c.reply_to_id === null && m.author === c.author && typeof m.content === 'string' && m.content.trim() !== '' && typeof c.content === 'string' && m.content.trim() === c.content.trim() && Math.abs(Number(c.created_at)-Number(m.created_at)-60) < 0.001)); /* home_restore_exact_duplicate_comment_v1 */
   const reactions = m.reactions || [];
   const imagesHtml = renderMomentImages(m.attachments);
 

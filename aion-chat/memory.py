@@ -4,7 +4,7 @@
 
 from clock_text import now_text
 from reply_timing import timed
-import json, time, struct, math, asyncio, re
+import json, time, struct, math, asyncio, re, os, tempfile
 from datetime import datetime, timedelta
 
 import aiosqlite, httpx
@@ -1199,6 +1199,17 @@ async def _generate_digest_diary(
     }
 
 
+AUTO_DIGEST_GROUP_CAP = 6
+AUTO_DIGEST_SAME_ANCHOR_FAILURE_CAP = 2
+_DIGEST_RUN_LOCK = asyncio.Lock()
+
+
+def _bounded_digest_groups(groups: list, automatic: bool) -> tuple[list, bool]:
+    if automatic and len(groups) > AUTO_DIGEST_GROUP_CAP:
+        return groups[:AUTO_DIGEST_GROUP_CAP], True
+    return groups, False
+
+
 async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> dict:
     """
     核心总结逻辑，manual_digest 和 auto_digest 共用。
@@ -1209,6 +1220,10 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
 
     try:
         anchor_ts = load_digest_anchor()
+        if min_messages > 0 and (not math.isfinite(anchor_ts) or anchor_ts <= 0):
+            return {"ok": False, "reason": "missing_digest_anchor",
+                    "message": "自动总结已暂停：记忆进度缺失，未调用模型，未改动原文。",
+                    "new_memories_count": 0, "processed_messages": 0}
         covered_ids = set()
         digest_window_last_ts = anchor_ts
 
@@ -1307,7 +1322,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
     if user_persona:
         persona_block += f"[{user_name}的人设]\n{user_persona}\n\n"
 
-    groups = _split_into_groups(new_msgs)
+    groups, auto_backlog_deferred = _bounded_digest_groups(_split_into_groups(new_msgs), min_messages > 0)
     total_new = 0
     all_summaries = []
     model_failure_detected = False
@@ -1436,6 +1451,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
 
     if (
         not digest_incomplete
+        and not auto_backlog_deferred
         and total_new > 0
         and digest_window_last_ts > new_msgs[-1]["created_at"]
     ):
@@ -1459,7 +1475,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
     diary_generation["ok"] = bool(total_new > 0 and all_summaries and not model_failure_detected and not digest_incomplete)
     diary_generation["message"] = "日记由独立每日调度处理"
 
-    followup_model_calls_allowed = bool(diary_generation.get("ok"))
+    followup_model_calls_allowed = bool(diary_generation.get("ok")) and not auto_backlog_deferred
 
     ai_wish_created = False
     if allow_ai_wishes and total_new > 0 and all_summaries and followup_model_calls_allowed and not digest_incomplete:
@@ -1502,9 +1518,12 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
         except Exception as e:
             print(f"[digest] wish decision failed: {e}")
 
-    result_message = f"总结完成：处理了 {len(new_msgs)} 条消息（{len(groups)} 组），生成了 {total_new} 条新记忆"
+    considered_count = sum(len(group) for group in groups) if auto_backlog_deferred else len(new_msgs)
+    result_message = f"总结完成：本轮范围 {considered_count} 条消息（{len(groups)} 组），生成了 {total_new} 条新记忆"
     if total_new > 0:
         result_message += f"；{diary_generation.get('message') or '日记阶段状态未知'}"
+    if auto_backlog_deferred:
+        result_message += "；剩余内容未处理，锚点停在已成功组。"
     if model_failure_detected:
         result_message += "；记忆总结模型调用失败，锚点停在最后成功写入的分组，可稍后继续重试"
     if digest_incomplete:
@@ -1513,20 +1532,90 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
         "ok": True,
         "message": result_message,
         "new_memories_count": total_new,
-        "processed_messages": len(new_msgs),
+        "processed_messages": considered_count,
+        "deferred_messages": len(new_msgs) - considered_count,
+        "digest_group_failed": bool(model_failure_detected or digest_incomplete),
         "ai_wish_created": ai_wish_created,
         "diary_generation": diary_generation,
     }
 
 
+def _legacy_digest_guard_path():
+    from config import DIGEST_ANCHOR_PATH
+    return DIGEST_ANCHOR_PATH.with_name("digest_auto_guard.json")
+
+
+def _legacy_digest_guard_load(path):
+    try:
+        raw = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(raw, dict) or set(raw) != {"anchor", "failures"}:
+        raise ValueError("invalid digest guard record")
+    anchor, failures = raw["anchor"], raw["failures"]
+    if not isinstance(anchor, (int, float)) or not math.isfinite(anchor) or anchor <= 0:
+        raise ValueError("invalid digest guard anchor")
+    if type(failures) is not int or not 1 <= failures <= AUTO_DIGEST_SAME_ANCHOR_FAILURE_CAP:
+        raise ValueError("invalid digest guard counter")
+    return raw
+
+
+def _legacy_digest_guard_save(path, anchor, failures):
+    fd, name = tempfile.mkstemp(prefix=".digest-auto-guard-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump({"anchor": anchor, "failures": failures}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def _legacy_digest_guard_paused(reason, message):
+    return {"ok": False, "reason": reason, "message": message,
+            "new_memories_count": 0, "processed_messages": 0}
+
+
 async def manual_digest() -> dict:
-    """手动触发记忆总结（无最低条数限制）"""
-    return await _do_digest(min_messages=0, allow_ai_wishes=False)
+    """手动总结不使用自动重试预算。"""
+    async with _DIGEST_RUN_LOCK:
+        return await _do_digest(min_messages=0, allow_ai_wishes=False)
 
 
 async def auto_digest() -> dict:
-    """自动定时记忆总结（至少 40 条未总结消息才执行）"""
-    return await _do_digest(min_messages=40, allow_ai_wishes=True)
+    """定时总结；同一进度最多两次失败尝试，手动核验后可继续。"""
+    async with _DIGEST_RUN_LOCK:
+        prior_anchor = load_digest_anchor()
+        if not math.isfinite(prior_anchor) or prior_anchor <= 0:
+            return _legacy_digest_guard_paused("missing_digest_anchor", "自动总结已暂停：记忆进度缺失，未调用模型。")
+        path = _legacy_digest_guard_path()
+        try:
+            state = _legacy_digest_guard_load(path)
+            prior_failures = state.get("failures", 0) if state.get("anchor") == prior_anchor else 0
+            if prior_failures >= AUTO_DIGEST_SAME_ANCHOR_FAILURE_CAP:
+                return _legacy_digest_guard_paused("digest_anchor_retry_limit", "同一进度已两次失败，暂停自动重试；原文保留。")
+            # Reserve before the provider request so process interruption can't reset the count.
+            _legacy_digest_guard_save(path, prior_anchor, prior_failures + 1)
+        except (OSError, ValueError):
+            return _legacy_digest_guard_paused("digest_budget_unavailable", "自动总结保护状态不可用，本轮未调用模型。")
+        result = await _do_digest(min_messages=40, allow_ai_wishes=True)
+        now_anchor = load_digest_anchor()
+        try:
+            if result.get("digest_group_failed"):
+                if math.isfinite(now_anchor) and now_anchor > 0 and now_anchor != prior_anchor:
+                    _legacy_digest_guard_save(path, now_anchor, 1)
+            else:
+                # No failed group (including too few messages). Undo the reservation
+                # without permitting a retry against a different, unresolved cursor.
+                if prior_failures:
+                    _legacy_digest_guard_save(path, prior_anchor, prior_failures)
+                else:
+                    path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass  # An uncleared reservation is intentionally fail-closed.
+        return result
 
 
 # Seeky 导入仍共用时间解析；旧版草稿压缩流程已退役。

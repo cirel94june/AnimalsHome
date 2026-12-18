@@ -413,6 +413,9 @@ body[data-theme="light"] .model-picker { background: #f7f8fc; color: #1f2a44; }
 .model-picker-list { overflow-y: auto; flex: 1; min-height: 120px; display: flex; flex-direction: column; gap: 2px; }
 .model-picker-list label { display: flex; align-items: center; gap: 10px; padding: 8px 4px; font-size: 14px; word-break: break-all; }
 .model-picker-list label.is-added { opacity: .5; }
+.catalog-evidence { margin: 8px 0; overflow-wrap: anywhere; }
+.catalog-not-listed { color: #da994b; font-size: 13px; }
+.catalog-missing-in-picker { max-height: 100px; overflow: auto; }
 .model-picker-list input { width: 18px; height: 18px; flex: none; }
 .model-picker-foot { display: flex; gap: 8px; }
 .model-picker-foot .ghost-btn { flex: 1; min-height: 40px; }
@@ -738,6 +741,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
           <p class="sub-title">Codex 登录态（用订阅，不另外花 API 钱）</p>
           <p class="hint" id="codexModelsHint">读取中…</p>
           <div id="codexModelsList" class="route-list"></div>
+          <div id="codexModelsMissing" class="catalog-evidence catalog-not-listed" role="status" hidden></div>
           <div class="section-actions">
             <button class="ghost-btn" type="button" id="codexModelsRefreshBtn" onclick="refreshCodexModels()">⟳ 刷新 Codex 模型</button>
           </div>
@@ -1251,6 +1255,41 @@ function applyCustomEndpoint(routeIndex, input) {
   renderCustomRoutes(customProviderBucket(source,routeIndex).key);
 }
 
+
+// catalog-status-20261217-v1
+var routeCatalogResults = new WeakMap();
+function catalogModelId(value) {
+  return typeof value === "string" ? value.trim().replace(/^models\//, "") : "";
+}
+function catalogMissing(saved, reported) {
+  if (!Array.isArray(reported) || !reported.length) return [];
+  var listed = new Set(reported.map(catalogModelId).filter(Boolean));
+  if (!listed.size) return [];
+  return Array.from(new Set(saved.map(catalogModelId).filter(Boolean))).filter(function (id) { return !listed.has(id); });
+}
+function routeCatalogStatus(route) {
+  var state = routeCatalogResults.get(route);
+  if (!state || state.url !== (route.base_url || "").trim() || state.key !== (route.api_key || "").trim()) return null;
+  return state;
+}
+function routeCatalogHint(route) {
+  var state = routeCatalogStatus(route);
+  if (!state) return "";
+  var missing = catalogMissing((route.models || []).map(function (m) { return m.model; }), state.ids);
+  var prefix = state.failed ? "本次刷新失败，不能据此判断下架。" : "刚查的目录返回了 " + state.ids.length + " 个模型。";
+  if (state.failed && state.ids.length) prefix += " 下方沿用上一次成功结果。";
+  if (missing.length) prefix += " 有 " + missing.length + " 个已配置模型未返回。";
+  return '<p class="hint catalog-evidence" role="status">' + escHtml(prefix) + '</p>';
+}
+function routeCatalogBadge(route, model) {
+  var state = routeCatalogStatus(route);
+  var id = catalogModelId(model.model);
+  if (!state || !state.ids.length || !id) return "";
+  var listed = state.ids.indexOf(id) >= 0;
+  if (!listed) return '<span class="catalog-not-listed">' + (state.failed ? "上次未返回" : "本次未返回") + '</span>';
+  return '<span class="hint">' + (state.failed ? "上次列出" : "目录已列出") + '</span>';
+}
+
 function renderCustomRoutes(forceOpen) {
   var list = $("customRoutesList");
   if (!list) return;
@@ -1269,7 +1308,7 @@ function renderCustomRoutes(forceOpen) {
       return '' +
         '<div class="model-card">' +
           '<div class="model-card-head">' +
-            '<span class="model-index">模型 ' + (modelIndex + 1) + '</span>' +
+            '<span class="model-index">模型 ' + (modelIndex + 1) + '</span>' + routeCatalogBadge(route, model) +
             '<div class="model-card-actions">' +
               '<button class="ghost-btn danger-btn model-delete" type="button" title="删除模型" onclick="removeCustomModel(' + routeIndex + ', ' + modelIndex + ')">×</button>' +
             '</div>' +
@@ -1323,7 +1362,7 @@ function renderCustomRoutes(forceOpen) {
     return '' +
       '<div class="route-card" data-route-id="' + escAttr(route.id) + '">' +
         '<div class="route-head">' +
-          '<div class="route-title">' + (route.name ? escHtml(route.name) : '未命名分组') + '<small>' + route.models.length + ' 个模型</small></div>' +
+          '<div class="route-title">' + (route.name ? escHtml(route.name) : '未命名分组') + '<small>' + route.models.length + ' 个模型</small>' + routeCatalogHint(route) + '</div>' +
           '<div class="route-actions">' +
             '<button class="ghost-btn route-icon-btn route-toggle ' + (collapsed ? '' : 'is-open') + '" type="button" title="' + (collapsed ? '展开' : '收起') + '" onclick="toggleCustomRoute(' + routeIndex + ')"><span>›</span></button>' +
             '<button class="ghost-btn route-icon-btn danger-btn" type="button" title="删除分组" onclick="removeCustomRoute(' + routeIndex + ')">×</button>' +
@@ -1527,9 +1566,19 @@ async function fetchRouteModels(routeIndex, button) {
     // A group may have been removed or its credential changed while loading.
     const currentIndex = customModelRoutes.indexOf(route);
     if (currentIndex < 0 || (route.base_url || "").trim() !== baseUrl || (route.api_key || "").trim() !== requestedKey) return;
-    openModelPicker(currentIndex, res.models || []);
+    var raw = Array.isArray(res.models) ? res.models : [];
+    var ids = Array.from(new Set(raw.map(catalogModelId).filter(Boolean)));
+    if (!ids.length) throw new Error("没有可比对的模型");
+    routeCatalogResults.set(route, {url:baseUrl,key:requestedKey,ids:ids,failed:false});
+    renderCustomRoutes();
+    openModelPicker(currentIndex, ids);
   } catch (e) {
-    alert(e.message || "拉取失败");
+    var idx = customModelRoutes.indexOf(route);
+    if (idx < 0 || (route.base_url || "").trim() !== baseUrl || (route.api_key || "").trim() !== requestedKey) return;
+    var prior = routeCatalogStatus(route);
+    routeCatalogResults.set(route, {url:baseUrl,key:requestedKey,ids:prior ? prior.ids : [],failed:true});
+    renderCustomRoutes();
+    alert("拉取失败或列表为空，无法判断是否下架。原设置和上次结果保留。");
   } finally {
     button.disabled = false;
     button.textContent = label;
@@ -1538,13 +1587,16 @@ async function fetchRouteModels(routeIndex, button) {
 
 function openModelPicker(routeIndex, ids) {
   var route = customModelRoutes[routeIndex];
-  var added = new Set((route.models || []).map(function(m) { return (m.model || "").trim(); }));
+  var savedIds = (route.models || []).map(function(m) { return catalogModelId(m.model); });
+  var added = new Set(savedIds);
+  var missing = catalogMissing(savedIds, ids);
   var mask = document.createElement("div");
   mask.className = "model-picker-mask";
   mask.innerHTML =
     '<div class="model-picker" role="dialog" aria-label="选择模型">' +
       '<h3>' + escHtml(route.name || ("线路 " + (routeIndex + 1))) + ' 有 ' + ids.length + ' 个模型</h3>' +
       '<div class="hint">勾选要用的，加进这条线路。已经加过的是灰的。</div>' +
+      (missing.length ? '<div class="catalog-not-listed catalog-missing-in-picker">已配置但本次未返回（保留原设置）：' + missing.slice(0,30).map(escHtml).join("、") + (missing.length>30?" 等 "+missing.length+" 个":"") + '</div>' : '') +
       '<input class="form-input" type="search" placeholder="搜索，例如 claude / gemini / gpt">' +
       '<div class="model-picker-list">' +
         ids.map(function(id) {
@@ -1653,54 +1705,127 @@ function fillDefaultModel(rows, current) {
     option.textContent = row.key + (row.route_name ? "（" + row.route_name + "）" : "");
     return option;
   }));
+  if (current && !shared.some(function(row){return row.key===current;})) {
+    var retained=document.createElement("option");
+    retained.value=current;
+    retained.textContent=current+"（不在当前可选列表，保留原设置）";
+    select.prepend(retained);
+  }
   if (current) select.value = current;
 }
 
-// Codex 登录态：账号里现在有的模型；刷新会问一次 Codex（不调模型、不扣额度）
-function showCodexModels(models) {
+// Codex reports its model directory, which can include a cached response.
+var codexLastListed = new Map(), codexSeenMissing = new Map(), codexCatalogSerial = 0;
+function codexChoiceSlug(key) {
+  if (typeof key !== "string") return "";
+  var match = /^Codex(?:-| \u00b7 )([0-9][A-Za-z0-9.-]*)$/.exec(key.trim());
+  return match ? "gpt-" + match[1].toLowerCase() : "";
+}
+function codexNotListed(models, choices, previous) {
+  if (!Array.isArray(models) || !models.length) return [];
+  var listed = new Set(models.map(function (m) { return m && m.id; }).filter(Boolean));
+  if (!listed.size) return [];
+  var missing = new Map();
+  previous.forEach(function (name, id) { if (!listed.has(id)) missing.set(id, name); });
+  choices.forEach(function (row) {
+    if (row.id && !listed.has(row.id)) missing.set(row.id, missing.has(row.id) ? missing.get(row.id) + " · " + row.label : row.label);
+  });
+  return Array.from(missing, function (item) { return {id:item[0], detail:item[1]}; });
+}
+function showCodexModels(models, choices, refreshed) {
   var list = $("codexModelsList");
-  $("codexModelsHint").textContent = models.length
-    ? "账号里现在有这些模型，在 AI 名片、默认模型、哨兵里都能直接选。新模型出来点一下刷新就会出现，下架的会自动消失。"
-    : "还没读到 Codex 的模型（服务器上没装 Codex 或还没登录）。";
-  list.replaceChildren.apply(list, models.map(function (m) {
+  var evidence = $("codexModelsMissing");
+  var usable = Array.isArray(models) ? models.filter(function(m){return m && typeof m.id === "string" && m.id.trim();}) : [];
+  $("codexModelsHint").textContent = usable.length
+    ? (refreshed ? "刷新返回了 " : "当前读到 ") + usable.length + " 个目录条目。目录未列出不等于永久下架，也不代表已试过能否调用。"
+    : "没有读到可比对的 Codex 目录；无法判断是否下架。原设置保留。";
+  if (!usable.length) {
+    if (evidence) evidence.hidden = true;
+    return; // A blank/unreadable sample is not a deletion or a new baseline.
+  }
+  var previous = new Map(codexSeenMissing);
+  codexLastListed.forEach(function(name,id){previous.set(id,name);});
+  var missing = codexNotListed(usable, choices || [], previous);
+  var next = new Map(usable.map(function (m) { return [m.id, m.name || m.id]; }));
+  codexSeenMissing = new Map();
+  previous.forEach(function(name,id){ if (!next.has(id)) codexSeenMissing.set(id,name); });
+  codexLastListed = next;
+  list.replaceChildren.apply(list, usable.map(function (m) {
     var row = document.createElement("div");
     row.className = "hint";
-    row.textContent = "· " + m.name + "（" + m.id + "）" + (m.vision ? "" : "，不能看图");
+    row.textContent = "· " + (m.name || m.id) + "（" + m.id + "）" + (m.vision ? "" : "，不能看图");
     return row;
   }));
+  if (evidence) {
+    evidence.hidden = !missing.length;
+    var heading = document.createElement("div");
+    heading.textContent = "目录未列出（已保留原设置）";
+    evidence.replaceChildren.apply(evidence, [heading].concat(missing.slice(0, 30).map(function(m){
+      var row=document.createElement("div");
+      row.textContent=m.id+(m.detail && m.detail!==m.id?" · "+m.detail:"");
+      return row;
+    })));
+  }
 }
-
+async function codexSelectedModels(current) {
+  var keys = [];
+  var sentinel = $("sentinelCodexModelInput").value || current;
+  if (typeof sentinel === "string" && /^gpt-[a-z0-9.-]+$/.test(sentinel)) keys.push({id: sentinel, label: "哨兵已选"});
+  try {
+    var registry=await api("GET", "/api/actors");
+    for (var a of (Array.isArray(registry.actors) ? registry.actors : [])) {
+      if (a.id !== "connor") continue;
+      for (var f of ["model","background_model"]) {
+        var slug=codexChoiceSlug(a[f]);
+        if (slug) keys.push({id:slug,label:f==="model"?"Lucien 已选":"Lucien 后台已选"});
+      }
+    }
+  } catch (e) { /* Model comparison still works if saved-choice metadata is unavailable. */ }
+  return keys;
+}
 async function renderCodexModels() {
-  try { showCodexModels((await api("GET", "/api/settings/codex-models")).models || []); }
-  catch (e) { $("codexModelsHint").textContent = "读取 Codex 模型失败：" + e.message; }
+  var seq=++codexCatalogSerial;
+  try {
+    var res=await api("GET", "/api/settings/codex-models");
+    var keys=await codexSelectedModels(res.current);
+    if(seq===codexCatalogSerial) showCodexModels(res.models || [], keys, false);
+  } catch (e) {
+    if(seq===codexCatalogSerial) $("codexModelsHint").textContent = "读取 Codex 目录失败，不能据此判断下架。原设置保留。";
+  }
 }
-
 async function refreshCodexModels() {
   var btn = $("codexModelsRefreshBtn");
+  var seq = ++codexCatalogSerial;
   btn.disabled = true;
   $("codexModelsHint").textContent = "正在问 Codex…";
   try {
-    showCodexModels((await api("POST", "/api/settings/codex-models/refresh")).models || []);
-    loadSentinelCodexModels($("sentinelCodexModelInput").value || "gpt-5.6-luna");  // 哨兵下拉也换成新目录，保留当前选择
-    var rows = await api("GET", "/api/models");
-    fillDefaultModel(Array.isArray(rows) ? rows : [], $("defaultModelInput").value);
+    var result=await api("POST", "/api/settings/codex-models/refresh");
+    var keys=await codexSelectedModels(result.current);
+    if(seq!==codexCatalogSerial) return;
+    var models=Array.isArray(result.models)?result.models:[];
+    showCodexModels(models, keys, true);
+    loadSentinelCodexModels($("sentinelCodexModelInput").value || "gpt-5.6-luna", models);
+    // Refreshing cached picker options must not turn a successful directory read into a failure.
+    api("GET", "/api/models").then(function(rows){
+      if(seq===codexCatalogSerial) fillDefaultModel(Array.isArray(rows)?rows:[], $("defaultModelInput").value);
+    }).catch(function(){});
   } catch (e) {
-    $("codexModelsHint").textContent = "刷新失败：" + e.message;
+    if(seq===codexCatalogSerial) $("codexModelsHint").textContent = "刷新失败，无法判断是否下架；保留上次结果和原设置。";
   } finally {
     btn.disabled = false;
   }
 }
 
 // 哨兵的 Codex 模型：列出账号当前能用的（名字用 textContent），选过的模型下架了也照实显示，方便换新
-async function loadSentinelCodexModels(current) {
+async function loadSentinelCodexModels(current, supplied) {
   var select = $("sentinelCodexModelInput");
-  var models = [];
-  try { models = (await api("GET", "/api/settings/codex-models")).models || []; } catch (e) {}
+  var models = Array.isArray(supplied) ? supplied : [];
+  if (!Array.isArray(supplied)) { try { models = (await api("GET", "/api/settings/codex-models")).models || []; } catch (e) {} }
   var options = models.map(function (m) {
     return [m.id, m.name + (m.vision ? "" : "（不能看图）")];
   });
   if (!options.some(function (o) { return o[0] === current; })) {
-    options.unshift([current, current + (models.length ? "（账号里已没有这个模型，请换一个）" : "")]);
+    options.unshift([current, current + (models.length ? "（当前目录未列出，保留原设置）" : "")]);
   }
   select.replaceChildren.apply(select, options.map(function (o) {
     var option = document.createElement("option");

@@ -550,10 +550,49 @@ async def list_compression_history(target: str, *, limit: int = 20, offset: int 
     return {"items": [_compression_record(row) for row in rows[:limit]], "has_more": len(rows) > limit}
 
 
+def _compression_job_batch_labels(rows, jobs) -> dict[str, str]:
+    targets = {str(row["id"]): row["target"] for row in rows}
+    labels, ambiguous = {}, set()
+    for job in jobs:
+        batch_ids = _decode_json_object(job["result_json"]).get("batch_ids")
+        if (not isinstance(batch_ids, list) or not 1 <= len(batch_ids) <= 256
+                or any(not isinstance(x, str) for x in batch_ids)):
+            continue
+        if len(set(batch_ids)) != len(batch_ids):
+            ambiguous.update(x for x in batch_ids if targets.get(x) == job["target"])
+            continue
+        for index, batch_id in enumerate(batch_ids, 1):
+            if targets.get(batch_id) != job["target"]:
+                continue
+            if batch_id in labels:
+                ambiguous.add(batch_id)
+            labels[batch_id] = f"同轮整理：第 {index}/{len(batch_ids)} 批" if len(batch_ids) > 1 else ""
+    return {batch_id: label for batch_id, label in labels.items()
+            if batch_id not in ambiguous and label}
+
+
+async def _read_compression_job_labels(rows) -> dict[str, str]:
+    if not rows:
+        return {}
+    lo = min(row["completed_at"] for row in rows)
+    hi = max(row["completed_at"] for row in rows)
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT target,result_json FROM memory_compression_jobs "
+            "WHERE status='completed' AND completed_at>=? AND created_at<=? "
+            "ORDER BY completed_at DESC LIMIT 257", (lo, hi),
+        )
+        jobs = await cur.fetchall()
+    # Suppress uncertain relationships when a bounded read reaches its limit.
+    return _compression_job_batch_labels(rows, jobs) if len(jobs) < 257 else {}
+
+
 async def list_compression_events(*, since: float, limit: int = 80, target: str | None = None,
                                   cursor: tuple | None = None) -> list[dict]:
     """Completed batches are the durable events; reading them never creates duplicates."""
     rows = await _read_completed_batches(since=since, limit=limit, target=target, cursor=cursor, text_order=True)
+    job_labels = await _read_compression_job_labels(rows)
     events = []
     for raw in rows:
         row = _compression_record(raw)
@@ -565,11 +604,18 @@ async def list_compression_events(*, since: float, limit: int = 80, target: str 
         if row["durable_output_count"] is not None:
             summary += f"其中普通记忆 {row['memory_output_count']} 条，长期事实 {row['durable_output_count']} 条。"
         delta = row["delta"]
-        summary += f"净增加 {delta} 条。" if delta > 0 else f"减少 {-delta} 条。" if delta < 0 else "条数不变。"
+        if row["input_count"] and not row["output_count"]:
+            summary += "此旧批次没有生成替代记忆，输入被转入冷档，不是删除。"
+        else:
+            summary += f"净增加 {delta} 条。" if delta > 0 else f"减少 {-delta} 条。" if delta < 0 else "条数不变。"
+        batch_label = job_labels.get(str(row["id"]))
+        title = f"{name}整理了 {period} 的{label}"
+        if batch_label:
+            title += f" · {batch_label}"
         events.append({
             "timestamp": row["completed_at"], "kind": "memory_compression",
             "actor": name, "author": "aion" if row["target"] == "main" else "connor",
-            "title": f"{name}整理了 {period} 的{label}",
+            "title": title,
             "detail": f"{reflection}\n\n{summary}" if reflection else summary,
             "reflection": reflection, "source_id": row["id"], "attachments": [],
         })
@@ -825,6 +871,22 @@ async def run_calendar_compression(
         )
 
 
+def _compression_chatroom_binding(periods: list[dict], rows_by_id: dict[str, dict]) -> tuple[str, str] | None:
+    """A Home legacy job must never mix a room or ownership scope."""
+    binding = None
+    for period in periods:
+        for mem_id in period["memory_ids"]:
+            row = rows_by_id.get(mem_id) or {}
+            room_id, scope = row.get("room_id"), row.get("scope")
+            if not isinstance(room_id, str) or not room_id.strip() or scope not in ("connor", "group"):
+                return None
+            pair = (room_id, scope)
+            if binding is not None and binding != pair:
+                return None
+            binding = pair
+    return binding
+
+
 async def _run_calendar_compression(
     target: str,
     level: str,
@@ -847,6 +909,17 @@ async def _run_calendar_compression(
             "message": "目前没有可用于本次压缩的记忆，未调用模型。",
             "preview": preview,
         }
+    rows = await _candidate_rows(target, level)
+    by_id = {row["id"]: row for row in rows}
+    binding = None
+    if target == "chatroom":
+        binding = _compression_chatroom_binding(preview["periods"], by_id)
+        if binding is None:
+            return {
+                "ok": False, "reason": "mixed_or_unverified_scope",
+                "message": "本次候选涉及不同房间、记忆范围或缺少归属，已停在发送前，原记忆保持活跃。",
+                "input_count": 0, "output_count": 0,
+            }
     if progress_callback:
         await progress_callback({
             "completed_calls": 0,
@@ -857,10 +930,8 @@ async def _run_calendar_compression(
             "message": "候选已锁定，准备调用模型",
         })
 
-    rows = await _candidate_rows(target, level)
-    by_id = {row["id"]: row for row in rows}
     cfg = LEVELS[level]
-    total_inputs = total_outputs = total_calls = 0
+    total_inputs = total_outputs = total_calls = kept_active_inputs = 0
     batch_ids = []
     actor_context = _compression_actor_context(target)
     for period_chunk in _chunks(preview["periods"], cfg["periods_per_call"]):
@@ -880,6 +951,21 @@ async def _run_calendar_compression(
         budget = _compression_budget(period_chunk, by_id)
         output_contents = [item["content"] for items in period_outputs.values() for item in items]
         output_contents.extend(item["content"] for item in durable_facts)
+        if not output_contents:
+            # A well-formed empty answer is not evidence of redundancy.
+            # Keep inputs active and don't emit an archived batch or a feed card.
+            kept_active_inputs += sum(len(p["memory_ids"]) for p in period_chunk)
+            total_calls += 1
+            if progress_callback:
+                await progress_callback({
+                    "completed_calls": total_calls,
+                    "total_calls": preview["estimated_calls"],
+                    "processed_inputs": total_inputs,
+                    "total_inputs": preview["memory_count"],
+                    "created_outputs": total_outputs,
+                    "message": "本批没有生成新记忆，旧记忆保持活跃。",
+                })
+            continue
         if (
             len(output_contents) > budget["max_output_count"]
             or _content_chars(output_contents) > budget["max_content_chars"]
@@ -940,6 +1026,21 @@ async def _run_calendar_compression(
         async with get_db() as db:
             try:
                 await db.execute("BEGIN IMMEDIATE")
+                if binding is not None:
+                    placeholders = ",".join("?" for _ in input_ids)
+                    cur = await db.execute(
+                        "SELECT COUNT(*) FROM chatroom_memories WHERE "
+                        f"id IN ({placeholders}) AND room_id=? AND scope=? "
+                        "AND COALESCE(archive_state,'active')='active'",
+                        (*input_ids, *binding),
+                    )
+                    if (await cur.fetchone())[0] != len(input_ids):
+                        await db.rollback()
+                        return {
+                            "ok": False, "reason": "scope_changed_before_commit",
+                            "message": "候选的房间、记忆范围或活跃状态有变化，本批未写入。",
+                            "input_count": total_inputs, "output_count": total_outputs,
+                        }
                 await db.execute(
                     "INSERT INTO memory_compression_batches ("
                     "id, target, level, model_key, status, period_start_ts, period_end_ts, "
@@ -1023,7 +1124,10 @@ async def _run_calendar_compression(
 
     return {
         "ok": True,
-        "message": f"压缩完成：处理 {total_inputs} 条旧记忆，生成 {total_outputs} 条新记忆。",
+        "reason": "no_output_preserved" if kept_active_inputs and not batch_ids else None,
+        "kept_active_input_count": kept_active_inputs,
+        "message": f"压缩完成：处理 {total_inputs} 条旧记忆，生成 {total_outputs} 条新记忆。"
+                   + (f"另有 {kept_active_inputs} 条无替代记忆，保持活跃。" if kept_active_inputs else ""),
         "target": target,
         "level": level,
         "model_key": model_key,

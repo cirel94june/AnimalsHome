@@ -275,8 +275,9 @@ function formatMsg(s) {
 // ── 配置弹窗 ──
 function toggleConfig(e) {
   e.stopPropagation();
-  $("configPopup").classList.toggle("show");
-  if ($('configPopup').classList.contains('show')) refreshTTSVoices();
+  closePlusMenu();
+  closeSidebar();
+  if ($("configPopup").classList.toggle("show")) refreshTTSVoices();
 }
 document.addEventListener("click", e => {
   const p = $("configPopup");
@@ -4647,7 +4648,11 @@ function positionPlusMenu() {
 function togglePlusMenu() {
   const m = $('plusMenu');
   if (m.classList.contains('show')) closePlusMenu();
-  else positionPlusMenu();
+  else {
+    $('configPopup').classList.remove('show');
+    closeSidebar();
+    positionPlusMenu();
+  }
 }
 function closePlusMenu() {
   $('plusMenu').classList.remove('show');
@@ -5164,7 +5169,7 @@ function autoResize(el) {
   el.style.height = Math.min(el.scrollHeight, 200) + "px";
 }
 
-function openSidebar() { $("sidebar").classList.add("open"); $("overlay").classList.add("show"); }
+function openSidebar() { closePlusMenu(); $("configPopup").classList.remove("show"); $("sidebar").classList.add("open"); $("overlay").classList.add("show"); }
 function closeSidebar() { $("sidebar").classList.remove("open"); $("overlay").classList.remove("show"); }
 
 // ── 设置/世界书/定位 → 已拆分为独立页面 ──
@@ -5230,7 +5235,8 @@ async function fmSave() {
 function startChatApp() {
   // Open the cached desktop before any chat API finishes. Explicit message
   // links still open their target conversation instead of being covered.
-  if (!new URLSearchParams(location.search).has('conv') && window.__aionStartupPage !== '/chat') {
+  const params = new URLSearchParams(location.search);
+  if (!params.has('conv') && params.get('new') !== '1' && window.__aionStartupPage !== '/chat') {
     openSubPage(window.__aionStartupPage || '/');
   }
   if (window.__aionStartupWhisper) openWhisper();
@@ -5878,6 +5884,8 @@ function closeSubPageFromHeader() {
 function openSubPage(url) {
   rememberToyReturnPage(url);
   closeSidebar();
+  closePlusMenu();
+  $("configPopup").classList.remove("show");
   syncSubPageMode(url);
   const frame = getSubPageFrame(url);
   if (activeSubPageFrame && activeSubPageFrame !== frame) {
@@ -5907,6 +5915,7 @@ function openSubPage(url) {
   }
   $('subPageOverlay').classList.add('show');
   currentSubPage = url;
+  if (subPagePath(url) === '/') window.syncAionShellAddress?.('/');
   syncHealthRingPageVisibility();
 }
 function closeSubPage(skipReload = false) {
@@ -5924,6 +5933,7 @@ function closeSubPage(skipReload = false) {
   if (activeSubPageFrame) activeSubPageFrame.style.display = 'none';
   activeSubPageFrame = null;
   currentSubPage = null;
+  window.syncAionShellAddress?.('/chat');
   syncHealthRingPageVisibility();
   applyAionTheme(localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'dark');
   // 回到聊天页后重新加载消息列表（拿到后台生成完成的新消息）

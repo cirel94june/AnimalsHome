@@ -18,7 +18,7 @@
 <link rel="stylesheet" href="/static/voice-call.css?v=voice-call-polish-20260704g">
 <link rel="stylesheet" href="/static/chat-font-size.css?v=20260912">
 </head>
-<body class="private-chat-polish" data-theme="dark">
+<body data-theme="dark">
 
 <div class="app">
   <aside class="sidebar" id="sidebar">
@@ -361,8 +361,14 @@ window.AionSubPageNavigation = (() => {
 // Start the desktop before any external chat script can block the parser.
 // chat.js adopts this same frame once it is ready, preserving early navigation.
 (() => {
+  // Keep the shell document alive, but mirror its visible Home/chat surface.
+  window.syncAionShellAddress = path => {
+    if (window.parent !== window || !['/', '/chat'].includes(location.pathname)) return;
+    if (location.pathname === path) return;
+    try { history.replaceState(history.state, '', path); } catch (_) {}
+  };
   const launchParams = new URLSearchParams(location.search);
-  if (launchParams.has('conv')) return;
+  if (launchParams.has('conv') || launchParams.get('new') === '1') return;
   // Native wakeups enter /chat, with the requested feature inside its shell.
   // This preserves shared back navigation and the status-bar inset for every page.
   let startupPage = '/';
@@ -397,9 +403,11 @@ window.AionSubPageNavigation = (() => {
     }
     overlay.classList.toggle('home-subpage', target.pathname === '/');
     overlay.classList.add('show');
+    if (target.pathname === '/') window.syncAionShellAddress('/');
   };
   window.closeSubPage = () => {
     window.__aionStartupPage = '/chat';
+    window.syncAionShellAddress('/chat');
     overlay.classList.remove('show');
     window.AionSubPageNavigation.hide();
   };
@@ -445,9 +453,8 @@ window.AionSubPageNavigation = (() => {
 <link rel="stylesheet" href="/static/reply-usage.css?v=20261120">
 <script src="/static/reply-usage.js?v=20261120"></script>
 <link rel="stylesheet" href="/static/chat-rich-ui.css?v=4">
-<link rel="stylesheet" href="/static/private-chat-polish.css?v=20261216">
 <script src="/static/chat-rich-ui.js?v=4"></script>
-<script src="/static/chat.js?v=20261120-cache1-rich-ui-v3"></script>
+<script src="/static/chat.js?v=20261217-home-nav-panels"></script>
 <script src="/static/voice-call-policy.js?v=voice-latency-20260902a"></script>
 <script src="/static/voice-call.js?v=voice-latency-20260902a"></script>
 

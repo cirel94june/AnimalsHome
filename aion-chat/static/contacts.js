@@ -148,10 +148,11 @@ ${count}会一起删掉，删了找不回来。
     card.style.setProperty('--person-color', person.color || 'var(--accent)');
     const latest = windows[0];
     const sub = windows.length
-      ? `${windows.length} 个窗口 · 最近：${latest.title || '未命名'}${latest.updated_at ? ' · ' + when(latest.updated_at) : ''}`
+      ? `${windows.length} 个窗口 · 最近窗口：${latest.title || '未命名'}${latest.updated_at ? ' · 更新于' + when(latest.updated_at) : ''}`
       : '还没有聊过，点开开一个窗口';
     const head = el('button', { type: 'button', className: 'person-head' }, [
-      el('img', { src: person.avatar || '/public/AIIcon.png', alt: '' }),
+      el('img', { src: person.id === 'connor' && person.avatar === '/skin-assets/7f8ca928dc798629.png'
+        ? '/static/connor-avatar-7f8ca928dc798629-160.webp' : person.avatar || '/public/AIIcon.png', alt: '', decoding: 'async' }),
       el('span', { className: 'person-info' }, [
         el('span', { className: 'person-name' + (windows.some(win => unreadContainers.has(windowKey(person, win))) ? ' unread' : ''),
           textContent: person.name }),

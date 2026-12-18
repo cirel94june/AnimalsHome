@@ -245,7 +245,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       var sel = $('#f-bg'), groups = {};
       sel.innerHTML = ''; opt(sel, '', '和上面一样');
       var list = models.slice(), keys = models.map(function (m) { return m.key; });
-      if (current && keys.indexOf(current) < 0) list.unshift({ key: current, route_name: '已失效' });
+      if (current && keys.indexOf(current) < 0) list.unshift({ key: current, route_name: '当前可选列表未返回' });
       list.forEach(function (m) {
         var g = m.route_name || '内置', grp = groups[g];
         if (!grp) { grp = groups[g] = document.createElement('optgroup'); grp.label = g; sel.appendChild(grp); }
@@ -263,7 +263,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       models.filter(function (m) { return routeOf(m) === routeId; }).forEach(function (m) {
         opt(sel, m.key, m.model && m.model !== m.key ? m.key + '（' + m.model + '）' : m.key);
       });
-      if (current && !models.some(function (m) { return m.key === current; })) opt(sel, current, current + '（已失效）');
+      if (current && !models.some(function (m) { return m.key === current; })) opt(sel, current, current + '（当前可选列表未返回）');
       if (routeId !== '__builtin') opt(sel, '__more', '＋ 从这个中转站拉取更多模型…');
       sel.value = current || '';
       $('#f-route-hint').textContent = routeId === '__builtin' ? '' : '没看到想要的模型？选最下面的「拉取更多」。';
@@ -297,22 +297,36 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       });
       if (!ids.length) box.textContent = '这个中转站没有返回模型';
     }
-    $('#f-route').onchange = function () { fillModels(this.value, ''); };
+    var catalogRequestId = 0;
+    function savedRouteId(id) { return String(id || '').trim().replace(/^models\//, ''); }
+    $('#f-route').onchange = function () { catalogRequestId++; fillModels(this.value, ''); };
     $('#f-model').onchange = function () {
       if (this.value !== '__more') { $('#f-more').style.display = 'none'; return; }
       var routeId = $('#f-route').value, sel = this;
-      sel.value = '';
+      var seq = ++catalogRequestId;
+      var stillHere = function () {return seq===catalogRequestId && box.isConnected && $('#f-route').value===routeId;};
+      var originalModel = models.find(function(m){return m.key===a.model && routeOf(m)===routeId;});
+      sel.value = originalModel ? originalModel.key : '';
       $('#f-route-hint').textContent = '正在问中转站有哪些模型…';
       post('/api/custom-routes/' + encodeURIComponent(routeId) + '/models').then(function (res) {
-        $('#f-route-hint').textContent = '点一个就选它（会顺手存进这个中转站）。';
+        if (!stillHere()) return;
+        var ids = Array.isArray(res.models) ? res.models.filter(function(m){return m && typeof m.id==='string' && m.id.trim();}) : [];
+        if (!ids.length) {
+          $('#f-route-hint').textContent='没有可比对的模型，不能据此判断下架。原设置保留。';
+          return;
+        }
+        var returned = new Set(ids.map(function(m){return savedRouteId(m.id);}));
+        var missing = Array.from(new Set(models.filter(function(m){return routeOf(m)===routeId && m.model;}).map(function(m){return savedRouteId(m.model);}))).filter(function(id){return id && !returned.has(id);});
+        $('#f-route-hint').textContent = (missing.length ? '已配置但本次未返回：'+missing.slice(0,12).join('、')+(missing.length>12?' 等 '+missing.length+' 个':'')+'。原设置保留。' : '此分组已配置的模型都在本次返回的目录中。')+' 点下方的模型才会切换。';
         $('#f-more').style.display = '';
-        showPickList($('#f-more-list'), res.models || [], function (id, btn) {
+        showPickList($('#f-more-list'), ids, function (id, btn) {
+          if (!stillHere()) return;
           btn.disabled = true;
           post('/api/custom-routes/' + encodeURIComponent(routeId) + '/add-model', { model: id })
             .then(function (r) { return reload(routeId, r.key); })
             .catch(function (e) { btn.disabled = false; alert('没加上：' + e.message); });
         });
-      }).catch(function (e) { $('#f-route-hint').textContent = e.message; });
+      }).catch(function () { if (stillHere()) $('#f-route-hint').textContent = '刷新失败，无法判断是否下架。原设置保留。'; });
     };
     $('#f-more-q').oninput = function () {
       var q = this.value.trim().toLowerCase();
