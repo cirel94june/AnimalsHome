@@ -46,6 +46,9 @@ async def recover_interrupted_jobs():
 
 
 async def compress_target(target: str) -> dict:
+    from home_memory_organization_policy import home_owns_periodic_organization
+    if not home_owns_periodic_organization():
+        return {"ok": True, "skipped": True, "reason": "hub_owns_periodic_organization"}
     for level in ("daily", "weekly"):
         preview = await compression_preview(target, level)
         if not preview["can_run"]:
@@ -68,6 +71,9 @@ async def compress_target(target: str) -> dict:
 
 
 async def run_due_compression(now_ts: float | None = None):
+    from home_memory_organization_policy import home_owns_periodic_organization
+    if not home_owns_periodic_organization():
+        return
     now = time.time() if now_ts is None else now_ts
     # Before 05:00 this is yesterday's slot, so a restart can still catch it up.
     day = memory_day_for_ts(now)
@@ -135,6 +141,9 @@ async def next_check_delay(now_ts: float | None = None):
 
 
 async def auto_calendar_compression_loop():
+    from home_memory_organization_policy import home_owns_periodic_organization
+    if not home_owns_periodic_organization():
+        return
     initialized = False
     try:
         while True:

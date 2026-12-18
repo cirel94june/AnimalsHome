@@ -28,7 +28,8 @@ from ai_providers import (
 )
 from group_post import group_privacy_rule
 import group_mentions
-from context_builder import build_ability_block, build_memory_blocks, fetch_merged_timeline, render_merged_timeline
+from context_builder import (build_ability_block, build_memory_blocks, fetch_merged_timeline,
+                             render_merged_timeline, scoped_group_hub)
 from ws import manager
 from actors import seat_names
 
@@ -1088,6 +1089,7 @@ async def build_aion_group_context(
         who="aion",
         whisper_mode=whisper_mode,
         include_private_whisper=True,
+        excluded_capabilities={"post_sentinel"},
     )
     if ability_block:
         history.append({"role": "user", "content": ability_block, "_context": "abilities"})
@@ -1099,38 +1101,16 @@ async def build_aion_group_context(
         add_acknowledgement=True,
     )
 
-    # 3. 构建 recent_messages 用于本地前置路由
-    # 群聊窗口共享历史，合并所有群聊与该角色私聊后按配置取最新条数。
-    merged = await fetch_merged_timeline("aion", context_limit, stable_window=True)
-
-    recent_for_digest = []
-    for msg in merged[-6:]:
-        sender = msg.get("sender", "user")
-        role = "assistant" if sender in ("aion", "assistant") else "user"
-        recent_for_digest.append({"role": role, "content": msg.get("content", "")[:200]})
-    actual_recent = [m for m in recent_for_digest if m["role"] in ("user", "assistant")][-3:]
-
-    # 4. 记忆召回：主角色只读取主记忆库，不合并副角色的聊天室记忆。
-    mem_result = await build_memory_blocks(
-        query_text,
-        recent_messages=actual_recent,
-        use_main_memories=True,
-        digest_result=digest_result,
-        always_include_recalled=True,
-        memory_hub_actor="aion",
-        memory_hub_chat_id=memory_hub_chat_id or room_id,
-        memory_hub_chat_type="private_group",
-        memory_hub_background=memory_hub_background,
-    )
-
-    if mem_result.get("background_block"):
-        history.append({"role": "user", "content": mem_result["background_block"], "_context": "memory"})
+    # Legacy local summaries can mix private/group provenance. The scoped Hub
+    # lane retains authorized cross-end continuity and shared memories.
+    merged = await fetch_merged_timeline("aion", context_limit, room_id=room_id, stable_window=True, group_only=True)
+    hub = ""
+    if not memory_hub_chat_id or memory_hub_chat_id == room_id:
+        hub = await scoped_group_hub("aion", room_id, room_messages, background=memory_hub_background)
+    if hub:
+        history.append({"role": "user", "content": hub, "_context": "memory"})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
-    if mem_result["memory_block"]:
-        history.append({"role": "user", "content": mem_result["memory_block"], "_context": "memory"})
-        history.append({"role": "assistant", "content": "收到，我会自然地参考这些记忆。", "_context": "memory_ack"})
-
-    history.append({"role": "user", "content": mem_result["time_block"], "_context": "live"})
+    history.append({"role": "user", "content": f"系统当前的准确时间是 {now_text()}", "_context": "live"})
     history.append({"role": "assistant", "content": "收到。", "_context": "live_ack"})
 
     # 5. 群聊说明
@@ -1140,7 +1120,7 @@ async def build_aion_group_context(
         f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
         "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
         f"{group_mentions.hint_for('aion')}\n"
-        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+        "以下是当前群聊的时间线；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
     )})
     history.append({"role": "assistant", "content": "明白了。"})
 
@@ -1152,7 +1132,7 @@ async def build_aion_group_context(
     )
     history.extend(timeline_history)
 
-    return history, mem_result.get("digest_result", {})
+    return history, {}
 
 
 @timed("connor_context")
@@ -1193,6 +1173,7 @@ async def build_connor_group_context(
         who="connor",
         whisper_mode=whisper_mode,
         include_private_whisper=True,
+        excluded_capabilities={"post_sentinel"},
     )
     if ability_block:
         history.append({"role": "user", "content": ability_block, "_context": "abilities"})
@@ -1204,50 +1185,16 @@ async def build_connor_group_context(
         add_acknowledgement=True,
     )
 
-    # 2. 构建 recent_messages 用于本地前置路由
-    # 群聊窗口共享历史，合并所有群聊与该角色私聊后按配置取最新条数。
-    merged = await fetch_merged_timeline("connor", context_limit, stable_window=True)
-
-    recent_for_digest = []
-    for msg in merged[-6:]:
-        sender = msg.get("sender", "user")
-        role = "assistant" if sender == "connor" else "user"
-        recent_for_digest.append({"role": role, "content": msg.get("content", "")[:200]})
-    actual_recent = [m for m in recent_for_digest if m["role"] in ("user", "assistant")][-3:]
-
-    # 3. 记忆召回（Connor 只读聊天室记忆，不读 Aion 主记忆库）
-    async def _chatroom_recall(query, keywords):
-        return await recall_chatroom_memories(query, room_id, "connor", keywords, top_k=5, min_results=3)
-
-    async def _chatroom_surfacing(topic, keywords):
-        return await build_surfacing_chatroom_memories(topic, keywords)
-
-    async def _chatroom_source(memories, keywords):
-        return await fetch_chatroom_source_details(memories, keywords)
-
-    mem_result = await build_memory_blocks(
-        query_text,
-        recent_messages=actual_recent,
-        use_main_memories=False,
-        chatroom_recall_fn=_chatroom_recall,
-        chatroom_surfacing_fn=_chatroom_surfacing,
-        chatroom_source_fn=_chatroom_source,
-        digest_result=digest_result,
-        always_include_recalled=True,
-        memory_hub_actor="connor",
-        memory_hub_chat_id=memory_hub_chat_id or room_id,
-        memory_hub_chat_type="private_group",
-        memory_hub_background=memory_hub_background,
-    )
-
-    if mem_result.get("background_block"):
-        history.append({"role": "user", "content": mem_result["background_block"], "_context": "memory"})
+    # Legacy local summaries can mix private/group provenance. The scoped Hub
+    # lane retains authorized cross-end continuity and shared memories.
+    merged = await fetch_merged_timeline("connor", context_limit, room_id=room_id, stable_window=True, group_only=True)
+    hub = ""
+    if not memory_hub_chat_id or memory_hub_chat_id == room_id:
+        hub = await scoped_group_hub("connor", room_id, room_messages, background=memory_hub_background)
+    if hub:
+        history.append({"role": "user", "content": hub, "_context": "memory"})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
-    if mem_result["memory_block"]:
-        history.append({"role": "user", "content": mem_result["memory_block"], "_context": "memory"})
-        history.append({"role": "assistant", "content": "收到，我会自然地参考这些记忆。", "_context": "memory_ack"})
-
-    history.append({"role": "user", "content": mem_result["time_block"], "_context": "live"})
+    history.append({"role": "user", "content": f"系统当前的准确时间是 {now_text()}", "_context": "live"})
     history.append({"role": "assistant", "content": "收到。", "_context": "live_ack"})
 
     # 4. 群聊说明
@@ -1257,7 +1204,7 @@ async def build_connor_group_context(
         f"请自然地参与群聊对话，可以回应用户也可以和 {ai_name} 交流。\n"
         "回复时直接说话即可，不需要加前缀标记。\n"
         f"{group_mentions.hint_for('connor')}\n"
-        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+        "以下是当前群聊的时间线；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
     )})
     history.append({"role": "assistant", "content": "明白了。"})
 
@@ -1270,7 +1217,7 @@ async def build_connor_group_context(
     )
     history.extend(timeline_history)
 
-    return history, mem_result.get("digest_result", {})
+    return history, {}
 
 
 @timed("connor_context")
@@ -1397,6 +1344,9 @@ def connor_1v1_on_message():
 
 async def _connor_1v1_auto_digest_loop():
     """数据库是待总结状态的来源，重启及不足40条不再丢失触发。"""
+    from home_memory_organization_policy import home_owns_periodic_organization
+    if not home_owns_periodic_organization():
+        return
     last_attempted = 0.0
     last_attempt_at = 0.0
     attempts = 0

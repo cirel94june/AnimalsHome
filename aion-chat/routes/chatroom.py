@@ -54,7 +54,7 @@ from context_builder import (
     PRIVATE_WHISPER_CMD_PATTERN, VIDEO_CALL_CMD, META_TAG_PATTERN, strip_tool_commands,
     WISH_CMD_PATTERN,
     append_message_meta,
-    build_ability_block,
+    build_ability_block, group_prompt_rows,
 )
 from music_station import record_music_request
 from memory import (
@@ -2132,20 +2132,36 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     scene = "unsupported"
     try:
         room_type = await _get_room_type(room_id)
-        if room_type == "group":
+        if room_type == "group" and not str(room_id).startswith("billiards_"):
             scene = "private_group"
+            _, stored = await _load_room_and_messages(room_id)
+            group_rows = group_prompt_rows(stored, room_id)
+            allowed_questions = {
+                memory_hub_bridge.paired_user_message([msg], actor).strip()
+                for msg in group_rows if msg.get("sender") == "user"
+            }
+            if original_question not in allowed_questions:
+                original_question = ""
         elif (room_type == "connor_1v1" and actor == "connor") or (
                 room_type == seat_chat.SEAT_ROOM_TYPE and is_seat):
             scene = "private"
+        if scene == "unsupported":
+            await _complete_chatroom_memory_search_status(room_id, str(payload.get("system_msg_id") or ""), actor)
+            return
         from hub_active_search import hub_search_context
         memory_context = await asyncio.wait_for(hub_search_context(
             actor, requests, original_question, scene=scene, chat_id=room_id, on_saved=on_saved), timeout=25)
         if memory_context is None:
-            results = await asyncio.wait_for(
-                search_actor_memories(actor, requests), timeout=30.0
-            )
-            memory_context = format_memory_search_context(results, original_question)
+            if scene == "private":
+                results = await asyncio.wait_for(
+                    search_actor_memories(actor, requests), timeout=30.0
+                )
+                memory_context = format_memory_search_context(results, original_question)
+            else:
+                memory_context = "群聊的已授权记忆暂不可用，本轮不读取私聊或未标来源的记忆。"
     except Exception as exc:
+        if scene != "private":
+            original_question = ""
         memory_context = (
             "[主动记忆搜索回执]\n"
             f"原始问题：{original_question[:500]}\n"
@@ -2181,7 +2197,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         user_name,
         who=actor,
         model_key=model_key,
-        excluded_capabilities={"memory_search"},
+        excluded_capabilities={"memory_search"} | ({"post_sentinel"} if scene != "private" else set()),
     )
     if ability_block:
         prefix_msgs.extend([
@@ -4815,6 +4831,8 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
 
     私聊时 actor 取房间登记的座位；群聊时由调用方指定，并按群聊方式组织上下文。
     """
+    if group:
+        msgs = group_prompt_rows(msgs, room_id)
     actor_id = str(actor or room.get("actor") or "")
     msg_id = f"cm_{time.time_ns()}_s"
     try:
@@ -4833,7 +4851,9 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
         async with asyncio.timeout(960):
             # 和小克、Lucien 一样：自己的私聊 + 所有家里群合成一条时间线
             try:
-                merged = await seat_chat.merged_messages(actor_id, context_limit)
+                merged = await seat_chat.merged_messages(
+                    actor_id, context_limit, **({"group_room_id": room_id} if group else {}),
+                )
             except Exception as exc:  # 读不出合并记录时退回本房间的记录，不耽误回复
                 print(f"[SEAT] 合并时间线读取失败，只用本房间记录: {type(exc).__name__}")
                 merged = []
@@ -5094,6 +5114,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
 
 async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_key, _q, context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="", whisper_mode=False):
     """群聊回复：顺序执行，第二个 AI 能看到第一个的回复和工具执行结果"""
+    msgs = group_prompt_rows(msgs, room_id)
     query_text = memory_hub_bridge.spoken_text(msgs[-1]["content"], msgs[-1].get("attachments")) if msgs else ""
 
     reply_order = load_chatroom_config().get("reply_order", "random")
@@ -5210,6 +5231,9 @@ def _group_seat_members() -> list[str]:
 
 @_chatroom_reply_guard("aion")
 async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *, tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", capture_user_turn: bool = True, hub_background: bool = False):
+    msgs = group_prompt_rows(msgs, room_id)
+    query_text = (memory_hub_bridge.paired_user_message(msgs, "aion")
+                  if capture_user_turn and not ambient_context and not hub_background else "")
     ai_label = _name_for_identity("aion")
     await _q.put({"type": "preparing", "sender": "aion"})
     aion_history, digest_out = await build_aion_group_context(
@@ -5365,6 +5389,9 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
 
 @_chatroom_reply_guard("connor")
 async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", capture_user_turn: bool = True, hub_background: bool = False):
+    msgs = group_prompt_rows(msgs, room_id)
+    query_text = (memory_hub_bridge.paired_user_message(msgs, "connor")
+                  if capture_user_turn and not ambient_context and not hub_background else "")
     connor_label = _name_for_identity("connor")
     await _q.put({"type": "preparing", "sender": "connor"})
     connor_history, digest_out = await build_connor_group_context(
@@ -5390,7 +5417,8 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     from cache_request_trace import seed as seed_cache_trace
     seed_cache_trace(usage_meta, scope="room", identifier=room_id, context_limit=context_limit)
     import codex_chat_session
-    codex_chat_session.begin(usage_meta, room_id, "group", context_limit,
+    # Never resume the pre-isolation native thread, even if its prompt prefix looks similar.
+    codex_chat_session.begin(usage_meta, room_id, "group-room-scoped-v1", context_limit,
                              allowed=not whisper_mode and not ambient_context and capture_user_turn and not hub_background)
     transport_mode = resolve_model_transport_mode(_resolve_connor_model(connor_model_key))
     live_tts = None

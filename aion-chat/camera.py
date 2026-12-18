@@ -2245,7 +2245,9 @@ class CameraMonitor:
 
         # 统一时间线：合并私聊 + 群聊消息
         from context_builder import fetch_merged_timeline, render_merged_timeline
-        merged = await fetch_merged_timeline("aion", 20)  # 所有私聊窗口 + 群聊
+        merged = await fetch_merged_timeline(
+            "aion", 20, **({"room_id": target["room_id"], "group_only": True} if is_chatroom else {}),
+        )
         history = render_merged_timeline(
             merged,
             "aion",
@@ -2293,7 +2295,7 @@ class CameraMonitor:
         core_prompt = "\n".join(core_parts)
 
         recall_query = core_prompt[:300]
-        recalled, _ = await recall_memories(recall_query)
+        recalled, _ = ([], []) if is_chatroom else await recall_memories(recall_query)
         mem_inject = []
         if recalled:
             mem_lines = format_recalled_memories_for_prompt(recalled)

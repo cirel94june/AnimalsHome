@@ -1586,6 +1586,9 @@ async def manual_digest() -> dict:
 
 async def auto_digest() -> dict:
     """定时总结；同一进度最多两次失败尝试，手动核验后可继续。"""
+    from home_memory_organization_policy import home_owns_periodic_organization
+    if not home_owns_periodic_organization():
+        return _legacy_digest_guard_paused("hub_owns_periodic_organization", "自动整理由记忆库负责，Home 未调用模型。")
     async with _DIGEST_RUN_LOCK:
         prior_anchor = load_digest_anchor()
         if not math.isfinite(prior_anchor) or prior_anchor <= 0:

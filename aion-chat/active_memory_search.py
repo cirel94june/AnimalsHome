@@ -573,8 +573,11 @@ async def continue_memory_search(actor: str, messages: list[dict], generate, ori
                 if context is None and any(r.keepsake_action or r.manage_action for r in fresh):
                     context = "当前记忆柜不可用，没有执行珍藏操作。"
                 if context is None:
-                    results = await asyncio.wait_for(search_actor_memories(actor, fresh), timeout=30)
-                    context = format_memory_search_context(results, original_question)
+                    if scene in (None, "private"):
+                        results = await asyncio.wait_for(search_actor_memories(actor, fresh), timeout=30)
+                        context = format_memory_search_context(results, original_question)
+                    else:
+                        context = "此场景的已授权记忆暂不可用，不回退到私聊或未标来源的记忆。"
             except Exception as exc:
                 context = f'本轮搜索失败（{type(exc).__name__}）；之前已返回的证据仍可用，不要补造细节。'
         messages.extend([{'role':'assistant', 'content': text}, {'role':'user', 'content': context}])

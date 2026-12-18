@@ -101,20 +101,26 @@ def _family_name_rule(user_name: str) -> str:
             "记忆里的旧称呼和程序内部标识都不能当作任何人的名字。")
 
 
-async def merged_messages(actor_id: str, limit: int) -> list[dict]:
+async def merged_messages(actor_id: str, limit: int, *, group_room_id: str | None = None) -> list[dict]:
     """这位座位自己的私聊（所有窗口都算，窗口只是帮她整理）+ 所有家里群（不含台球等小游戏房间），
     合成一条时间线（同小克、Lucien）。每条带 source：private / group。
     系统消息不放进来，只有海龟汤「🐢 汤主」的话放进来（不然狗蛋看不到裁判的回答）。"""
     import json
     from database import get_db
+    if group_room_id is not None and not group_room_id:
+        return []
+    where, keys = (
+        ("r.type = 'group' AND m.room_id = ?", (group_room_id,)) if group_room_id is not None
+        else ("(r.type = 'group' OR (r.type = ? AND r.actor = ?))", (SEAT_ROOM_TYPE, actor_id))
+    )
     async with get_db() as db:
         cur = await db.execute(
             "SELECT m.sender, m.content, m.created_at, m.attachments, r.type, m.id, m.room_id FROM chatroom_messages m "
             "JOIN chatroom_rooms r ON r.id = m.room_id "
-            "WHERE (m.sender != 'system' OR (r.type = 'group' AND m.content LIKE '🐢 汤主%')) AND r.id NOT GLOB 'billiards_*' "
-            "AND (r.type = 'group' OR (r.type = ? AND r.actor = ?)) "
-            "ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
-            (SEAT_ROOM_TYPE, actor_id, max(1, int(limit)) * 2),
+            "WHERE (m.sender != 'system' OR (r.type = 'group' AND m.content LIKE '🐢 汤主%')) "
+            + ("AND r.id NOT GLOB 'billiards_*' " if group_room_id is None else "")
+            + f"AND {where} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
+            (*keys, max(1, int(limit)) * 2),
         )
         rows = await cur.fetchall()
     out = []
@@ -247,9 +253,13 @@ async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int =
     wb = load_worldbook()
     user_name = (wb.get("user_name") or "").strip() or "用户"
     # 新对话开头的交接卡由 context_block 自己判断并附上
-    hub_task = asyncio.create_task(memory_hub_bridge.context_block(
-        actor_id, query_text, chat_id, "private_group" if group else "private",
-        **({"background": True} if background else {})))
+    from context_builder import group_prompt_rows, scoped_group_hub
+    if group:
+        msgs = group_prompt_rows(msgs, chat_id)
+        hub_task = asyncio.create_task(scoped_group_hub(actor_id, chat_id, msgs, background=background))
+    else:
+        hub_task = asyncio.create_task(memory_hub_bridge.context_block(
+            actor_id, query_text, chat_id, "private", **({"background": True} if background else {})))
 
     messages: list[dict] = [
         {"role": "user", "content": f"[你的角色设定]\n你是{actor['name']}。\n\n{_persona_text(actor_id)}"},
@@ -320,8 +330,11 @@ async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int =
                      {"role":"assistant","content":"收到，我会参考当前余额。","_context":"live_ack"}]
     if any(m.get("source") for m in msgs):
         messages += [
-            {"role": "user", "_context": "history", "content": "[聊天记录说明]\n下面的记录把你和" + user_name
-             + "的私聊、家里群聊按时间排在一起，<meta> 里标了每条是「群聊」还是「私聊」。"},
+            {"role": "user", "_context": "history", "content": (
+                "[聊天记录说明]\n下面只有当前群聊。"
+                if group else "[聊天记录说明]\n下面的记录把你和" + user_name
+                + "的私聊、家里群聊按时间排在一起，<meta> 里标了每条是「群聊」还是「私聊」。"
+            )},
             {"role": "assistant", "content": "明白了。"},
         ]
     from context_builder import _stable_window, CACHE_WINDOW_STEP
