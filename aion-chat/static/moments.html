@@ -314,6 +314,7 @@ let currentPage = 1;
 let totalItems = 0;
 let allMoments = [];
 let momentsNextCursor = null;
+let momentsNextCursorId = null;
 let momentsHasMore = false;
 let momentsLoading = false;
 let momentsRefreshPending = false;
@@ -378,10 +379,6 @@ async function init() {
   void readActorDisplay().then(ok => {
     if (!ok) setTimeout(() => { void readActorDisplay(); }, 750);
   });
-  // 标记已读
-  api('POST', '/api/moments/mark-read').then(() => {
-    try { window.top?.refreshUnread?.(); } catch (_) {}  // 首页「家里的事」的红点马上跟着消
-  }).catch(() => {});
   await momentsPromise;
 }
 
@@ -394,7 +391,10 @@ async function loadMoments(page = 1, append = false) {
   momentsLoading = true;
   try {
     const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) });
-    if (append && momentsNextCursor) params.set('before', String(momentsNextCursor));
+    if (append && momentsNextCursor !== null) {
+      params.set('before', String(momentsNextCursor));
+      if (momentsNextCursorId) params.set('before_id', momentsNextCursorId);
+    }
     const res = await api('GET', `/api/moments?${params}`);
     totalItems = res.total;
     if (append) {
@@ -404,9 +404,11 @@ async function loadMoments(page = 1, append = false) {
     } else {
       allMoments = res.items;
     }
-    momentsNextCursor = res.next_cursor || null;
+    momentsNextCursor = res.next_cursor ?? null;
+    momentsNextCursorId = typeof res.next_cursor_id === 'string' ? res.next_cursor_id : null;
     momentsHasMore = !!res.has_more;
     currentPage = page;
+    receiptLive = Array.isArray(res.items);
     renderList();
     if (!append) saveMomentsSnapshot();
   } catch(e) {
@@ -419,6 +421,73 @@ async function loadMoments(page = 1, append = false) {
     }
   }
 }
+
+const receiptSeen = new Map();
+let receiptLive = false, receiptBusy = false, receiptDirty = false;
+let receiptObserver = null, receiptAnchor = 0;
+function receiptAttribute(id) { return escapeHtml(String(id ?? '')).replace(/"/g, '&quot;'); }
+function receiptForeground() {
+  try { return document.visibilityState === 'visible' && window.frameElement?.dataset.aionSubPageVisible !== '0'; }
+  catch (_) { return false; }
+}
+function observeMomentReceipts(container) {
+  receiptObserver?.disconnect();
+  receiptObserver = null;
+  if (!receiptLive || !receiptForeground() || typeof IntersectionObserver !== 'function') return;
+  const observer = new IntersectionObserver(entries => {
+    if (receiptObserver !== observer || !receiptForeground()) return;
+    let changed = false;
+    for (const e of entries) {
+      if (!e.isIntersecting || !e.intersectionRect.width || !e.intersectionRect.height || !container.contains(e.target)) continue;
+      const {mk:k,mi:id,mt:t} = e.target.dataset;
+      const stamp = Number(t);
+      if (!id || id.length>160 || !Number.isFinite(stamp) || stamp<=receiptAnchor ||
+          (k==='legacy' && !Number.isSafeInteger(Number(id)))) continue;
+      const key = JSON.stringify([k,id,k==='legacy'?stamp:0]);
+      if (!receiptSeen.has(key)) {
+        receiptSeen.set(key,{k,id,stamp});
+        changed=true;
+      }
+    }
+    if (changed) void flushMomentReceipts();
+  });
+  receiptObserver = observer;
+  for (const target of container.querySelectorAll('[data-mk]')) observer.observe(target);
+}
+async function flushMomentReceipts() {
+  if (receiptBusy) { receiptDirty=true; return; }
+  if (!receiptForeground()) return;
+  receiptBusy=true;
+  try {
+    do {
+      receiptDirty=false;
+      const rows=[...receiptSeen.values()].sort((a,b)=>a.stamp-b.stamp);
+      if (!rows.length || !receiptForeground()) break;
+      let n=Math.min(400,rows.length);
+      while (n && n<rows.length && rows[n-1].stamp===rows[n].stamp) n--;
+      if (!n) break;
+      const body={moments:[],comments:[],legacy:[]};
+      for (const {k,id,stamp} of rows.slice(0,n)) body[k].push(k==='legacy'?[Number(id),stamp]:id);
+      const ack=await api('POST','/api/moments/mark-read',body);
+      if (!Number.isFinite(ack?.last_read_at)) break;
+      const progressed=ack.last_read_at>receiptAnchor;
+      receiptAnchor=Math.max(receiptAnchor,ack.last_read_at);
+      for (const [key,x] of receiptSeen) if (x.stamp<=receiptAnchor) receiptSeen.delete(key);
+      if (ack.advanced) {
+        try { window.top?.checkMomentsUnread?.(); window.top?.refreshUnread?.(); } catch (_) {}
+      }
+      if (!progressed && !receiptDirty) break;
+    } while (receiptForeground());
+  } catch (_) {}
+  finally { receiptBusy=false; }
+}
+function momentReceiptVisibility() {
+  observeMomentReceipts(document.getElementById('momentsList'));
+  if (receiptForeground()) void flushMomentReceipts();
+}
+window.onAionSubPageVisibilityChanged=momentReceiptVisibility;
+document.addEventListener('visibilitychange',momentReceiptVisibility);
+window.addEventListener('pageshow',e=>{ if(e.persisted) momentReceiptVisibility(); });
 
 function momentsSnapshotBridge() {
   try { return window.top?.AppSharedData || window.AppSharedData || null; }
@@ -433,6 +502,7 @@ function saveMomentsSnapshot() {
       items: allMoments.slice(0, PAGE_SIZE),
       total: totalItems,
       nextCursor: momentsNextCursor,
+      nextCursorId: momentsNextCursorId,
       hasMore: momentsHasMore,
     });
     localStorage.setItem(MOMENTS_SNAPSHOT_KEY, payload);
@@ -448,7 +518,8 @@ function restoreMomentsSnapshot() {
     if (!snapshot || snapshot.schema !== 2 || !Array.isArray(snapshot.items)) return false;
     allMoments = snapshot.items;
     totalItems = Number(snapshot.total || snapshot.items.length);
-    momentsNextCursor = snapshot.nextCursor || null;
+    momentsNextCursor = snapshot.nextCursor ?? null;
+    momentsNextCursorId = typeof snapshot.nextCursorId === 'string' ? snapshot.nextCursorId : null;
     momentsHasMore = !!snapshot.hasMore;
     renderList();
     return true;
@@ -639,6 +710,7 @@ function renderList() {
   const container = document.getElementById('momentsList');
   if (!allMoments.length) {
     container.innerHTML = '<div class="moments-empty">📱 还没有朋友圈动态<br>发布一条试试吧！</div>';
+    observeMomentReceipts(container);
     return;
   }
   let html = '';
@@ -650,6 +722,7 @@ function renderList() {
     html += `<button class="load-more-btn" onclick="loadMoments(${currentPage+1}, true)">加载更多</button>`;
   }
   container.innerHTML = html;
+  observeMomentReceipts(container);
 }
 
 function renderMomentCard(m) {
@@ -692,6 +765,7 @@ function renderMomentCard(m) {
         }
       }
       commentsHtml += `<div class="comment-item"
+        data-mk="${c.id === null ? 'legacy' : 'comments'}" data-mi="${receiptAttribute(c.id ?? c.read_rowid)}" data-mt="${Number(c.created_at)}"
         onpointerdown="startCommentPress(event, '${m.id}', '${c.id}')"
         onpointerup="cancelCommentPress()"
         onpointercancel="cancelCommentPress()"
@@ -705,7 +779,7 @@ function renderMomentCard(m) {
 
   return `<div class="moment-card" id="m_${m.id}">
     <button class="moment-del" onclick="deleteMoment('${m.id}')" title="删除">✕</button>
-    <div class="moment-header">
+    <div class="moment-header" data-mk="moments" data-mi="${receiptAttribute(m.id)}" data-mt="${Number(m.created_at)}">
       <img class="moment-avatar" src="${avatarUrl}" alt="${escapeHtml(authorName)}" onerror="this.src='/public/AIIcon.png'">
       <div class="moment-meta">
         <div class="moment-author">${escapeHtml(authorName)}</div>

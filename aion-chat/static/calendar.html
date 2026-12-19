@@ -71,7 +71,13 @@ h3 { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
       return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.detail || '没成功'); return j; });
     });
   }
-  var now = new Date(), year = now.getFullYear(), month = now.getMonth() + 1, data = null, selected = '', current = null, seq = 0;
+  var calendarZone = 'Asia/Shanghai';
+  var calendarMonth = new Intl.DateTimeFormat('en-GB', { timeZone: calendarZone, year: 'numeric', month: 'numeric' });
+  var calendarClock = new Intl.DateTimeFormat('en-GB', { timeZone: calendarZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  var todayParts = calendarMonth.formatToParts(new Date());
+  var year = Number(todayParts.find(function (p) { return p.type === 'year'; }).value);
+  var month = Number(todayParts.find(function (p) { return p.type === 'month'; }).value);
+  var data = null, selected = '', current = null, seq = 0;
 
   function renderMonth() {
     $('title').textContent = year + ' 年 ' + month + ' 月';
@@ -108,7 +114,7 @@ h3 { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
     }).join('') : '<div class="none">这天没有聊天</div>';
     $('events').innerHTML = d.events.length ? d.events.map(function (e) {
       var t = new Date(e.at * 1000);
-      return '<div class="ev"><time>' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + '</time><div><small>' + esc(e.name) + ' · ' + esc(e.kind) + '</small>' + esc(e.text) + '</div></div>';
+      return '<div class="ev"><time>' + calendarClock.format(t) + '</time><div><small>' + esc(e.name) + ' · ' + esc(e.kind) + '</small>' + esc(e.text) + '</div></div>';
     }).join('') : '<div class="none">这天家里很安静</div>';
     $('detail').hidden = false;
   }

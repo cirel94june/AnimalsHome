@@ -156,7 +156,7 @@ async def _get_moment_with_comments(moment_id: str) -> Optional[dict]:
         moment["attachments"] = _normalize_attachments(moment.get("attachments"))
 
         cur = await db.execute(
-            "SELECT * FROM moment_comments WHERE moment_id=? ORDER BY created_at ASC",
+            "SELECT *, CASE WHEN id IS NULL THEN rowid END AS read_rowid FROM moment_comments WHERE moment_id=? ORDER BY created_at ASC",
             (moment_id,),
         )
         moment["comments"] = [dict(r) for r in await cur.fetchall()]
@@ -681,6 +681,7 @@ async def list_moments(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
     before: Optional[float] = Query(None),
+    before_id: Optional[str] = Query(None, max_length=160),
 ):
     """分页获取朋友圈列表（按时间倒序），包含评论和反应"""
     offset = (page - 1) * page_size
@@ -688,14 +689,19 @@ async def list_moments(
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT COUNT(*) as cnt FROM moments")
         total = (await cur.fetchone())["cnt"]
-        if before is not None:
+        if before is not None and before_id is not None:
             cur = await db.execute(
-                "SELECT * FROM moments WHERE created_at<? ORDER BY created_at DESC LIMIT ?",
+                "SELECT * FROM moments WHERE (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?",
+                (before, before_id, page_size + 1),
+            )
+        elif before is not None:
+            cur = await db.execute(
+                "SELECT * FROM moments WHERE created_at<? ORDER BY created_at DESC,id DESC LIMIT ?",
                 (before, page_size + 1),
             )
         else:
             cur = await db.execute(
-                "SELECT * FROM moments ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                "SELECT * FROM moments ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
                 (page_size + 1, offset),
             )
         raw_moments = [dict(r) for r in await cur.fetchall()]
@@ -705,7 +711,7 @@ async def list_moments(
         for m in moments:
             m["attachments"] = _normalize_attachments(m.get("attachments"))
             cur = await db.execute(
-                "SELECT * FROM moment_comments WHERE moment_id=? ORDER BY created_at ASC",
+                "SELECT *, CASE WHEN id IS NULL THEN rowid END AS read_rowid FROM moment_comments WHERE moment_id=? ORDER BY created_at ASC",
                 (m["id"],),
             )
             m["comments"] = [dict(r) for r in await cur.fetchall()]
@@ -723,6 +729,7 @@ async def list_moments(
         "page_size": page_size,
         "has_more": has_more,
         "next_cursor": moments[-1]["created_at"] if moments else None,
+        "next_cursor_id": moments[-1]["id"] if moments else None,
     }
 
 
@@ -922,6 +929,19 @@ async def delete_comment(moment_id: str, comment_id: str):
     return {"ok": True}
 
 
+# Keep the existing 19 verified hidden duplicates out of both read queries.
+_HIDDEN_POST_IDS = tuple(["mt_1795990044618", "mt_1796076261906", "mt_1796112267235", "mt_1796131659737", "mt_1796358554011", "mt_1796358561987", "mt_1796375149707", "mt_1796391178234", "mt_1796767760517", "mt_1796831984381", "mt_1796959522961", "mt_1797058331893", "mt_1797071234831", "mt_1797114132457", "mt_1797171446477", "mt_1797219444384", "mt_1797285994047", "mt_1797314444076", "mt_1797315585507"])
+_TRIM = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_VISIBLE_COMMENT = """NOT EXISTS (
+    SELECT 1 FROM moments AS m WHERE m.id=c.moment_id AND m.id IN (""" + ",".join("?" for _ in _HIDDEN_POST_IDS) + """)
+    AND c.id IS NULL AND c.reply_to_id IS NULL AND m.author=c.author
+    AND typeof(m.content)='text' AND typeof(c.content)='text'
+    AND trim(m.content,?)<>'' AND trim(m.content,?)=trim(c.content,?)
+    AND abs(c.created_at-m.created_at-60)<0.001
+)"""
+_VISIBLE_ARGS = (*_HIDDEN_POST_IDS,_TRIM,_TRIM,_TRIM)
+
+
 @router.get("/unread")
 async def check_unread():
     """检查是否有未读朋友圈（红点逻辑）"""
@@ -939,21 +959,49 @@ async def check_unread():
         new_moments = (await cur.fetchone())["cnt"]
 
         cur = await db.execute(
-            "SELECT COUNT(*) as cnt FROM moment_comments WHERE created_at > ?", (last_read,)
+            "SELECT COUNT(*) as cnt FROM moment_comments AS c WHERE c.created_at > ? AND "+_VISIBLE_COMMENT,
+            (last_read,*_VISIBLE_ARGS),
         )
         new_comments = (await cur.fetchone())["cnt"]
 
     return {"has_unread": (new_moments + new_comments) > 0, "new_moments": new_moments, "new_comments": new_comments}
 
 
+class MomentReadReceipt(BaseModel):
+    moments: list[str] = []
+    comments: list[str] = []
+    legacy: list[tuple[int,float]] = []
+
+
 @router.post("/mark-read")
-async def mark_read():
-    """标记朋友圈为已读"""
+async def mark_read(body: Optional[MomentReadReceipt] = None):
+    if (body is None or not 1 <= (len(body.moments)+len(body.comments)+len(body.legacy)) <= 400
+            or any(not x or len(x)>160 for x in (*body.moments,*body.comments))):
+        return {"ok": True, "advanced": False}
+    m_ids, c_ids, legacy = set(body.moments), set(body.comments), set(body.legacy)
     now = time.time()
     async with get_db() as db:
-        await db.execute(
-            "INSERT OR REPLACE INTO moment_read_anchor (id, last_read_at) VALUES (1, ?)",
-            (now,),
-        )
+        await db.execute("BEGIN IMMEDIATE")
+        row = await (await db.execute("SELECT last_read_at FROM moment_read_anchor WHERE id=1")).fetchone()
+        last = row[0] if row else 0
+        # The extra row makes even a batch-boundary timestamp safe.
+        rows = await (await db.execute(
+            "SELECT created_at,0,id,NULL FROM moments WHERE created_at>? AND created_at<=? "
+            "UNION ALL SELECT c.created_at,1,c.id,c.rowid FROM moment_comments AS c "
+            "WHERE c.created_at>? AND c.created_at<=? AND "+_VISIBLE_COMMENT+" ORDER BY 1 LIMIT 401",
+            (last,now,last,now,*_VISIBLE_ARGS),
+        )).fetchall()
+        highest, group_time = last, None
+        for stamp, kind, key, rowid in rows:
+            if group_time is not None and stamp != group_time:
+                highest = group_time
+            if not (key in m_ids if not kind else key in c_ids if key is not None else (rowid,stamp) in legacy):
+                break
+            group_time = stamp
+        else:
+            if group_time is not None:
+                highest = group_time
+        if highest > last:
+            await db.execute("INSERT OR REPLACE INTO moment_read_anchor (id,last_read_at) VALUES (1,?)",(highest,))
         await db.commit()
-    return {"ok": True}
+    return {"ok": True, "advanced": highest > last, "last_read_at": highest}

@@ -12,8 +12,11 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from database import get_db
+
+_HOME_TZ = ZoneInfo("Asia/Shanghai")
 
 MOODS = ["😊", "🥰", "😌", "😐", "😢", "😡", "😴"]
 SHOWN_ACTIONS = {"travel", "mcp_outing", "xhs_roam", "private_chat", "role_chat"}
@@ -71,11 +74,11 @@ def _parse(day: str) -> date:
 
 
 def _stamp(day: date) -> float:
-    return datetime(day.year, day.month, day.day).timestamp()
+    return datetime(day.year, day.month, day.day, tzinfo=_HOME_TZ).timestamp()
 
 
 def _key(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(ts, _HOME_TZ).date().isoformat()
 
 
 def _people() -> dict[str, str]:
@@ -126,7 +129,7 @@ async def month(year: int, month_no: int) -> dict[str, Any]:
     for key, cell in cells.items():
         cell["mood"] = (moods.get(key) or {}).get("mood", "")
         cell["festivals"] = festivals.on(date.fromisoformat(key), personal)
-    return {"year": year, "month": month_no, "first_weekday": first.weekday(), "days": cells, "moods": MOODS, "today": date.today().isoformat()}
+    return {"year": year, "month": month_no, "first_weekday": first.weekday(), "days": cells, "moods": MOODS, "today": datetime.now(_HOME_TZ).date().isoformat()}
 
 
 async def day_detail(day: str) -> dict[str, Any]:
