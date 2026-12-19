@@ -1225,7 +1225,8 @@ function requestLayoutSync() {
 }
 
 function getHighestUsedCell(layout = appLayout) {
-  const values = Object.values(layout).filter(Number.isInteger);
+  // 小组件未加载或皮肤不显示组件时，保留其坐标，但不为不可见组件生成空白页。
+  const values = getGridAppIds().map(id => layout[id]).filter(cell => Number.isInteger(cell) && cell >= 0);
   if (dragState.active && Number.isInteger(dragState.dropCell)) values.push(dragState.dropCell);
   return values.length ? Math.max(...values) : -1;
 }
