@@ -215,10 +215,90 @@ def numeric_usage(raw):
     return result
 
 
+
+# Temporary D06 observation; only routes.chat normal private send seeds it.
+# Absolute expiry 2026-12-23 00:00 Beijing; bounded per process; no raw text/IDs logged.
+_D06_EXPIRY = 1797955200
+_D06_LIMIT = 40
+_d06_count = 0
+
+def _d06_marker(text):
+    # Marker without a receipt is only a hint, not proof of a genuine offer.
+    return any(line.startswith("【刚才在 ") and line.endswith("——你们换到这里接着聊，不用重新开场】")
+               for line in str(text or "").splitlines())
+
+def d06_seed(meta, block, *, fast=False):
+    global _d06_count
+    try:
+        import time
+        if meta is None or time.time() >= _D06_EXPIRY:
+            return
+        with _LOCK:
+            if _d06_count >= _D06_LIMIT:
+                return
+            _d06_count += 1
+        meta["_d06_probe"] = {
+            "trace": secrets.token_hex(6), "fast": bool(fast),
+            "marker": _d06_marker(block),
+            "receipt": bool(getattr(block, "_memory_hub_receipts", ())),
+            "wire_marker": None, "wire": None,
+        }
+    except Exception:
+        pass  # Observe only: no impact on chat.
+
+def d06_wire_texts(meta, texts):
+    """Observe actual submitted/accepted text, not pre-serialization messages."""
+    try:
+        probe = (meta or {}).get("_d06_probe")
+        if not probe:
+            return
+        texts = [t for t in texts if isinstance(t, str)]
+        probe["wire_marker"] = any(_d06_marker(t) for t in texts)
+        receipts = (meta or {}).get("_memory_hub_delivery_receipts") or ()
+        expected = [r.get("expected_text") for r in receipts if isinstance(r, dict)
+                    and isinstance(r.get("expected_text"), str) and r.get("expected_text")]
+        # A missing receipt is unknown, not a negative on wire.
+        probe["wire"] = any(e in t for e in expected for t in texts) if expected else None
+    except Exception:
+        pass
+
+def d06_wire_payload(meta, payload):
+    if not (meta or {}).get("_d06_probe"):
+        return
+    try:
+        def text(value):
+            if isinstance(value, str):
+                return value
+            if isinstance(value, list):
+                return "".join(p.get("text", "") for p in value if isinstance(p, dict)
+                               and p.get("type") == "text" and isinstance(p.get("text"), str))
+            return ""
+        texts = [text(m.get("content")) for m in payload.get("messages", ()) if isinstance(m, dict)]
+        texts.append(text(payload.get("system")))
+        d06_wire_texts(meta, texts)
+    except Exception:
+        pass
+
+def d06_finish(meta, *, replied, acknowledged):
+    try:
+        probe = (meta or {}).pop("_d06_probe", None)
+        if not probe:
+            return
+        import logging
+        # Explicit allowlist: random trace plus booleans/None only. Never payload, ids or token.
+        logging.getLogger("uvicorn.error").info(
+            "[D06-private] %s fast=%s marker=%s receipt=%s wire_marker=%s wire=%s replied=%s ack=%s",
+            probe["trace"], probe["fast"], probe["marker"], probe["receipt"],
+            probe["wire_marker"], probe["wire"], bool(replied), acknowledged,
+        )
+    except Exception:
+        pass
+
 def start(meta, payload):
     """Diagnostics must never interrupt a successful model response."""
     if meta is None:
         return
+    d06_wire_payload(meta, payload)
     meta.pop('_cache_request_shape', None)
     try:
         shape = {**payload_shape(payload), 'usage': {}}
