@@ -388,7 +388,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
         '<div class="content">'+esc(item.content)+'</div><div class="why">来源类型：'+esc(provenance[item.provenance_type]||item.provenance_type||'未标注')+' · 不等于全部已确认事实</div>';
       return el;
     }
-    var closed=item.resolved===true;
+    var closed=item.resolved===true||item.resolved===1;
     if(closed)el.classList.add('task-history');
     if(item.resolution==='done')el.classList.add('task-done');
     el.innerHTML='<div class="state">'+esc(closed?(labels[item.resolution]||'已结束（原因未标注）'):'未结束')+'</div>'+meta(item)+
