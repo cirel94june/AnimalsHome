@@ -2340,6 +2340,9 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                             ]
                         meta["codex_prompt_chars"] = len(actual_prompt)
                         meta["codex_prompt_bytes"] = len(actual_prompt.encode("utf-8", errors="replace"))
+                    if (meta or {}).get("_d06_probe"):
+                        from cache_request_trace import d06_wire_texts
+                        d06_wire_texts(meta, [actual_prompt])
                     async for event in own_stream(stream_codex_app_server(
                         cmd, env=env, cwd=_CODEX_WORKSPACE, model=model,
                         prompt=actual_prompt,
@@ -2718,14 +2721,19 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
                 outcome = "interrupted"
             usage_log.record_route_health(resolved, route, outcome, error_type or ("ProviderErrorMarker" if saw_error_marker else ""))
         receipts = meta.pop("_memory_hub_delivery_receipts", [])
-        if (receipts and completed_normally and not saw_error_marker
-                and not meta.get("provider_error") and "".join(output).strip()):
+        replied = bool((receipts or meta.get("_d06_probe")) and completed_normally and not saw_error_marker
+                       and not meta.get("provider_error") and "".join(output).strip())
+        acknowledged = None
+        if receipts and replied:
             try:
                 import memory_hub_bridge
-                await memory_hub_bridge.acknowledge_model_delivery(receipts)
+                acknowledged = bool(await memory_hub_bridge.acknowledge_model_delivery(receipts))
             except (Exception, asyncio.CancelledError):
                 # ACK is optional after the model has replied; never turn a good reply into a chat failure.
-                pass
+                acknowledged = False
+        if meta.get("_d06_probe"):
+            from cache_request_trace import d06_finish
+            d06_finish(meta, replied=replied, acknowledged=acknowledged)
         reported = any(key in meta for key in ("prompt_tokens", "completion_tokens"))
         import reply_usage
         reply_usage.observe(meta, reported)
