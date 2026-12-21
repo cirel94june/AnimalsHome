@@ -2368,6 +2368,8 @@ async def send_message(conv_id: str, body: MsgCreate):
     usage_meta: dict = {}
     from cache_request_trace import seed as seed_cache_trace
     seed_cache_trace(usage_meta, scope="private", identifier=conv_id, context_limit=body.context_limit)
+    from cache_request_trace import d06_seed
+    d06_seed(usage_meta, "" if body.fast_mode else hub_block, fast=body.fast_mode)
 
     # ── 后台任务 + SSE 转发：AI 生成和保存在后台任务中完成，即使客户端断开也不丢失 ──
     _q: asyncio.Queue = GenerationQueue()
