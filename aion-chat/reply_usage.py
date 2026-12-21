@@ -2,6 +2,7 @@
 import math
 
 import usage_log
+from cache_read_usage import reported_cache_read
 
 
 def _number(value):
@@ -27,44 +28,50 @@ def observe(meta, reported):
         return
     raw = meta.get('raw')
     raw = raw if isinstance(raw, dict) else {}
-    read, write = usage_log.cache_tokens(raw)
-    if usage_log._input_excludes_cache(raw):
-        if any(_number(raw.get(key)) is None for key in (
-                'cache_read_input_tokens', 'cache_creation_input_tokens')):
-            return  # Without both fields Anthropic's total input is unknown.
-        prompt += read + write
+    reported_read = reported_cache_read(raw)
+    native = usage_log._input_excludes_cache(raw)
+    write_candidates = [raw.get(key) for key in (
+        'cache_creation_input_tokens', 'cache_write_input_tokens') if key in raw]
+    creation = raw.get('cache_creation')
+    if isinstance(creation, dict):
+        parts = [_number(creation[key]) for key in (
+            'ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens') if key in creation]
+        if parts:
+            if native:
+                write_candidates.append(sum(parts) if all(x is not None for x in parts) else None)
+            else:
+                write_candidates.extend(parts)
+    for key in ('prompt_tokens_details', 'input_tokens_details'):
+        detail = raw.get(key)
+        if isinstance(detail, dict):
+            write_candidates.extend(detail.get(child) for child in (
+                'cache_creation_tokens', 'cache_write_tokens') if child in detail)
+    write_values = [_number(value) for value in write_candidates]
+    consistent_write = (write_values[0] if write_values and None not in write_values
+                        and len(set(write_values)) == 1 else None)
+    if native:
+        read = _number(raw.get('cache_read_input_tokens'))
+        write = _number(raw.get('cache_creation_input_tokens'))
+        if read is None or write is None or reported_read != read or consistent_write != write:
+            return  # Without a reliable denominator, leave this call unreported.
+        prompt = _number(prompt + read + write)
+        if prompt is None:
+            return
     receipt['reported_calls'] += 1
     receipt['input_tokens'] += prompt
     output = _number(meta.get('completion_tokens'))
     if output is not None:
         receipt['output_reported_calls'] += 1
         receipt['output_tokens'] += output
-    candidates = [raw.get(key) for key in (
-        'cache_read_input_tokens', 'cachedContentTokenCount', 'cached_input_tokens',
-        'cached_tokens', 'prompt_cache_hit_tokens') if key in raw]
-    for key in ('prompt_tokens_details', 'input_tokens_details'):
-        detail = raw.get(key)
-        if isinstance(detail, dict) and 'cached_tokens' in detail:
-            candidates.append(detail['cached_tokens'])
-    write_candidates = [raw.get(key) for key in (
-        'cache_creation_input_tokens', 'cache_write_input_tokens') if key in raw]
-    creation = raw.get('cache_creation')
-    if isinstance(creation, dict):
-        write_candidates.extend(creation.get(key) for key in (
-            'ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens') if key in creation)
-    for key in ('prompt_tokens_details', 'input_tokens_details'):
-        detail = raw.get(key)
-        if isinstance(detail, dict):
-            write_candidates.extend(detail.get(child) for child in (
-                'cache_creation_tokens', 'cache_write_tokens') if child in detail)
-    write_reported = bool(write_candidates) and all(_number(value) is not None for value in write_candidates)
-    read_reported = bool(candidates) and all(_number(value) is not None for value in candidates)
-    if read_reported and read <= prompt:
+    if reported_read is not None and reported_read <= prompt:
         receipt['cache_reported_calls'] += 1
-        receipt['cache_read_tokens'] += read
-    if write_reported:
+        receipt['cache_read_tokens'] += reported_read
+    if native:
         receipt['cache_creation_reported_calls'] += 1
         receipt['cache_creation_tokens'] += write
+    elif write_values and None not in write_values:
+        receipt['cache_creation_reported_calls'] += 1
+        receipt['cache_creation_tokens'] += usage_log.cache_tokens(raw)[1]
     details = raw.get('completion_tokens_details') or {}
     reasoning = _number(details.get('reasoning_tokens')) if isinstance(details, dict) else None
     if reasoning is None:
