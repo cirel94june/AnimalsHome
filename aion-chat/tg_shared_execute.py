@@ -12,6 +12,7 @@ import json
 from urllib.parse import urlsplit
 
 import httpx
+from cache_read_usage import reported_cache_read
 import relay_models
 import relay_protocol
 import tg_shared_library as library
@@ -145,9 +146,9 @@ def _result(data,protocol):
     names=("input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens") if protocol=="anthropic" else ("prompt_tokens","completion_tokens","total_tokens")
     safe={k:usage[k] for k in names if isinstance(usage,dict) and type(usage.get(k)) is int and 0<=usage[k]<=10**9}
     if protocol=="openai" and isinstance(usage,dict):
-        details=usage.get("prompt_tokens_details")
-        if isinstance(details,dict) and type(details.get("cached_tokens")) is int and 0<=details["cached_tokens"]<=10**9:
-            safe["cached_tokens"]=details["cached_tokens"]
+        cached=reported_cache_read(usage,max_tokens=10**9,ints_only=True)
+        if cached is not None and ("prompt_tokens" not in safe or cached<=safe["prompt_tokens"]):
+            safe["cached_tokens"]=cached
     return {"text":text,"truncated":truncated,"reported_usage":safe}
 
 
