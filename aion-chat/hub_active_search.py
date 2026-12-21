@@ -71,7 +71,7 @@ async def _post(client, base, headers, endpoint, body):
     return payload
 
 
-def _formal_lines(packet):
+def _formal_lines(packet, *, scene="private"):
     lines = []
     for row in packet["results"][:5]:
         if not isinstance(row, dict) or not isinstance(row.get("content"), str):
@@ -80,6 +80,10 @@ def _formal_lines(packet):
         if status not in ("active", "archived", "superseded"):
             continue
         tags = ["正式记忆" if status == "active" else "历史旧版本"]
+        if row.get("layer") == "private":
+            tags.append("本人私人记忆（并非共享事实）")
+            if scene == "private_group":
+                tags.append("只作本人理解背景；其他成员未必知道，不主动公开")
         if row.get("fiction") is True:
             tags.append("虚构")
         if row.get("resolved"):
@@ -282,9 +286,10 @@ async def hub_search_context(actor, requests, question, *, scene, chat_id="", on
                 else:
                     packet = await _post(client, base, headers, "/api/memory/active-lookup",
                                          {**scope, "query": query, "limit": 5,
+                                          "allow_own_private": scene == "private_group",
                                           "include_history": bool(request.history),
                                           "include_evidence": True})
-                    found = _formal_lines(packet)
+                    found = _formal_lines(packet, scene=scene)
                     if not date_only and (request.history or request.include_detail or not packet["results"]):
                         try:
                             raw = await _post(client, base, headers, "/api/memory/active-raw-lookup",
