@@ -1335,6 +1335,7 @@ async def build_connor_1v1_context(
         merged,
         "connor",
         include_image_attachments=include_image_attachments,
+        private_dialogue_roles=True,
     )
     messages.extend(timeline_history)
 
