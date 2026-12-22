@@ -101,7 +101,7 @@ def _family_name_rule(user_name: str) -> str:
             "记忆里的旧称呼和程序内部标识都不能当作任何人的名字。")
 
 
-async def merged_messages(actor_id: str, limit: int, *, group_room_id: str | None = None) -> list[dict]:
+async def merged_messages(actor_id: str, limit: int, *, group_room_id: str | None = None, history_before: float | None = None) -> list[dict]:
     """这位座位自己的私聊（所有窗口都算，窗口只是帮她整理）+ 所有家里群（不含台球等小游戏房间），
     合成一条时间线（同小克、Lucien）。每条带 source：private / group。
     系统消息不放进来，只有海龟汤「🐢 汤主」的话放进来（不然狗蛋看不到裁判的回答）。"""
@@ -113,6 +113,9 @@ async def merged_messages(actor_id: str, limit: int, *, group_room_id: str | Non
         ("r.type = 'group' AND m.room_id = ?", (group_room_id,)) if group_room_id is not None
         else ("(r.type = 'group' OR (r.type = ? AND r.actor = ?))", (SEAT_ROOM_TYPE, actor_id))
     )
+    if history_before is not None:
+        where = f"({where}) AND m.created_at < ?"
+        keys = (*keys, history_before)
     async with get_db() as db:
         cur = await db.execute(
             "SELECT m.sender, m.content, m.created_at, m.attachments, r.type, m.id, m.room_id FROM chatroom_messages m "
