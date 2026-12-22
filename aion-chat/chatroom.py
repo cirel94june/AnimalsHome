@@ -1064,6 +1064,7 @@ async def build_aion_group_context(
     whisper_mode: bool = False,
     memory_hub_background: bool = False,
     memory_hub_chat_id: str = "",
+    history_before: float | None = None,
 ) -> list[dict]:
     """为 Aion 在群聊中构建完整上下文（含系统能力、记忆召回、时间感知）。
     room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。"""
@@ -1103,7 +1104,9 @@ async def build_aion_group_context(
 
     # Legacy local summaries can mix private/group provenance. The scoped Hub
     # lane retains authorized cross-end continuity and shared memories.
-    merged = await fetch_merged_timeline("aion", context_limit, room_id=room_id, stable_window=True, group_only=True)
+    timeline_bounds = ({"until_ts": __import__("math").nextafter(float(history_before), -float("inf")),
+                        "stable_window": False} if history_before is not None else {"stable_window": True})
+    merged = await fetch_merged_timeline("aion", context_limit, room_id=room_id, group_only=True, **timeline_bounds)
     hub = ""
     if not memory_hub_chat_id or memory_hub_chat_id == room_id:
         hub = await scoped_group_hub("aion", room_id, room_messages, background=memory_hub_background)
@@ -1148,6 +1151,7 @@ async def build_connor_group_context(
     whisper_mode: bool = False,
     memory_hub_background: bool = False,
     memory_hub_chat_id: str = "",
+    history_before: float | None = None,
 ) -> list[dict]:
     """为 Connor 在群聊中构建完整上下文（含系统能力、记忆召回、时间感知）。
     room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。
@@ -1187,7 +1191,9 @@ async def build_connor_group_context(
 
     # Legacy local summaries can mix private/group provenance. The scoped Hub
     # lane retains authorized cross-end continuity and shared memories.
-    merged = await fetch_merged_timeline("connor", context_limit, room_id=room_id, stable_window=True, group_only=True)
+    timeline_bounds = ({"until_ts": __import__("math").nextafter(float(history_before), -float("inf")),
+                        "stable_window": False} if history_before is not None else {"stable_window": True})
+    merged = await fetch_merged_timeline("connor", context_limit, room_id=room_id, group_only=True, **timeline_bounds)
     hub = ""
     if not memory_hub_chat_id or memory_hub_chat_id == room_id:
         hub = await scoped_group_hub("connor", room_id, room_messages, background=memory_hub_background)
