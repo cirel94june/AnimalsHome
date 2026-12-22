@@ -1523,7 +1523,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", body.context_limit, stable_window=True)  # 所有私聊窗口 + 群聊
-    history = render_merged_timeline(merged, "aion")
+    history = render_merged_timeline(merged, "aion", private_dialogue_roles=True)
 
     # 图片保留最近两轮用户上下文 + 语音消息处理
     _process_voice_attachments_in_history(history)
@@ -2172,7 +2172,7 @@ async def send_message(conv_id: str, body: MsgCreate):
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", body.context_limit, stable_window=True)  # 所有私聊窗口 + 群聊
-    history = render_merged_timeline(merged, "aion")
+    history = render_merged_timeline(merged, "aion", private_dialogue_roles=True)
 
     # 图片保留发图当轮和后续一轮用户上下文
     # 语音消息处理：历史语音消息用转写文本替代音频文件，当前消息保留音频原件
@@ -3934,7 +3934,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         # Retry this original turn, regardless of newer traffic in other windows.
         merged = [m for m in merged if not (m.get("id") == retry_user_id and m.get("source") == "private")]
         merged.append({**dict(retry_row), "sender": "user", "source": "private"})
-    history = render_merged_timeline(merged, "aion")
+    history = render_merged_timeline(merged, "aion", private_dialogue_roles=True)
 
     # 图片保留最近两轮用户上下文 + 语音消息处理（与 send_message 一致）
     last_user_idx = -1
