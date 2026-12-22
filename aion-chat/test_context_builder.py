@@ -275,3 +275,28 @@ def test_shared_art_is_recent_and_local_only():
     assert recent_shared_art_indices(rows) == {4,5}
     assert not shared_art_attachments(rows[-1])
     assert not shared_art_attachments(rows[-2])
+
+
+def test_private_dialogue_roles_restore_only_own_voice_with_group_transcript_unchanged():
+    def row(source, sender, text, ts):
+        return {"source": source, "sender": sender, "content": text, "created_at": ts, "attachments": "[]"}
+    for who, own, other in (("aion", "assistant", "connor"), ("connor", "connor", "assistant")):
+        merged = [row("private", "user", "PRIVATE_USER", 1),
+                  row("private", own, "OWN_VOICE", 2),
+                  row("private", other, "OTHER_VOICE", 3),
+                  row("group", own, "GROUP_VOICE", 4),
+                  row("private", "user", "CURRENT_USER", 5)]
+        old = render_merged_timeline(merged, who)
+        result = render_merged_timeline(merged, who, private_dialogue_roles=True)
+        def matching(marker, messages):
+            return next(m for m in messages if marker in m["content"])
+        assert matching("OWN_VOICE", old)["role"] == "user"
+        assert matching("OWN_VOICE", result)["role"] == "assistant"
+        assert "历史消息 -" not in matching("OWN_VOICE", result)["content"]
+        for marker in ("OTHER_VOICE", "GROUP_VOICE"):
+            assert matching(marker, result)["role"] == "user"
+            assert "历史消息 -" in matching(marker, result)["content"]
+        assert result[-1]["role"] == "user" and "CURRENT_USER" in result[-1]["content"]
+        # No final assistant role/prefill when a private reply follows the final user row.
+        ended = render_merged_timeline(merged + [row("private", own, "LATE_REPLY", 6)], who, private_dialogue_roles=True)
+        assert ended[-1]["role"] == "user" and "LATE_REPLY" in ended[-1]["content"]
