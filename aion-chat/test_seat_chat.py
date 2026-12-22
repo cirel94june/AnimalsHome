@@ -449,6 +449,16 @@ def test_merged_seat_history_preserves_room_identity_and_excludes_other_seats(mo
                 """)
             rows=await seat_chat.merged_messages("ai3",15)
             assert [(m["id"],m["room_id"],m["source"]) for m in rows]==[("1","g","group"),("2","p","private")]
+            async with get_db() as db:
+                await db.executescript("""
+                    INSERT INTO chatroom_messages VALUES
+                        ('4','g','user','at cutoff','[]',2),
+                        ('5','g','user','future','[]',3);
+                """)
+            before=await seat_chat.merged_messages("ai3",15,group_room_id="g",history_before=2)
+            assert [m["id"] for m in before]==["1"]
+            before=await seat_chat.merged_messages("ai3",15,history_before=3)
+            assert {m["id"] for m in before}=={"1","2","4"}
     asyncio.run(run())
 
 
