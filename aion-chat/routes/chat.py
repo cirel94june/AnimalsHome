@@ -3904,7 +3904,7 @@ async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
 # ── 重新生成 AI 回复 ──────────────────────────────
 @router.post("/api/conversations/{conv_id}/regenerate")
 @cancellable("private", _save_cancelled_reply)
-async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode: bool = False, fast_mode: bool = False, temperature: Optional[float] = None, max_tokens: Optional[int] = None, tts_enabled: bool = False, tts_voice: str = "", retry_user_id: str = ""):
+async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode: bool = False, fast_mode: bool = False, temperature: Optional[float] = None, max_tokens: Optional[int] = None, tts_enabled: bool = False, tts_voice: str = "", retry_user_id: str = "", history_before: Optional[float] = None):
     retry_scope = _claim_private_retry(conv_id) if retry_user_id else None
     async with get_db() as db:
         db.row_factory = __import__('aiosqlite').Row
@@ -3922,8 +3922,14 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             if retry_row is None or retry_row["role"] != "user" or retry_row["id"] != retry_user_id:
                 raise HTTPException(409, "消息已变化，请刷新后再试")
 
-    # ── 合并私聊 + 群聊消息为统一时间线 ──
-    merged = await fetch_merged_timeline("aion", context_limit, stable_window=True)  # 所有私聊窗口 + 群聊
+    # Historical regeneration/retry must not see turns from after the original reply.
+    import math
+    cutoff = float(retry_row["created_at"]) if retry_row is not None else history_before
+    if cutoff is not None and (not math.isfinite(cutoff) or cutoff <= 0):
+        raise HTTPException(422, "消息时间无效，请刷新后再试")
+    timeline_bounds = ({"until_ts": math.nextafter(cutoff, -math.inf), "stable_window": False}
+                       if cutoff is not None else {"stable_window": True})
+    merged = await fetch_merged_timeline("aion", context_limit, **timeline_bounds)
     if retry_row is not None:
         # Retry this original turn, regardless of newer traffic in other windows.
         merged = [m for m in merged if not (m.get("id") == retry_user_id and m.get("source") == "private")]
