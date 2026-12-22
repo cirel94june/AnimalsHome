@@ -4302,13 +4302,14 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
         try:
             if target["sender"] in seat_chat.SEAT_ACTORS:
                 await _generate_seat_reply(room_id, room, msgs, _q, context_limit, actor=target["sender"],
-                                           group=room.get("type") == "group")
+                                           group=room.get("type") == "group", history_before=msg_created_at)
             elif target["sender"] == "aion":
                 await _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
                     tts_enabled=body.tts_enabled,
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
+                    history_before=msg_created_at,
                 )
             else:
                 await _reply_connor(
@@ -4317,6 +4318,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                     tts_enabled=body.tts_enabled,
                     tts_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
+                    history_before=msg_created_at,
                 )
         except Exception as e:
             import traceback
@@ -4826,7 +4828,8 @@ async def _apply_group_likes(text, room_id, speaker, msgs, allowed):
 
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
                                extra_prompt: str = "", proceed_check=None, extra_attachments: list | None = None,
-                               capture_user_turn: bool = True, hub_background: bool = False):
+                               capture_user_turn: bool = True, hub_background: bool = False,
+                               history_before: float | None = None):
     """座位 3～6 的回复（seat_chat 轻量线路：人设 + Memory Hub + 座位自己的模型）。
 
     私聊时 actor 取房间登记的座位；群聊时由调用方指定，并按群聊方式组织上下文。
@@ -4853,6 +4856,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
             try:
                 merged = await seat_chat.merged_messages(
                     actor_id, context_limit, **({"group_room_id": room_id} if group else {}),
+                    **({"history_before": history_before} if history_before is not None else {}),
                 )
             except Exception as exc:  # 读不出合并记录时退回本房间的记录，不耽误回复
                 print(f"[SEAT] 合并时间线读取失败，只用本房间记录: {type(exc).__name__}")
@@ -5230,7 +5234,7 @@ def _group_seat_members() -> list[str]:
 
 
 @_chatroom_reply_guard("aion")
-async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *, tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", capture_user_turn: bool = True, hub_background: bool = False):
+async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *, tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", capture_user_turn: bool = True, hub_background: bool = False, history_before: float | None = None):
     msgs = group_prompt_rows(msgs, room_id)
     query_text = (memory_hub_bridge.paired_user_message(msgs, "aion")
                   if capture_user_turn and not ambient_context and not hub_background else "")
@@ -5242,6 +5246,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         digest_result=digest_result,
         whisper_mode=whisper_mode,
         memory_hub_background=hub_background or bool(ambient_context) or not capture_user_turn,  # 不是她在说话
+        **({"history_before": history_before} if history_before is not None else {}),
     )
     if ambient_context:
         aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
@@ -5388,7 +5393,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
 
 
 @_chatroom_reply_guard("connor")
-async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", capture_user_turn: bool = True, hub_background: bool = False):
+async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", capture_user_turn: bool = True, hub_background: bool = False, history_before: float | None = None):
     msgs = group_prompt_rows(msgs, room_id)
     query_text = (memory_hub_bridge.paired_user_message(msgs, "connor")
                   if capture_user_turn and not ambient_context and not hub_background else "")
@@ -5400,6 +5405,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         digest_result=digest_result,
         whisper_mode=whisper_mode,
         memory_hub_background=hub_background or bool(ambient_context) or not capture_user_turn,  # 不是她在说话
+        **({"history_before": history_before} if history_before is not None else {}),
     )
     if ambient_context:
         connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
