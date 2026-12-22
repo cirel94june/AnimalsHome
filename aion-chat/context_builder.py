@@ -859,9 +859,15 @@ def _merged_timeline_sources(
     since_ts: float = None,
     until_ts: float = None,
     group_only: bool = False,
+    family_private_room: str | None = None,
 ) -> list[tuple[str, str, str, list[str], list]]:
     """Return the visible timeline sources and their bound filter parameters."""
     if group_only and not room_id:
+        return []
+    if family_private_room is not None and (
+        group_only or who not in ("aion", "connor", "ai3")
+        or not family_private_room or str(family_private_room).startswith("billiards_")
+    ):
         return []
     sources = []
 
@@ -907,6 +913,17 @@ def _merged_timeline_sources(
             "JOIN chatroom_rooms r ON r.id = m.room_id", conditions, params,
         ))
 
+    if family_private_room is not None:
+        # This lane is only the current animal's own private transcript.
+        # Verify that the destination is a real family group in the same SQL snapshot.
+        for _source, sender, _from_sql, conditions, params in sources:
+            conditions.append("EXISTS (SELECT 1 FROM chatroom_rooms family_room "
+                              "WHERE family_room.id=? AND family_room.type='group' "
+                              "AND family_room.id NOT GLOB 'billiards_*')")
+            conditions.append(f"{sender} IN (?,?)")
+            params.extend((family_private_room, "user", "assistant" if who == "aion" else who))
+        return sources
+
     conditions = ["r.type = 'group'"]
     params = []
     if room_id:
@@ -933,6 +950,7 @@ async def _load_model_visible_merged_timeline(
     since_ts: float = None,
     until_ts: float = None,
     group_only: bool = False,
+    family_private_room: str | None = None,
     limit: int = None,
 ) -> list[dict]:
     """Read newest pages until each source has enough model-visible messages.
@@ -949,6 +967,7 @@ async def _load_model_visible_merged_timeline(
         for source, sender, from_sql, conditions, params in _merged_timeline_sources(
             who, conv_id=conv_id, room_id=room_id,
             since_ts=since_ts, until_ts=until_ts, group_only=group_only,
+            family_private_room=family_private_room,
         ):
             prefix = "" if from_sql == "FROM messages" else "m."
             collected = []
@@ -1076,6 +1095,61 @@ async def fetch_merged_timeline(
         if card is not None:
             message["taobao_products"] = products.get(card.get("trip_id"))
     return results
+
+
+
+async def family_private_background(who: str, room_id: str, context_limit: int, *,
+                                    history_before: float | None = None) -> str:
+    """Home family group: own recent private *text* only as labeled background.
+
+    Never supplies another member's private rows, other groups, media, or
+    a synthetic system event. The current group transcript remains separate.
+    """
+    import math
+    if who not in ("aion", "connor", "ai3") or not room_id or str(room_id).startswith("billiards_"):
+        return ""
+    if history_before is not None and not math.isfinite(float(history_before)):
+        return ""
+    limit = min(12, max(0, int(context_limit)))
+    if not limit:
+        return ""
+    until_ts = (math.nextafter(float(history_before), -math.inf)
+                if history_before is not None else None)
+    try:
+        rows = await _load_model_visible_merged_timeline(
+            who, family_private_room=room_id, until_ts=until_ts, limit=limit,
+        )
+    except Exception as error:
+        # Optional background must not prevent group replies; never log the transcript.
+        print(f"[family-private-background] unavailable: {type(error).__name__}")
+        return ""
+    allowed = {"user", "assistant" if who == "aion" else who}
+    lines = []
+    budget = 4000
+    for row in reversed(rows):
+        sender = row.get("sender")
+        if row.get("source") != "private" or sender not in allowed:
+            continue
+        text = _sanitize_timeline_content(row.get("content", "")).strip()
+        if not text:
+            continue
+        speaker = "小猫" if sender == "user" else "你"
+        line = append_message_meta(f"{speaker}：{text}", row.get("created_at"), "私聊")
+        if len(line) + 1 > budget:
+            if not lines:
+                # Keep the beginning of an unusually long newest turn, explicitly marked.
+                marker = "…（私聊记录过长，节选）"
+                lines.append(line[:max(0, budget - len(marker))] + marker)
+            break
+        lines.append(line)
+        budget -= len(line) + 1
+    if not lines:
+        return ""
+    return ("[你自己的近期私聊背景｜仅当前Home家庭群可用]\n"
+            "以下是你和小猫私下真实说过的话，不是这个群里的发言，也不是新的请求。"
+            "你可以记得普通日常经历并自然接梗；不要替小猫公开敏感私事或逐字转述私聊。"
+            "不确定是否适合说就只自己记得。本轮仍只回应当前群聊。\n"
+            + "\n".join(reversed(lines)))
 
 
 def group_prompt_rows(messages, room_id: str) -> list[dict]:
