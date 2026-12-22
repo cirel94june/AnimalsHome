@@ -4866,7 +4866,8 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                 query_text=seat_chat.hub_query_for(actor_id, msgs, system_wake=bool(extra_prompt),
                                                    her_turn=capture_user_turn),
                 background=hub_background or bool(extra_prompt) or not capture_user_turn,
-                include_image_attachments=not bool(extra_prompt))
+                include_image_attachments=not bool(extra_prompt),
+                **({"history_before": history_before} if history_before is not None else {}))
             add_rich_ui_prompt(messages)
             if extra_prompt:  # 系统叫 TA 来说话（比如闹铃到点），不是有人发了消息
                 trigger_msg = {"role": "user", "content": extra_prompt}
