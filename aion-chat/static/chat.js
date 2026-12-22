@@ -3524,7 +3524,12 @@ function copyMsg(id) {
 
 async function regenerateMsg(aiMsgId, retryUserId) {
   if (sending || !currentConvId || (!aiMsgId && !retryUserId) || (retryUserId && _chatControl.active)) return;
+  let historyParam = "";
   if (aiMsgId) {
+    const original = currentMessages.find(m => m.id === aiMsgId);
+    const before = Number(original?.created_at);
+    if (!Number.isFinite(before) || before <= 0) return;
+    historyParam = "&history_before=" + encodeURIComponent(before);
     await api("DELETE", `/api/messages/${aiMsgId}`);
     currentMessages = currentMessages.filter(m => m.id !== aiMsgId);
     renderMessages();
@@ -3541,7 +3546,7 @@ async function regenerateMsg(aiMsgId, retryUserId) {
     const maxTokens = _getMaxTokens();
     const mtParam = maxTokens ? `&max_tokens=${maxTokens}` : '';
     const retryParam = retryUserId ? "&retry_user_id="+encodeURIComponent(retryUserId) : "";
-    const res = await _chatControl.fetch(generation, `/api/conversations/${currentConvId}/regenerate?context_limit=${cl}&whisper_mode=${whisperMode}&temperature=${temperature}${mtParam}&tts_enabled=${ttsEnabled}&tts_voice=${encodeURIComponent(ttsVoiceId)}${retryParam}`, {
+    const res = await _chatControl.fetch(generation, `/api/conversations/${currentConvId}/regenerate?context_limit=${cl}&whisper_mode=${whisperMode}&temperature=${temperature}${mtParam}&tts_enabled=${ttsEnabled}&tts_voice=${encodeURIComponent(ttsVoiceId)}${retryParam}${historyParam}`, {
       method: "POST", headers: {"Content-Type": "application/json"},
       signal: generation.controller.signal
     });
