@@ -1205,6 +1205,7 @@ def render_merged_timeline(
     who: str,
     *,
     include_image_attachments: bool = True,
+    private_dialogue_roles: bool = False,
 ) -> list[dict]:
     """
     将合并时间线转换为 AI 上下文 history 格式。
@@ -1212,6 +1213,7 @@ def render_merged_timeline(
     - who: "aion" — Aion 视角；"connor" — Connor 视角。
     - 历史消息统一渲染为 user 角色里的“历史消息 - 说话人：内容”，不再把历史里的
       Aion/Connor 渲染成 assistant。这样可以避免模型把群聊记录误当成需要续写的多人剧本。
+    - 私聊入口可明确恢复本人真实的 assistant 历史，群聊与其他成员仍作为 transcript。
     - 当存在混合来源时，仅在场景切换的那条消息内容前加一行内联标记。
     - 每条消息末尾仍带 <meta>发送时间：年月日 时分秒 [群聊/私聊]</meta>，模型仍能识别每条消息的时间和来源。
     - 系统消息按关键词过滤
@@ -1236,7 +1238,10 @@ def render_merged_timeline(
         "_context": "history",  # 聊天记录从这里开始（给缓存排序用，发送前去掉）
         "content": (
             "[历史记录说明]\n"
-            "以下消息按时间线排列，统一使用“历史消息 - 说话人：内容”。"
+            + ("以下消息按时间线排列：你自己的真实私聊回复使用 assistant 角色；"
+             "小猫的私聊发言使用 user 角色；群聊、系统事件及其他记录仍使用“历史消息 - 说话人：内容”。"
+             if private_dialogue_roles else "以下消息按时间线排列，统一使用“历史消息 - 说话人：内容”。")
+            +
             "其中最新一条用户发言是当前用户消息，结合其后的其他人发言理解本轮对话。"
             "这是上下文记录，不是你的回复格式；你回复时只用自己的口吻直接说话，"
             "不要输出说话人标签，也不要替其他人续写。"
@@ -1301,8 +1306,18 @@ def render_merged_timeline(
             speaker = _seat_display_name(sender) or "未知说话人"
         # A new user turn must not rewrite the preceding turn's serialized text.
         # The fixed header identifies the latest user utterance without a moving label.
-        content = f"历史消息 - {speaker}：{content}"
-        role = "user"
+        original_sender = msg.get("sender")
+        own_private_assistant = (
+            private_dialogue_roles and source == "private" and
+            ((who == "aion" and original_sender == "assistant") or
+             (who == "connor" and original_sender == "connor")) and
+            last_user_idx is not None and idx < last_user_idx
+        )
+        own_private_user = (private_dialogue_roles and who in ("aion", "connor")
+                            and source == "private" and original_sender == "user")
+        role = "assistant" if own_private_assistant else "user"
+        if not (own_private_assistant or own_private_user):
+            content = f"历史消息 - {speaker}：{content}"
 
         # ── 清洗旧 meta 标签 + 添加精确时间戳 ──
         scene_label = "群聊" if source == "group" else "私聊"
@@ -1310,7 +1325,10 @@ def render_merged_timeline(
 
         # 把待写入的场景切换提示并入本条 content 开头
         if pending_scene_marker:
-            content = pending_scene_marker + content
+            if own_private_assistant:
+                history.append({"role": "user", "content": pending_scene_marker.strip()})
+            else:
+                content = pending_scene_marker + content
             pending_scene_marker = ""
 
         entry = {"role": role, "content": content}
