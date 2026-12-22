@@ -204,22 +204,31 @@ def test_failing_room_lookup_never_breaks_the_private_reply(monkeypatch):
 
 
 def test_every_group_context_carries_the_private_matters_rule(monkeypatch):
-    """Codex M1：群里看得到私聊记录，所以每个群聊说明都要带「私聊私事不在群里说」。"""
+    """Family context may use its own authorized background, not caller-supplied private rows."""
     import inspect
     import chatroom
-    rule = group_post.group_privacy_rule("小猫")
-    assert "亲密关系" in rule and "身体" in rule and "私人情感" in rule and "她自己在群里说了" in rule and "自己判断" in rule
+    import context_builder
+    strict = group_post.group_privacy_rule("小猫")
+    rule = group_post.group_privacy_rule("小猫", own_private_context=True)
+    assert "只接当前群聊" in strict and "不根据私聊透露隐私" in strict
+    assert "亲密关系" in rule and "身体" in rule and "私人情感" in rule
+    assert "她自己在群里提起或明确授权" in rule and "不要逐字转述" in rule
     for name in ("build_aion_group_context", "build_connor_group_context"):
-        assert "group_privacy_rule(user_name)" in inspect.getsource(getattr(chatroom, name))
+        source = inspect.getsource(getattr(chatroom, name))
+        assert "group_privacy_rule(user_name, own_private_context=bool(own_private))" in source
+        assert "family_private_background(" in source
     import memory_hub_bridge
     monkeypatch.setattr(memory_hub_bridge, "context_block", AsyncMock(return_value=""))
+    monkeypatch.setattr(context_builder, "scoped_group_hub", AsyncMock(return_value=""))
+    monkeypatch.setattr(context_builder, "family_private_background", AsyncMock(return_value="AUTHORIZED_OWN_BACKGROUND"))
     monkeypatch.setattr(seat_chat, "_persona_text", lambda a: "人设")
     monkeypatch.setattr(seat_chat.actors, "get_actor", lambda a: {"name": "狗蛋"})
-    msgs = [{"sender": "user", "content": "PRIVATE_SENTINEL", "created_at": 1, "source": "private"}]
-    built = asyncio.run(seat_chat.build_context("ai3", msgs, group=True))
+    msgs = [{"sender": "user", "content": "PRIVATE_SENTINEL", "created_at": 1, "source": "private"},
+            {"sender": "user", "content": "GROUP_SENTINEL", "created_at": 2, "source": "group", "room_id":"family"}]
+    built = asyncio.run(seat_chat.build_context("ai3", msgs, group=True, chat_id="family"))
     text = "\n".join(m["content"] for m in built)
-    assert "PRIVATE_SENTINEL" in text and "亲密关系" in text
-    assert "日常闲聊有话就说" in text and "不设硬性字数限制" in text
+    assert "PRIVATE_SENTINEL" not in text and "AUTHORIZED_OWN_BACKGROUND" in text and "GROUP_SENTINEL" in text
+    assert "亲密关系" in text and "日常闲聊有话就说" in text and "不设硬性字数限制" in text
     assert "默认合计3～5句以内" in text
 
 
