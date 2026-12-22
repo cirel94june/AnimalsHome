@@ -58,6 +58,7 @@ async def fake_stream_ai(*args, **kwargs):
 class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
     async def test_regenerate_uses_latest_user_message_as_recall_query(self):
         captured = {}
+        timeline = AsyncMock(return_value=[])
 
         def fake_build_recall_query(topic, keywords, *, query_text, recent_messages, status):
             captured["query_text"] = query_text
@@ -82,7 +83,7 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
         patches = [
             patch("routes.chat.get_db", new=fake_get_db),
             patch("routes.chat.resolve_model_key", return_value="unit-model"),
-            patch("routes.chat.fetch_merged_timeline", new=AsyncMock(return_value=[])),
+            patch("routes.chat.fetch_merged_timeline", new=timeline),
             patch("routes.chat.render_merged_timeline", return_value=list(rendered_history)),
             patch("routes.chat.load_worldbook", return_value={}),
             patch("routes.chat._insert_private_ability_block", new=AsyncMock(return_value=0)),
@@ -105,11 +106,13 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            response = await chat_routes.regenerate_message("conv_test", context_limit=10)
+            response = await chat_routes.regenerate_message("conv_test", context_limit=10, history_before=100.0)
             body = ""
             async for chunk in response.body_iterator:
                 body += chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
 
+        self.assertLess(timeline.await_args.kwargs["until_ts"], 100.0)
+        self.assertFalse(timeline.await_args.kwargs["stable_window"])
         self.assertEqual(captured["query_text"], "latest user prompt")
         self.assertEqual(captured["actual_recent"], rendered_history[-3:])
         self.assertIn('"type": "start"', body)
