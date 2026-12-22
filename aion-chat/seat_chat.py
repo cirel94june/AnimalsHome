@@ -251,12 +251,12 @@ def hub_query_for(actor_id: str, room_msgs: list[dict], *, system_wake: bool = F
 
 async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int = 30, chat_id: str = "",
                         group: bool = False, query_text: str = "", background: bool = False,
-                        include_image_attachments: bool = True) -> list[dict]:
+                        include_image_attachments: bool = True, history_before: float | None = None) -> list[dict]:
     actor = actors.get_actor(actor_id) or {"name": actor_id}
     wb = load_worldbook()
     user_name = (wb.get("user_name") or "").strip() or "用户"
     # 新对话开头的交接卡由 context_block 自己判断并附上
-    from context_builder import group_prompt_rows, scoped_group_hub
+    from context_builder import group_prompt_rows, scoped_group_hub, family_private_background
     if group:
         msgs = group_prompt_rows(msgs, chat_id)
         hub_task = asyncio.create_task(scoped_group_hub(actor_id, chat_id, msgs, background=background))
@@ -275,7 +275,9 @@ async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int =
         ]
     now = now_text(seconds=False)
     hub_block = await hub_task
-    memory_background = [hub_block]
+    own_private = (await family_private_background(actor_id, chat_id, context_limit, history_before=history_before)
+                   if group else "")
+    memory_background = [hub_block, own_private]
     live_background = [f"[当前时间] {now}"]
     from capabilities import is_capability_enabled
     if is_capability_enabled("schedule"):  # 日程不会自己响，要在提示词里看得到才能「合适时机自然提起」
@@ -300,7 +302,7 @@ async def build_context(actor_id: str, msgs: list[dict], *, context_limit: int =
         {"role": "assistant", "content": "收到。", "_context": "live_ack"},
         {"role": "user", "content": (
             f"[群聊说明]\n你现在在家里的群聊里。{_family_name_rule(user_name)}"
-            f"{group_privacy_rule(user_name)}下面是最近的聊天记录，"
+            f"{group_privacy_rule(user_name, own_private_context=bool(own_private))}下面是最近的聊天记录，"
             "【】里是说话的人，<meta> 里是发送时间，只供你参考，回复时都不要带。"
             "轮到你说话了：用你自己的口吻接话，可以回应任何人，不用替别人说话。"
             + group_mentions.hint_for(actor_id)
