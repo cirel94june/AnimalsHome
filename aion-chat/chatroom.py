@@ -29,7 +29,7 @@ from ai_providers import (
 from group_post import group_privacy_rule
 import group_mentions
 from context_builder import (build_ability_block, build_memory_blocks, fetch_merged_timeline,
-                             render_merged_timeline, scoped_group_hub)
+                             render_merged_timeline, scoped_group_hub, family_private_background)
 from ws import manager
 from actors import seat_names
 
@@ -1108,18 +1108,22 @@ async def build_aion_group_context(
                         "stable_window": False} if history_before is not None else {"stable_window": True})
     merged = await fetch_merged_timeline("aion", context_limit, room_id=room_id, group_only=True, **timeline_bounds)
     hub = ""
+    own_private = ""
     if not memory_hub_chat_id or memory_hub_chat_id == room_id:
         hub = await scoped_group_hub("aion", room_id, room_messages, background=memory_hub_background)
+        own_private = await family_private_background("aion", room_id, context_limit, history_before=history_before)
     if hub:
         history.append({"role": "user", "content": hub, "_context": "memory"})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
+    if own_private:
+        history.append({"role": "user", "content": own_private, "_context": "memory"})
     history.append({"role": "user", "content": f"系统当前的准确时间是 {now_text()}", "_context": "live"})
     history.append({"role": "assistant", "content": "收到。", "_context": "live_ack"})
 
     # 5. 群聊说明
     history.append({"role": "user", "content": (
         "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。{group_privacy_rule(user_name)}\n"
+        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。{group_privacy_rule(user_name, own_private_context=bool(own_private))}\n"
         f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
         "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
         f"{group_mentions.hint_for('aion')}\n"
@@ -1195,18 +1199,22 @@ async def build_connor_group_context(
                         "stable_window": False} if history_before is not None else {"stable_window": True})
     merged = await fetch_merged_timeline("connor", context_limit, room_id=room_id, group_only=True, **timeline_bounds)
     hub = ""
+    own_private = ""
     if not memory_hub_chat_id or memory_hub_chat_id == room_id:
         hub = await scoped_group_hub("connor", room_id, room_messages, background=memory_hub_background)
+        own_private = await family_private_background("connor", room_id, context_limit, history_before=history_before)
     if hub:
         history.append({"role": "user", "content": hub, "_context": "memory"})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
+    if own_private:
+        history.append({"role": "user", "content": own_private, "_context": "memory"})
     history.append({"role": "user", "content": f"系统当前的准确时间是 {now_text()}", "_context": "live"})
     history.append({"role": "assistant", "content": "收到。", "_context": "live_ack"})
 
     # 4. 群聊说明
     history.append({"role": "user", "content": (
         "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、{ai_name}（另一个AI）、你（{connor_name}）。{group_privacy_rule(user_name)}\n"
+        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、{ai_name}（另一个AI）、你（{connor_name}）。{group_privacy_rule(user_name, own_private_context=bool(own_private))}\n"
         f"请自然地参与群聊对话，可以回应用户也可以和 {ai_name} 交流。\n"
         "回复时直接说话即可，不需要加前缀标记。\n"
         f"{group_mentions.hint_for('connor')}\n"
