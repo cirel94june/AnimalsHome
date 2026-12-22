@@ -46,7 +46,7 @@ def test_lounge_report_summary_remains_visible_in_later_model_timeline():
 
 
 class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
-    async def test_new_group_uses_global_timeline_and_configured_limit(self):
+    async def test_family_group_keeps_current_group_and_only_own_private_background(self):
         import chatroom
         import context_builder
 
@@ -77,9 +77,10 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                     if i % 5 == 0 and i != 40:
                         await db.execute(
                             "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
-                            (str(i), "private-conv", "user", content, i, "[]"),
+                            (str(i), "private-conv", "user", f"aion-private-row-{i:02d}", i, "[]"),
                         )
                         room_id = "private-room"
+                        content = f"connor-private-row-{i:02d}"
                     else:
                         room_id = "new-group" if i == 40 else "old-group"
                     await db.execute(
@@ -94,6 +95,7 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom, "_read_connor_persona", return_value=""),
                 patch.object(chatroom, "build_ability_block", new=AsyncMock(return_value="")),
                 patch.object(chatroom, "with_current_device_context", side_effect=lambda history, **kw: history),
+                patch.object(chatroom, "scoped_group_hub", new=AsyncMock(return_value="")),
                 patch.object(chatroom, "build_memory_blocks", new=AsyncMock(return_value={
                     "time_block": "test time", "memory_block": "", "digest_result": {},
                 })),
@@ -106,12 +108,59 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                                 "new-group", [], context_limit=limit,
                                 query_text="Continue the previous conversation",
                             )
-                            actual = [
-                                int(match)
-                                for message in history
-                                for match in re.findall(r"timeline-row-(\d+)", message["content"])
-                            ]
-                            self.assertEqual(list(range(41 - limit, 41)), actual)
+                            wire = "\n".join(message["content"] for message in history)
+                            if build is chatroom.build_connor_1v1_context:
+                                actual = [int(m) for m in re.findall(
+                                    r"(?:timeline|connor-private)-row-(\d+)", wire)]
+                                self.assertEqual(list(range(41 - limit, 41)), actual)
+                            else:
+                                actor = "aion" if build is chatroom.build_aion_group_context else "connor"
+                                other = "connor" if actor == "aion" else "aion"
+                                self.assertEqual(["40"], re.findall(r"timeline-row-(\d+)", wire))
+                                expected = list(range(5, 40, 5))[-min(limit, 12):]
+                                self.assertEqual(expected, [int(m) for m in re.findall(
+                                    actor + r"-private-row-(\d+)", wire)])
+                                self.assertNotIn(other + "-private-row", wire)
+                                self.assertIn("不是这个群里的发言", wire)
+
+
+    async def test_family_private_background_scope_cutoff_and_text_only(self):
+        import context_builder as cb
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "family.db"
+            def connect():
+                return aiosqlite.connect(db_path)
+            async with connect() as db:
+                await db.executescript("""
+                    CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, created_at REAL, attachments TEXT);
+                    CREATE TABLE chatroom_rooms (id TEXT, type TEXT, actor TEXT);
+                    CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL, attachments TEXT);
+                    INSERT INTO chatroom_rooms VALUES ('family','group',''), ('billiards_game','group',''),
+                        ('fox','connor_1v1',''), ('bird','seat_1v1','ai3'), ('stranger','seat_1v1','ai4');
+                    INSERT INTO messages VALUES ('a-old','a','user','AION_OWN_TEXT',1,'["/uploads/SECRET_IMAGE.png"]'),
+                        ('a-new','a','assistant','AION_FUTURE',2,'[]'),
+                        ('a-sys','a','system','SYSTEM_SECRET',1,'[]');
+                    INSERT INTO chatroom_messages VALUES
+                        ('c','fox','connor','CONNOR_OWN_TEXT',1,'[]'),
+                        ('j','bird','ai3','JASPER_OWN_TEXT',1,'[]'),
+                        ('x','stranger','ai4','OTHER_PRIVATE',1,'[]'),
+                        ('bad','bird','connor','WRONG_SENDER',1,'[]'),
+                        ('g','family','user','GROUP_TEXT',1,'[]');
+                """)
+                await db.commit()
+            with patch.object(cb, "get_db", connect):
+                for actor, marker in (("aion","AION_OWN_TEXT"),("connor","CONNOR_OWN_TEXT"),("ai3","JASPER_OWN_TEXT")):
+                    block = await cb.family_private_background(actor, "family", 30, history_before=2)
+                    self.assertIn(marker, block)
+                    for denied in ("AION_OWN_TEXT","CONNOR_OWN_TEXT","JASPER_OWN_TEXT",
+                                   "OTHER_PRIVATE","WRONG_SENDER","GROUP_TEXT","AION_FUTURE",
+                                   "SYSTEM_SECRET","SECRET_IMAGE"):
+                        if denied != marker:
+                            self.assertNotIn(denied, block)
+                    for room in ("", "missing", "fox", "billiards_game"):
+                        self.assertEqual("", await cb.family_private_background(actor, room, 30))
+                self.assertEqual("", await cb.family_private_background("ai4","family",30))
+                self.assertIn("AION_FUTURE", await cb.family_private_background("aion","family",30))
 
 
 class BoundedTimelineTest(unittest.IsolatedAsyncioTestCase):
