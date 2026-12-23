@@ -27,7 +27,7 @@ from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_conte
 from rich_ui_stream import isolate_model_stream, take_ui_attachments, without_ui_attachments
 from rich_ui_state import UIStateRequest, save_state, StateMissing, StateConflict, StateInvalid
 from rich_ui_prompt import PROMPT as RICH_UI_PROMPT
-from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, get_embedding, _pack_embedding, format_recalled_memories_for_prompt
+from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, format_recalled_memories_for_prompt
 from camera import cam, CAM_CHECK_CMD, perform_cam_check
 import patrol_control
 from activity import get_activity_summary_for_prompt, get_user_dynamics_for_prompt
@@ -77,6 +77,36 @@ ACTIVITY_CHECK_PATTERN = re.compile(r'\[查看动态:(\d+)\]')
 SELFIE_CMD_PATTERN = re.compile(r'\[SELFIE:\s*([^\]]+)\]')
 DRAW_CMD_PATTERN = re.compile(r'\[DRAW:\s*([^\]]+)\]')
 TRANSFER_CMD_PATTERN = re.compile(r'\[转账[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
+
+
+def _extract_private_remember(text: str) -> tuple[str, list[str]]:
+    """Strip commands even when memory writing is disabled."""
+    return (MEMORY_CMD_PATTERN.sub("", text).strip(),
+            MEMORY_CMD_PATTERN.findall(text))
+
+
+async def _queue_private_remember_notice(conv_id: str, msg_id: str, matches: list[str],
+                                        *, success: bool) -> None:
+    if not success or not matches or not is_capability_enabled("memory_write"):
+        return
+    items = [{"content": raw.strip(), "room": "social", "importance": 0.5}
+             for raw in matches if raw.strip()]
+    if not items:
+        return
+    outcome = {}
+    try:
+        queued = memory_hub_bridge.schedule_remember("aion", items, request_key=msg_id,
+                                                     outcome=outcome, private=True)
+        notices = []
+        if queued:
+            notices.append(f"💾 有 {len(queued)} 条私人记忆已排队，等待记忆库确认。")
+        if outcome.get("failed"):
+            notices.append("有想记的事未能排队，本次没有确认保存。")
+        if notices:
+            await _wechat_sys_msg(conv_id, " ".join(notices), after_msg_id=msg_id)
+    except Exception:
+        # A memory delivery failure must not turn an already saved chat into an error.
+        print("[MEMORY] 私人记忆未获确认")
 
 
 def _private_memory_search_requests(text: str) -> list[MemorySearchRequest]:
@@ -1878,30 +1908,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                         if mt_task is not None:
                             spawn_generation_task(mt_task)
 
-            memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
-            if memory_matches:
-                full_text = MEMORY_CMD_PATTERN.sub("", full_text).strip()
-                for mem_content in memory_matches:
-                    mem_content = mem_content.strip()
-                    if mem_content:
-                        mem_now = time.time()
-                        mem_id = f"mem_{int(mem_now*1000)}"
-                        vec = await get_embedding(mem_content)
-                        async with get_db() as mem_db:
-                            await mem_db.execute(
-                                "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mem_id, mem_content, "重要事件", mem_now, conv_id,
-                                 _pack_embedding(vec) if vec else None, '', 0.5, None, None, 0)
-                            )
-                            await mem_db.commit()
-                        mem_data = {"id": mem_id, "content": mem_content, "type": "重要事件",
-                                    "created_at": mem_now, "keywords": "", "importance": 0.5,
-                                    "source_start_ts": None, "source_end_ts": None}
-                        await manager.broadcast({"type": "memory_added", "data": mem_data})
-                        mr_data = {'type': 'memory_record', 'msg_id': ai_msg_id, 'content': mem_content, 'mem_id': mem_id}
-                        await _q.put(mr_data)
-                        await manager.broadcast({"type": "memory_record", "data": mr_data})
+            full_text, memory_matches = _extract_private_remember(full_text)
 
             full_text = await _process_wish_commands(
                 full_text,
@@ -1968,6 +1975,8 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             await broadcast_app_supervision_command(supervision_command)
             await export_conversation(conv_id)
             memory_hub_bridge.schedule_capture("aion", body.content, full_text, chat_id=conv_id)
+            await _queue_private_remember_notice(conv_id, ai_msg_id, memory_matches,
+                                                 success=not has_error and not safety_notice and not cancel_event.is_set())
 
             if toy_matches and allow_legacy_toy():
                 toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': toy_selection_state()['epoch']}
@@ -2608,31 +2617,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                             spawn_generation_task(mt_task)
 
             # 检测 [MEMORY:xxx] 记忆录入指令
-            memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
-            if memory_matches:
-                full_text = MEMORY_CMD_PATTERN.sub("", full_text).strip()
-                for mem_content in memory_matches:
-                    mem_content = mem_content.strip()
-                    if mem_content:
-                        mem_now = time.time()
-                        mem_id = f"mem_{int(mem_now*1000)}"
-                        vec = await get_embedding(mem_content)
-                        async with get_db() as mem_db:
-                            await mem_db.execute(
-                                "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mem_id, mem_content, "重要事件", mem_now, conv_id,
-                                 _pack_embedding(vec) if vec else None, '', 0.5, None, None, 0)
-                            )
-                            await mem_db.commit()
-                        mem_data = {"id": mem_id, "content": mem_content, "type": "重要事件",
-                                    "created_at": mem_now, "keywords": "", "importance": 0.5,
-                                    "source_start_ts": None, "source_end_ts": None}
-                        await manager.broadcast({"type": "memory_added", "data": mem_data})
-                        mr_data = {'type': 'memory_record', 'msg_id': ai_msg_id, 'content': mem_content, 'mem_id': mem_id}
-                        await _q.put(mr_data)
-                        await manager.broadcast({"type": "memory_record", "data": mr_data})
-                        print(f"[MEMORY] AI 主动录入记忆: {mem_content[:50]}")
+            full_text, memory_matches = _extract_private_remember(full_text)
 
             full_text = await _process_wish_commands(
                 full_text,
@@ -2740,6 +2725,8 @@ async def send_message(conv_id: str, body: MsgCreate):
             await broadcast_app_supervision_command(supervision_command)
             await export_conversation(conv_id)
             memory_hub_bridge.schedule_capture("aion", body.content, full_text, chat_id=conv_id)
+            await _queue_private_remember_notice(conv_id, ai_msg_id, memory_matches,
+                                                 success=not has_error and not safety_notice and not cancel_event.is_set())
 
             # 推送 [TOY:x] 指令到前端
             if toy_matches and allow_legacy_toy():
@@ -4331,31 +4318,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                             spawn_generation_task(mt_task)
 
             # 检测 [MEMORY:xxx] 记忆录入指令
-            memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
-            if memory_matches:
-                full_text = MEMORY_CMD_PATTERN.sub("", full_text).strip()
-                for mem_content in memory_matches:
-                    mem_content = mem_content.strip()
-                    if mem_content:
-                        mem_now = time.time()
-                        mem_id = f"mem_{int(mem_now*1000)}"
-                        vec = await get_embedding(mem_content)
-                        async with get_db() as mem_db:
-                            await mem_db.execute(
-                                "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mem_id, mem_content, "重要事件", mem_now, conv_id,
-                                 _pack_embedding(vec) if vec else None, '', 0.5, None, None, 0)
-                            )
-                            await mem_db.commit()
-                        mem_data = {"id": mem_id, "content": mem_content, "type": "重要事件",
-                                    "created_at": mem_now, "keywords": "", "importance": 0.5,
-                                    "source_start_ts": None, "source_end_ts": None}
-                        await manager.broadcast({"type": "memory_added", "data": mem_data})
-                        mr_data = {'type': 'memory_record', 'msg_id': ai_msg_id, 'content': mem_content, 'mem_id': mem_id}
-                        await _q.put(mr_data)
-                        await manager.broadcast({"type": "memory_record", "data": mr_data})
-                        print(f"[MEMORY] AI 主动录入记忆: {mem_content[:50]}")
+            full_text, memory_matches = _extract_private_remember(full_text)
 
             full_text = await _process_wish_commands(
                 full_text,
@@ -4415,6 +4378,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             await manager.broadcast({"type": "msg_created", "data": ai_msg})
             await export_conversation(conv_id)
             memory_hub_bridge.schedule_capture("aion", lounge_request_text, full_text, chat_id=conv_id)
+            await _queue_private_remember_notice(conv_id, ai_msg_id, memory_matches,
+                                                 success=not has_error and not safety_notice and not cancel_event.is_set())
 
             # 推送 [TOY:x] 指令到前端
             if toy_matches and allow_legacy_toy():

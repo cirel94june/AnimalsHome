@@ -1178,39 +1178,13 @@ async def _process_chatroom_commands(
                 except Exception as e:
                     print(f"[CHATROOM_MOMENT] 发布失败: {e}")
 
-    # ── MEMORY ──
+    # Legacy Aion/Connor notes were stored locally with member ownership.
+    # Preserve that ownership in Hub; never convert these to shared facts.
     memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
     if memory_matches:
         full_text = MEMORY_CMD_PATTERN.sub("", full_text)
-        for mem_content in memory_matches:
-            mem_content = mem_content.strip()
-            if mem_content:
-                try:
-                    if who_identity == "aion":
-                        mem_data = await _save_main_memory_from_chatroom(room_id, msg_id, mem_content)
-                        await broadcast_synced(ws_manager, {"type": "memory_added", "data": mem_data})
-                        mem_id = mem_data["id"]
-                        target_label = f"{who_label}记忆库"
-                    else:
-                        # Connor 的显式记忆始终进入聊天室/Connor 记忆库；群聊中也按 Connor 作用域保存。
-                        mem_id = await save_chatroom_memory(
-                            room_id=room_id, scope="connor", content=mem_content,
-                            keywords="", importance=0.5,
-                        )
-                        target_label = f"{who_label}记忆库"
-                    await _chatroom_sys_msg(room_id, f"💾 {who_label}记住了：{mem_content[:50]}", _q, after_msg_id=msg_id)
-                    mr_data = {
-                        "type": "memory_record",
-                        "msg_id": msg_id,
-                        "content": mem_content,
-                        "mem_id": mem_id,
-                        "store": "main" if who_identity == "aion" else "chatroom",
-                    }
-                    await _q.put(mr_data)
-                    await ws_manager.broadcast({"type": "memory_record", "data": mr_data})
-                    print(f"[CHATROOM_MEMORY] {who_label} -> {target_label}: {mem_content[:80]}")
-                except Exception as e:
-                    print(f"[CHATROOM_MEMORY] 录入失败: {e}")
+        if is_capability_enabled("memory_write"):
+            triggered["private_remember"] = [m.strip() for m in memory_matches if m.strip()]
 
     # ── 许愿池 ──
     wish_matches = WISH_CMD_PATTERN.findall(full_text)
@@ -1483,6 +1457,27 @@ def _luckin_attachments_from_triggered(triggered: dict) -> list[dict]:
 # ══════════════════════════════════════════════════
 #  群聊工具指令后续动作（异步执行）
 # ══════════════════════════════════════════════════
+
+async def _queue_legacy_private_remember(triggered: dict, room_id: str, actor: str,
+                                         msg_id: str, queue: asyncio.Queue, *, success: bool) -> None:
+    notes = triggered.pop("private_remember", [])
+    if not success or not notes or actor not in ("aion", "connor"):
+        return
+    try:
+        outcome = {}
+        queued = memory_hub_bridge.schedule_remember(
+            actor, [{"content": note, "room": "social", "importance": 0.5} for note in notes],
+            request_key=msg_id, outcome=outcome, private=True)
+        notices = []
+        if queued:
+            notices.append(f"💾 {_name_for_identity(actor)}有 {len(queued)} 条私人记忆已排队，等待记忆库确认。")
+        if outcome.get("failed"):
+            notices.append("有想记的事未能排队，本次没有确认保存。")
+        if notices:
+            await _chatroom_sys_msg(room_id, " ".join(notices), queue, after_msg_id=msg_id)
+    except Exception:
+        print("[CHATROOM_MEMORY] 私人记忆未获确认")
+
 
 def _fire_chatroom_followups(triggered: dict, room_id: str, sender: str, model_key: str, trigger_msg_id: str | None = None):
     """根据 _process_chatroom_commands 返回的 triggered dict，启动异步后续任务"""
@@ -2056,6 +2051,7 @@ async def _chatroom_ability_help(room_id: str, sender: str, model_key: str, payl
     messages = prefix_msgs + recent + [{"role": "user", "content": prompt}]
     usage_meta: dict = {}
     full_text = ""
+    memory_reply_ok = True
     try:
         if is_seat:
             if not _seat_still_ready(actor, model_key):
@@ -2073,6 +2069,7 @@ async def _chatroom_ability_help(room_id: str, sender: str, model_key: str, payl
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
     except Exception as exc:
+        memory_reply_ok = False
         resolution = resolve_stream_failure(full_text, exc, "能力说明已读取，但继续回复失败")
         full_text = resolution.visible_text
 
@@ -2106,6 +2103,9 @@ async def _chatroom_ability_help(room_id: str, sender: str, model_key: str, payl
     if clean_text:
         await _save_msg(room_id, actor, clean_text, msg_id=reply_msg_id,
                         usage_meta=usage_meta, auto_tts=False)
+    if clean_text:
+        await _queue_legacy_private_remember(triggered, room_id, actor, reply_msg_id, local_q,
+                                             success=memory_reply_ok and not usage_meta.get("provider_error"))
     _fire_chatroom_followups(triggered, room_id, actor, model_key, reply_msg_id)
 
 
@@ -5124,6 +5124,8 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     ))
 
     # 触发后续动作
+    await _queue_legacy_private_remember(triggered, room_id, "connor", connor_msg_id, _q,
+                                         success=not has_error and not safety_notice)
     _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
 
 
@@ -5398,6 +5400,8 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     ))
 
     # 触发后续动作（异步，不阻塞后续 AI 回复）
+    await _queue_legacy_private_remember(triggered, room_id, "aion", aion_msg_id, _q,
+                                         success=not has_error and not safety_notice and not ambient_context and capture_user_turn and not hub_background)
     _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
 
     return digest_out
@@ -5578,6 +5582,8 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     ))
 
     # 触发后续动作
+    await _queue_legacy_private_remember(triggered, room_id, "connor", connor_msg_id, _q,
+                                         success=not has_error and not safety_notice and not ambient_context and capture_user_turn and not hub_background)
     _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
 
     return digest_out

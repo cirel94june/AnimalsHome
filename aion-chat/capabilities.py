@@ -1034,7 +1034,8 @@ async def build_capability_prompt_items(
     if is_capability_enabled("memory_write"):
         abilities.append(
             f"[MEMORY:内容] — 当有特别重大的事件需要记录，或当{user_name}明确要求你"
-            "记住某件事的时候，可以用该指令录入记忆库。"
+            "记住某件事的时候，可以用该指令记录自己的私人记忆。一事一条、200字内、每轮最多3条，"
+            "不要把猜测、虚构剧情或别人的感受说成真实事实。无需为了完成任务而强行记忆。"
         )
 
     if (

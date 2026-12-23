@@ -821,7 +821,8 @@ def can_remember(actor: str) -> bool:
 
 
 def schedule_remember(actor: str, items: list[dict[str, Any]], *, request_key: str,
-                      outcome: dict[str, Any] | None = None) -> list[str]:
+                      outcome: dict[str, Any] | None = None,
+                      private: bool = False) -> list[str]:
     """把 AI 明确要记的事放进 outbox，后台送到 Hub；返回这次真正排上队的内容。
 
     outcome（可选）会被填上：duplicate = 因为记过而跳过的条数；failed = "" / "unavailable"（Hub 没开、
@@ -849,12 +850,17 @@ def schedule_remember(actor: str, items: list[dict[str, Any]], *, request_key: s
             for index, item in enumerate(items):
                 if len(queued) >= REMEMBER_MAX_PER_REPLY:
                     break
-                content = str(item.get("content") or "").strip()[:REMEMBER_MAX_CHARS]
+                content = str(item.get("content") or "").strip()
+                if private and len(content) > 1000:
+                    result["failed"] = "too_long"
+                    continue
+                if not private:
+                    content = content[:REMEMBER_MAX_CHARS]
                 digest = _memory_digest(content)
                 if not digest:
                     continue
                 # 故事和真实的事各带自己的前缀，互不顶掉；升级前没前缀的旧缓存两边都不认（狐狸 §219 M4、复审）
-                digest = ("fiction:" if item.get("fiction") is True else "real:") + digest
+                digest = ("private:" if private else "") + ("fiction:" if item.get("fiction") is True else "real:") + digest
                 if conn.execute("SELECT 1 FROM remembered WHERE source_ai=? AND digest=?",
                                 (source_ai, digest)).fetchone():
                     result["duplicate"] += 1
@@ -873,13 +879,15 @@ def schedule_remember(actor: str, items: list[dict[str, Any]], *, request_key: s
                     "subject_name": str(item.get("subject_name") or "").strip()[:40],
                     "importance": max(0.0, min(0.8, float(item.get("importance") or 0.5))),
                 }
-                if item.get("fiction") is True:  # 一起编的故事：房间、出处、前缀都由 Hub 定
+                if item.get("fiction") is True and not private:  # 一起编的故事：房间、出处、前缀都由 Hub 定
                     payload = {"content": content, "fiction": True}
                 conn.execute(
                     "INSERT INTO outbox (actor, user_message, ai_response, chat_type, created_at, next_at, event_id,"
-                    " source_ai, platform, hub, kind, payload) VALUES (?,?,?,?,?,0,?,?,?,?,'remember',?)",
+                    " source_ai, platform, hub, kind, payload) VALUES (?,?,?,?,?,0,?,?,?,?,?,?)",
                     (actor, "", content, "private", now, f"aionshome-mem-{request_key}-{index}",
-                     source_ai, platform, hub_id(cfg), json.dumps(payload, ensure_ascii=False)),
+                     source_ai, platform, hub_id(cfg) + (":private-note-v1" if private else ""),
+                     "private_remember" if private else "remember",
+                     json.dumps(payload, ensure_ascii=False)),
                 )
                 conn.execute("INSERT OR REPLACE INTO remembered (source_ai, digest, created_at) VALUES (?,?,?)",
                              (source_ai, digest, now))
@@ -901,6 +909,10 @@ def recover_outbox() -> None:
     if not OUTBOX_PATH.exists():
         return
     with closing(_outbox()) as conn, conn:
+        # The older REST remember endpoint has no durable request-key receipt.
+        # Never resubmit a private note whose request may already have run.
+        conn.execute("UPDATE outbox SET state='uncertain', last_error='恢复保护：私人记忆发送中断，未自动重发' "
+                     "WHERE state='sending' AND kind='private_remember'")
         conn.execute("UPDATE outbox SET state='pending', next_at=0 WHERE state='sending' AND event_id!=''")
         conn.execute("UPDATE outbox SET state='uncertain', last_error='发送中服务重启' WHERE state='sending'")
 
@@ -926,9 +938,57 @@ def _hold_reason(cfg: dict[str, Any], row: sqlite3.Row) -> str:
     if row["hub"] and not row["hub"].startswith(f"{HUB_ID_VERSION}:"):
         return ("旧版本排队的记录（Hub 指纹格式升级了），不能确定原来的 Hub；"
                 "确认 Hub 地址后运行 `python memory_hub_bridge.py rebind-legacy <Hub 地址>` 恢复")
-    if row["hub"] and row["hub"] != hub_id(cfg):
+    expected_hub = hub_id(cfg) + (":private-note-v1" if row["kind"] == "private_remember" else "")
+    if row["hub"] and row["hub"] != expected_hub:
         return "Memory Hub 地址换过了，旧记录未自动发到新 Hub"
     return ""
+
+
+async def _send_private_remember(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str]:
+    """Old local private notes go to the existing Hub REST API, never shared/MCP.
+    REST has content dedup but not a durable request-key receipt: retain ambiguous
+    outcomes for manual recovery instead of automatically repeating paid work.
+    """
+    try:
+        payload = json.loads(row["payload"] or "{}")
+        content = str(payload["content"]).strip()
+        actor = str(row["source_ai"]).strip()
+        if (not content or not actor or row["chat_type"] != "private"
+                or row["hub"] != hub_id(cfg) + ":private-note-v1"):
+            raise ValueError("private note scope missing")
+        body = {
+            "content": content, "layer": "private", "owner_ai": actor,
+            "source_ai": actor, "source_platform": row["platform"],
+            "importance": float(payload.get("importance", 0.5)),
+            "room": str(payload.get("room") or "social"),
+            "client_request_id": row["event_id"],
+        }
+    except (KeyError, TypeError, ValueError):
+        return "rejected", "恢复保护：私人记忆内容或身份无效"
+    timeout = float(cfg.get("capture_timeout_seconds") or 20.0)
+
+    async def post():
+        async with _http_client(timeout) as client:
+            return await client.post(_rest_base(cfg) + "/api/memory/remember",
+                                     json=body, headers=_headers(cfg))
+
+    try:
+        response = await asyncio.wait_for(post(), timeout=timeout)
+        if response.status_code in (401, 403) or 300 <= response.status_code < 400:
+            return "rejected", "恢复保护：私人记忆接口鉴权或地址出错"
+        if response.status_code == 429:
+            return "rejected", "恢复保护：私人记忆接口限流，未重发"
+        if response.status_code != 200:
+            return "uncertain", "恢复保护：私人记忆未获确认"
+        result = response.json()
+        if (isinstance(result, dict) and result.get("status") in ("created", "dedup_skipped")
+                and result.get("id")):
+            return "ok", ""
+        return "rejected", "恢复保护：私人记忆未获保存回执"
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return "uncertain", "恢复保护：私人记忆未获确认"
 
 
 async def _send_remember(cfg: dict[str, Any], row: sqlite3.Row) -> tuple[str, str]:
@@ -1177,6 +1237,8 @@ async def _send_recovery_capture(cfg, row, *, receipt=None):
 async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
                         receipt: dict | None = None) -> tuple[str, str]:
     """只用入队时的快照发送。返回 ("ok"|"not_sent"|"uncertain", 错误说明)。"""
+    if row["kind"] == "private_remember":
+        return await _send_private_remember(cfg, row)
     if row["kind"] == "remember":
         return await _send_remember(cfg, row)
     if row["kind"] == "moment":
@@ -1238,6 +1300,10 @@ async def drain_outbox() -> int:
             with conn:
                 # 之前因为「Hub 换了」暂扣的记录：现在配置的又是它们那个 Hub，就放回队列
                 conn.execute("UPDATE outbox SET state='pending', last_error='' WHERE state='held' AND hub=?", (current_hub,))
+                # A distinct bound fingerprint makes an old rollback worker HOLD,
+                # not misinterpret private notes as raw captures.
+                conn.execute("UPDATE outbox SET state='pending', last_error='' WHERE state='held' "
+                             "AND kind='private_remember' AND hub=?", (current_hub + ":private-note-v1",))
                 # 升级前就暂扣着的旧格式记录：补上能操作的恢复说明（状态页能看到）
                 for row in conn.execute("SELECT * FROM outbox WHERE state='held' AND hub!='' AND hub NOT LIKE ?",
                                         (f"{HUB_ID_VERSION}:%",)).fetchall():
@@ -1303,7 +1369,7 @@ async def drain_outbox() -> int:
                     elif outcome == "rejected":
                         # Hub 收到了但明确不收（内容为空等）：重发也一样，留在状态页可查，不挡后面的
                         conn.execute("UPDATE outbox SET state='uncertain', last_error=? WHERE id=?", (error, row["id"]))
-                    elif outcome == "uncertain" and not row["event_id"]:
+                    elif outcome == "uncertain" and (not row["event_id"] or row["kind"] == "private_remember"):
                         # 没有编号的旧记录：Hub 可能已经收到，重发会重复记录，所以不自动重发
                         conn.execute("UPDATE outbox SET state='uncertain', last_error=? WHERE id=?", (error, row["id"]))
                     else:
