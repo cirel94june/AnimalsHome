@@ -285,7 +285,7 @@ async def amap_poi_search(lng: float, lat: float, types: str, key: str, radius: 
 # ── 位置信息格式化（供 prompt 注入） ───────────────
 def format_location_for_prompt() -> str:
     """格式化当前位置状态，供哨兵/Core prompt 使用"""
-    status = load_location_status()
+    status = location_status_view(load_location_status())
     if status.get("state") == "unknown" or status.get("updated_at", 0) == 0:
         return ""
 
@@ -325,7 +325,9 @@ def format_location_for_prompt() -> str:
 
 def format_nearby_pois_for_prompt() -> str:
     """格式化周边 POI 数据，供 Core 回答用户提问时使用"""
-    status = load_location_status()
+    status = location_status_view(load_location_status())
+    if status.get("geo_details_stale"):
+        return ""
     pois = status.get("nearby_pois", {})
     if not pois:
         return ""
@@ -375,6 +377,47 @@ def is_location_quiet_hours() -> bool:
 
 
 # ── 心跳处理核心逻辑 ─────────────────────────────
+def location_status_view(status: dict, cfg: dict | None = None) -> dict:
+    """Derive the current geofence locally, without refreshing geocoding or waking actors."""
+    cfg = load_location_config() if cfg is None else cfg
+    view = dict(status)
+    lng, lat = status.get("lng", 0), status.get("lat", 0)
+    home_lng, home_lat = cfg.get("home_lng", 0), cfg.get("home_lat", 0)
+    if not (lng and lat and home_lng and home_lat and status.get("updated_at")):
+        return view
+    distance = haversine(lng, lat, home_lng, home_lat)
+    view["distance_from_home"] = round(distance, 1)
+    view["state"] = "at_home" if distance <= cfg.get("home_threshold", 500) else "outside"
+    # Cached address/weather refer to the last geocoded fix, not the new passive fix.
+    api_lng, api_lat = status.get("last_api_lng", 0), status.get("last_api_lat", 0)
+    stale_geo = (not (api_lng and api_lat) or
+                 haversine(lng, lat, api_lng, api_lat) >= cfg.get("movement_threshold", 500))
+    view["geo_details_stale"] = stale_geo
+    if stale_geo:
+        view["address"] = ""
+        view["weather"] = {}
+        view["forecast"] = []
+    return view
+
+
+async def _save_passive_location(lng, lat, accuracy, steps, cfg):
+    """Accept a supplied fix during quiet hours/no key, with no external API or notification."""
+    status = load_location_status()
+    previous_state = status.get("state", "unknown")
+    status.update(lng=round(lng, 6), lat=round(lat, 6), accuracy=accuracy, updated_at=time.time())
+    if steps is not None:
+        status["steps"] = steps
+    view = location_status_view(status, cfg)
+    status["state"] = view["state"]
+    status["distance_from_home"] = view.get("distance_from_home", -1)
+    if previous_state != status["state"]:
+        status["state_changed_at"] = status["updated_at"]
+    # Retain cached geocode/POI and last API coordinates for the next active refresh.
+    save_location_status(status)
+    await _update_chat_status_location(view)
+    return view
+
+
 async def process_heartbeat(lng: float, lat: float, accuracy: float = 0.0, is_gcj02: bool = False, skip_sentinel: bool = False, force_full: bool = False, steps: int | None = None) -> dict:
     """
     处理一次定位心跳。
@@ -392,29 +435,13 @@ async def process_heartbeat(lng: float, lat: float, accuracy: float = 0.0, is_gc
         gcj_lng, gcj_lat = lng, lat
 
     if not amap_key:
-        # 没有高德 Key 时，只保存坐标（set-home 用）
-        old_status = load_location_status()
-        old_status["lng"] = round(gcj_lng, 6)
-        old_status["lat"] = round(gcj_lat, 6)
-        old_status["accuracy"] = accuracy
-        old_status["updated_at"] = time.time()
-        if steps is not None:
-            old_status["steps"] = steps
-        save_location_status(old_status)
-        return {"state": old_status.get("state", "unknown"), "error": "高德 API Key 未配置，仅保存坐标"}
+        status = await _save_passive_location(gcj_lng, gcj_lat, accuracy, steps, cfg)
+        return {"state": status["state"], "error": "高德 API Key 未配置，仅本地更新位置"}
 
-    # 静默时段：只更新坐标，不调 API、不触发哨兵
     if is_location_quiet_hours():
-        old_status = load_location_status()
-        old_status["lng"] = round(gcj_lng, 6)
-        old_status["lat"] = round(gcj_lat, 6)
-        old_status["accuracy"] = accuracy
-        old_status["updated_at"] = time.time()
-        if steps is not None:
-            old_status["steps"] = steps
-        save_location_status(old_status)
-        print("[Location] 当前处于静默时段，仅保存坐标")
-        return {"skipped": True, "reason": "quiet_hours", "state": old_status.get("state", "unknown")}
+        status = await _save_passive_location(gcj_lng, gcj_lat, accuracy, steps, cfg)
+        print("[Location] 当前处于静默时段，仅本地更新位置")
+        return {"skipped": True, "reason": "quiet_hours", "state": status["state"]}
 
     old_status = load_location_status()
     old_state = old_status.get("state", "unknown")

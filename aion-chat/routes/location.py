@@ -9,7 +9,7 @@ from typing import Optional
 
 from location import (
     load_location_config, save_location_config,
-    load_location_status, save_location_status,
+    load_location_status, save_location_status, location_status_view,
     process_heartbeat,
     amap_poi_search, format_nearby_pois_for_prompt,
     is_location_quiet_hours, load_amap_usage,
@@ -124,8 +124,8 @@ async def get_step_state():
 @router.get("/api/location/status")
 async def get_location_status():
     """查看当前位置状态"""
-    status = load_location_status()
     cfg = load_location_config()
+    status = location_status_view(load_location_status(), cfg)
     return {
         "enabled": cfg.get("enabled", False),
         **status,
@@ -242,7 +242,7 @@ async def update_location_config(body: LocationConfigUpdate):
 @router.post("/api/location/set-home")
 async def set_home_location():
     """将当前位置设为家的位置"""
-    status = load_location_status()
+    status = location_status_view(load_location_status())
     if status.get("lng", 0) == 0 or status.get("lat", 0) == 0:
         return {"ok": False, "error": "当前位置未知，请先上报一次定位"}
     cfg = load_location_config()
