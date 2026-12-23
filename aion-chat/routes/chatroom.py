@@ -4008,6 +4008,15 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
                 )
+            elif room.get("type") == "connor_1v1":
+                await _generate_connor_reply(
+                    room_id, room, msgs, _q, context_limit,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=body.tts_enabled,
+                    tts_connor_voice=body.tts_connor_voice,
+                    whisper_mode=body.whisper_mode,
+                    history_before=msg_created_at,
+                )
             else:
                 await _reply_connor(
                     room_id, msgs, context_limit, query_text, _q,
@@ -4308,6 +4317,15 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                     room_id, msgs, context_limit, query_text, model_key, _q,
                     tts_enabled=body.tts_enabled,
                     tts_voice=body.tts_aion_voice,
+                    whisper_mode=body.whisper_mode,
+                    history_before=msg_created_at,
+                )
+            elif room.get("type") == "connor_1v1":
+                await _generate_connor_reply(
+                    room_id, room, msgs, _q, context_limit,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=body.tts_enabled,
+                    tts_connor_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
                     history_before=msg_created_at,
                 )
@@ -4953,7 +4971,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
 
 
 @_chatroom_reply_guard("connor")
-async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False, tts_connor_voice="", whisper_mode=False):
+async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False, tts_connor_voice="", whisper_mode=False, history_before: float | None = None):
     """Connor 单聊回复（Codex CLI 流式调用）"""
     connor_label = _name_for_identity("connor")
     query_text = memory_hub_bridge.spoken_text(msgs[-1]["content"], msgs[-1].get("attachments")) if msgs else ""
@@ -4964,6 +4982,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         context_limit=context_limit,
         query_text=query_text,
         whisper_mode=whisper_mode,
+        **({"history_before": history_before} if history_before is not None else {}),
     )
     add_rich_ui_prompt(connor_messages)
     _process_voice_attachments(connor_messages)
@@ -4981,7 +5000,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     seed_cache_trace(usage_meta, scope="room", identifier=room_id, context_limit=context_limit)
     import codex_chat_session
     codex_chat_session.begin(usage_meta, room_id, "private", context_limit,
-                             allowed=not whisper_mode)
+                             allowed=not whisper_mode and history_before is None)
     transport_mode = resolve_model_transport_mode(_resolve_connor_model(connor_model_key))
     live_tts = None
     if transport_mode == "safe_live" and tts_enabled and tts_connor_voice:

@@ -86,6 +86,7 @@ class State:
     accumulated_chars: int
     saved_at: float
     reply_changed: bool = False
+    alt_expected_reply: str = ""
 
 def _row(m):
     return _digest([m.get("role"), m.get("content")])
@@ -118,6 +119,24 @@ def _blocking_attachments(message):
     return False
 
 
+def _valid_history_row(m, private_roles):
+    content = m["content"]
+    role = m.get("role")
+    if role == "user" and content.startswith((
+        "历史消息 - ",
+        "（以下切换到群聊场景）\n历史消息 - ",
+        "（以下切换到私聊场景）\n历史消息 - ",
+    )):
+        return True
+    if not private_roles:
+        return False
+    if role == "user" and content in ("（以下切换到私聊场景）", "（以下切换到群聊场景）"):
+        return True
+    if role in ("user", "assistant") and content.rstrip().endswith("[私聊]</meta>"):
+        return True
+    return False
+
+
 def _parts(messages, live_heading):
     if not isinstance(messages, list):
         return None
@@ -134,12 +153,12 @@ def _parts(messages, live_heading):
     if history and history[-1].get("_context") == "group_turn_style":
         group_style = history[-1]["content"]
         history = history[:-1]
-    if not history or any(m.get("role") != "user" or m.get("_context") for m in history):
+    if not history or history[-1].get("role") != "user" or any(m.get("_context") for m in history):
         return None
-    # The current timeline renderer uses one user transcript row per message.
-    if any(not (m["content"].startswith("历史消息 - ") or
-                m["content"].startswith(("（以下切换到群聊场景）\n历史消息 - ", "（以下切换到私聊场景）\n历史消息 - ")))
-           for m in history):
+    # Group/default timelines use one user transcript row per message;
+    # private_dialogue_roles=True restores own private turns as assistant/user.
+    private_roles = "你自己的真实私聊回复使用 assistant 角色" in messages[h]["content"]
+    if any(not _valid_history_row(m, private_roles) for m in history):
         return None
     fixed, dynamic = [], []
     for m in messages[:h]:
@@ -205,10 +224,14 @@ def prepare(meta, *, model, command, instruction_revision, full_prompt, live_hea
         meta["codex_session_reason"] = reason
         return plan
     additions = history[len(old.history):]
-    matches = [i for i, m in enumerate(additions) if _reply_row(m) == old.expected_reply]
+    valid_replies = {old.expected_reply} | ({old.alt_expected_reply} if old.alt_expected_reply else set())
+    matches = [i for i, m in enumerate(additions) if _reply_row(m) in valid_replies]
     if matches != [0]:
         # Interleaved rows would otherwise reorder native assistant history.
         meta["codex_session_reason"] = "saved_reply_not_next"
+        return plan
+    if any(m.get("role") != "user" for i, m in enumerate(additions) if i != matches[0]):
+        meta["codex_session_reason"] = "interleaved_assistant_turn"
         return plan
     # The confirmed previous response is already a native assistant item.
     # Keep every other new transcript row in order; never hide someone else's turn.
@@ -304,6 +327,15 @@ def confirm_saved(meta, saved, kind, *, allowed=True, notices=(), processed_veri
                 authorized_pat = (_pat_signature(str(merged[0].get("content") or "")) == pat_sig
                                   and _digest(str(saved.get("content") or "").strip()) == pat_sig[0])
         rendered = render_merged_timeline(rows, "connor")
+        alt_rendered_reply = None
+        if kind == "private":
+            private_rendered = render_merged_timeline(
+                rows + [{"source": "private", "sender": "user", "content": "_",
+                         "created_at": (saved.get("created_at") or 0) + 1}],
+                "connor",
+                private_dialogue_roles=True,
+            )
+            alt_rendered_reply = private_rendered[-2] if len(private_rendered) > 2 else None
         # A bound, verified commit may differ from raw model output because the
         # application has consumed controls or normalized whitespace. A PAT
         # action without its actual receipt still cannot confirm.
@@ -319,7 +351,8 @@ def confirm_saved(meta, saved, kind, *, allowed=True, notices=(), processed_veri
                     processed_verified = False
         return confirm(meta, saved, rendered[-1] if len(rendered) > 1 else None,
                        allowed=allowed, authorized_pat=authorized_pat,
-                       processed_verified=processed_verified)
+                       processed_verified=processed_verified,
+                       alt_rendered_reply=alt_rendered_reply)
     except Exception:
         meta.pop("_codex_session_candidate", None)
         return False
@@ -384,7 +417,7 @@ async def confirm_room_saved(meta, saved, kind, *, allowed=True):
         print("[CODEX_SESSION] confirmation=error", flush=True)
         return False
 
-def confirm(meta, saved, rendered_reply, *, allowed=True, authorized_pat=False, processed_verified=False):
+def confirm(meta, saved, rendered_reply, *, allowed=True, authorized_pat=False, processed_verified=False, alt_rendered_reply=None):
     candidate = meta.pop("_codex_session_candidate", None)
     if not candidate or not allowed or not rendered_reply or not isinstance(saved, dict):
         return False
@@ -394,9 +427,10 @@ def confirm(meta, saved, rendered_reply, *, allowed=True, authorized_pat=False, 
             str(saved.get("room_id")) != plan.key[0] or
             (changed and not authorized_pat and not processed_verified)):
         return False
+    alt_reply = _reply_row(alt_rendered_reply) if alt_rendered_reply else ""
     _states[plan.key] = State(plan.fingerprint, plan.history, _reply_row(rendered_reply),
                               plan.dynamic_hash, tid, usage, plan.turns,
-                              plan.accumulated_chars, time.monotonic(), changed)
+                              plan.accumulated_chars, time.monotonic(), changed, alt_reply)
     _states.move_to_end(plan.key)
     _trim(_states)
     return True

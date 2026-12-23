@@ -194,5 +194,54 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("peer closed connection", failures[0]["content"])
 
 
+class ChatroomRegenerateRoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connor_regenerate_routes_1v1_and_group_with_cutoff(self):
+        from routes import chatroom as cr_routes
+
+        for room_type, expect_1v1 in (("connor_1v1", True), ("group", False)):
+            with self.subTest(room_type=room_type):
+                row = {"id": "cm_target", "room_id": "r1", "sender": "connor",
+                       "content": "old reply", "created_at": 50.0, "attachments": "[]"}
+                room = {"id": "r1", "type": room_type, "context_minutes": 20}
+                class _Db:
+                    row_factory = None
+                    async def execute(self, sql, params=()):
+                        return FakeCursor(row if "SELECT * FROM chatroom_messages" in sql else None)
+                    async def commit(self):
+                        return None
+                class _Ctx:
+                    async def __aenter__(self):
+                        return _Db()
+                    async def __aexit__(self, *args):
+                        return False
+                gen_1v1 = AsyncMock()
+                reply_grp = AsyncMock()
+                with (
+                    patch.object(cr_routes, "get_db", return_value=_Ctx()),
+                    patch.object(cr_routes, "broadcast_synced", new=AsyncMock()),
+                    patch.object(cr_routes, "_load_room_and_messages", new=AsyncMock(return_value=(room, [
+                        {"id": "u1", "sender": "user", "content": "hi", "created_at": 10.0, "attachments": []},
+                        {"id": "u2", "sender": "user", "content": "later", "created_at": 60.0, "attachments": []},
+                    ]))),
+                    patch.object(cr_routes, "_room_models", return_value=("m1", "c1")),
+                    patch.object(cr_routes, "_generate_connor_reply", new=gen_1v1),
+                    patch.object(cr_routes, "_reply_connor", new=reply_grp),
+                    patch.object(cr_routes, "spawn_generation_task", side_effect=lambda coro: asyncio.create_task(coro)),
+                ):
+                    import asyncio
+                    body = cr_routes.MsgRegenerate()
+                    resp = await cr_routes.regenerate_chatroom_message("cm_target", body)
+                    async for _ in resp.body_iterator:
+                        pass
+                if expect_1v1:
+                    self.assertEqual(gen_1v1.await_count, 1)
+                    self.assertEqual(reply_grp.await_count, 0)
+                    self.assertEqual(gen_1v1.await_args.kwargs["history_before"], 50.0)
+                else:
+                    self.assertEqual(reply_grp.await_count, 1)
+                    self.assertEqual(gen_1v1.await_count, 0)
+                    self.assertEqual(reply_grp.await_args.kwargs["history_before"], 50.0)
+
+
 if __name__ == "__main__":
     unittest.main()

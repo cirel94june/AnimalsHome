@@ -162,6 +162,84 @@ class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("", await cb.family_private_background("ai4","family",30))
                 self.assertIn("AION_FUTURE", await cb.family_private_background("aion","family",30))
 
+    async def test_group_own_private_keeps_ack_and_hub_receipt(self):
+        import ai_providers
+        import chatroom
+        import codex_chat_session
+        import context_builder as cb
+        import memory_hub_bridge
+
+        receipt = {"trace": "t1", "expected_text": "HUB_OFFER"}
+        hub_block = memory_hub_bridge.HubContextBlock("HUB_OFFER", (receipt,))
+        own_block = "[你自己的近期私聊背景｜仅当前Home家庭群可用]\n小猫：合成私聊"
+        row = {"id": "g1", "room_id": "family", "sender": "user", "content": "群里好",
+               "created_at": 10.0, "attachments": [], "source": "group"}
+        with (
+            patch.object(chatroom, "load_worldbook", return_value={"user_name": "小猫", "ai_name": "小克"}),
+            patch.object(chatroom, "_read_connor_persona", return_value="狐狸设定"),
+            patch.object(chatroom, "build_ability_block", new=AsyncMock(return_value="")),
+            patch.object(chatroom, "with_current_device_context", side_effect=lambda history, **kw: history),
+            patch.object(chatroom, "fetch_merged_timeline", new=AsyncMock(return_value=[row])),
+            patch.object(chatroom, "scoped_group_hub", new=AsyncMock(return_value=hub_block)),
+            patch.object(chatroom, "family_private_background", new=AsyncMock(return_value=own_block)),
+        ):
+            for build in (chatroom.build_aion_group_context, chatroom.build_connor_group_context):
+                history, _ = await build("family", [row], context_limit=10, query_text="群里好")
+                mem_indices = [i for i, m in enumerate(history) if m.get("_context") == "memory"]
+                self.assertEqual(len(mem_indices), 1)
+                idx = mem_indices[0]
+                self.assertIn("HUB_OFFER", history[idx]["content"])
+                self.assertIn("合成私聊", history[idx]["content"])
+                self.assertEqual(getattr(history[idx]["content"], "_memory_hub_receipts", ()), (receipt,))
+                self.assertEqual(history[idx + 1]["role"], "assistant")
+                self.assertEqual(history[idx + 1].get("_context"), "memory_ack")
+                self.assertIsNotNone(codex_chat_session._parts(history, ""))
+                cli_prompt = ai_providers._build_cli_prompt(history)
+                sys_part, user_part = cli_prompt.split("[User]", 1)
+                self.assertIn("合成私聊", sys_part)
+                self.assertIn("群聊说明", user_part)
+                self.assertNotIn("合成私聊", user_part)
+
+    async def test_connor_1v1_context_respects_history_before_cutoff(self):
+        import chatroom
+        import context_builder as cb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "connor_cutoff.db"
+            def connect():
+                return aiosqlite.connect(db_path)
+            async with connect() as db:
+                await db.executescript("""
+                    CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, created_at REAL, attachments TEXT);
+                    CREATE TABLE chatroom_rooms (id TEXT, type TEXT, actor TEXT);
+                    CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL, attachments TEXT);
+                    INSERT INTO chatroom_rooms VALUES ('c1','connor_1v1',''), ('g1','group','');
+                    INSERT INTO chatroom_messages VALUES
+                        ('p-old','c1','user','PRIV_OLD',1,'[]'),
+                        ('g-old','g1','user','GRP_OLD',1.5,'[]'),
+                        ('p-at','c1','connor','PRIV_AT',2,'[]'),
+                        ('g-future','g1','user','GRP_FUTURE',3,'[]');
+                """)
+                await db.commit()
+            with (
+                patch.object(cb, "get_db", connect),
+                patch.object(chatroom, "load_worldbook", return_value={"user_name": "小猫", "ai_name": "小克"}),
+                patch.object(chatroom, "_read_connor_persona", return_value=""),
+                patch.object(chatroom, "build_ability_block", new=AsyncMock(return_value="")),
+                patch.object(chatroom, "with_current_device_context", side_effect=lambda history, **kw: history),
+                patch.object(chatroom, "build_memory_blocks", new=AsyncMock(return_value={
+                    "time_block": "test time", "memory_block": "", "digest_result": {},
+                })),
+            ):
+                history, _ = await chatroom.build_connor_1v1_context(
+                    "c1", [], context_limit=10, query_text="PRIV_OLD", history_before=2.0
+                )
+                wire = "\n".join(m["content"] for m in history)
+                self.assertIn("PRIV_OLD", wire)
+                self.assertIn("GRP_OLD", wire)
+                self.assertNotIn("PRIV_AT", wire)
+                self.assertNotIn("GRP_FUTURE", wire)
+
 
 class BoundedTimelineTest(unittest.IsolatedAsyncioTestCase):
     async def test_paging_keeps_visible_system_events_and_reads_only_recent_rows(self):
@@ -300,3 +378,42 @@ def test_private_dialogue_roles_restore_only_own_voice_with_group_transcript_unc
         # No final assistant role/prefill when a private reply follows the final user row.
         ended = render_merged_timeline(merged + [row("private", own, "LATE_REPLY", 6)], who, private_dialogue_roles=True)
         assert ended[-1]["role"] == "user" and "LATE_REPLY" in ended[-1]["content"]
+
+
+def test_private_dialogue_roles_wire_and_cache_shape():
+    import ai_providers
+    import relay_protocol
+
+    def row(source, sender, text, ts):
+        return {"source": source, "sender": sender, "content": text, "created_at": ts, "attachments": "[]"}
+
+    merged = [
+        row("private", "user", "PRIVATE_USER", 1),
+        row("private", "assistant", "OWN_VOICE", 2),
+        row("group", "connor", "GROUP_OTHER", 3),
+        row("private", "user", "CURRENT_USER", 4),
+    ]
+    messages = [
+        {"role": "user", "content": "[系统设定 - 小克人设]\n你是小克"},
+        {"role": "assistant", "content": "收到，我会按照设定扮演角色。"},
+        {"role": "user", "content": "【最近动态】记忆背景", "_context": "memory"},
+        {"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"},
+        {"role": "user", "content": "系统当前的准确时间是 2026年12月23日 09:00", "_context": "live"},
+        {"role": "assistant", "content": "收到。", "_context": "live_ack"},
+        *render_merged_timeline(merged, "aion", private_dialogue_roles=True),
+    ]
+    ordered = ai_providers._cache_friendly_order(messages)
+    assert ordered[-1]["role"] == "user" and "CURRENT_USER" in ordered[-1]["content"]
+    assert any(m["role"] == "assistant" and "OWN_VOICE" in m["content"] for m in ordered)
+    marked, indices = ai_providers._cache_breakpoint(ai_providers._without_context_tags(ordered), "1h")
+    assert len(indices) == 2
+    assert "cache_control" in str(marked[indices[0]])
+    assert "cache_control" in str(marked[indices[1]])
+    payload = relay_protocol.native_payload(marked, "claude-opus-4-6")
+    assert payload["messages"][-1]["role"] == "user"
+    assert any(m["role"] == "assistant" and any("OWN_VOICE" in b.get("text", "") for b in m["content"]) for m in payload["messages"])
+    cli_prompt = ai_providers._build_cli_prompt(ordered)
+    assert "[System Instruction]" in cli_prompt
+    assert "[Assistant]\nOWN_VOICE" in cli_prompt
+    assert "[User]\n（以下切换到私聊场景）\nCURRENT_USER" in cli_prompt
+    assert cli_prompt.rstrip().endswith("[Assistant]")

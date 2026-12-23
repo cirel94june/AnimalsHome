@@ -299,3 +299,40 @@ class GroupStyleSessionTests(unittest.TestCase):
         self.assertEqual(p.thread_id, "")
         self.assertEqual(meta.get("codex_session_reason"), "fixed_context_changed")
         self.assertNotIn(row("first"), p.prompt)
+
+    def test_private_dialogue_roles_continue_and_preserve_pat_receipt(self):
+        from context_builder import render_merged_timeline
+        a = {"id": "a", "source": "private", "sender": "user", "content": "hello", "created_at": 100}
+        saved = {"id": "b", "room_id": "a", "source": "private", "sender": "connor", "content": "answer next", "created_at": 102}
+        event = {"id": "pat_x", "room_id": "a", "source": "private", "sender": "system", "content": "notice",
+                 "created_at": 101, "attachments": [{"type": "pat", "actor": "connor", "text": "摸摸猫"},
+                 {"type": "system_model_context"}, {"type": "system_notice_order", "after_msg_id": "b", "inline_offset": 6}]}
+        c = {"id": "c", "source": "private", "sender": "user", "content": "next question", "created_at": 103}
+        def build(rows, clock):
+            return [m("fox"), m(clock, tag="live")] + render_merged_timeline(rows, "connor", private_dialogue_roles=True)
+        meta = {}; s.begin(meta, "a", "private", 30); p = plan(meta, build([a], "today"))
+        self.assertIsNotNone(p)
+        s.stage(meta, p, "tid", {"inputTokens": 100, "outputTokens": 5}, "answer[PAT:摸摸猫] next")
+        self.assertTrue(s.confirm_saved(meta, saved, "private", notices=[event]))
+        meta = {}; s.begin(meta, "a", "private", 30)
+        p = plan(meta, build([a, event, saved, c], "later"))
+        self.assertEqual(p.thread_id, "tid")
+        self.assertIn("next question", p.prompt)
+        self.assertIn("上一条回复的实际保存记录", p.prompt)
+        self.assertEqual(meta["codex_session_reason"], "validated_continuation")
+
+    def test_private_dialogue_roles_fail_closed_on_interleaved_assistant_turn(self):
+        from context_builder import render_merged_timeline
+        a = {"id": "a", "source": "private", "sender": "user", "content": "hello", "created_at": 100}
+        saved = {"id": "b", "room_id": "a", "source": "private", "sender": "connor", "content": "answer", "created_at": 101}
+        extra = {"id": "b2", "room_id": "a", "source": "private", "sender": "connor", "content": "extra assistant", "created_at": 102}
+        c = {"id": "c", "source": "private", "sender": "user", "content": "next", "created_at": 103}
+        def build(rows, clock):
+            return [m("fox"), m(clock, tag="live")] + render_merged_timeline(rows, "connor", private_dialogue_roles=True)
+        meta = {}; s.begin(meta, "a", "private", 30); p = plan(meta, build([a], "today"))
+        s.stage(meta, p, "tid", {"inputTokens": 100, "outputTokens": 5}, "answer")
+        self.assertTrue(s.confirm_saved(meta, saved, "private"))
+        meta = {}; s.begin(meta, "a", "private", 30)
+        p = plan(meta, build([a, saved, extra, c], "later"))
+        self.assertEqual(p.thread_id, "")
+        self.assertEqual(meta["codex_session_reason"], "interleaved_assistant_turn")

@@ -1112,11 +1112,13 @@ async def build_aion_group_context(
     if not memory_hub_chat_id or memory_hub_chat_id == room_id:
         hub = await scoped_group_hub("aion", room_id, room_messages, background=memory_hub_background)
         own_private = await family_private_background("aion", room_id, context_limit, history_before=history_before)
-    if hub:
-        history.append({"role": "user", "content": hub, "_context": "memory"})
+    import memory_hub_bridge
+    memory_text = memory_hub_bridge.with_delivery_receipts(
+        "\n\n".join(b for b in (hub, own_private) if b), hub
+    )
+    if memory_text:
+        history.append({"role": "user", "content": memory_text, "_context": "memory"})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
-    if own_private:
-        history.append({"role": "user", "content": own_private, "_context": "memory"})
     history.append({"role": "user", "content": f"系统当前的准确时间是 {now_text()}", "_context": "live"})
     history.append({"role": "assistant", "content": "收到。", "_context": "live_ack"})
 
@@ -1203,11 +1205,13 @@ async def build_connor_group_context(
     if not memory_hub_chat_id or memory_hub_chat_id == room_id:
         hub = await scoped_group_hub("connor", room_id, room_messages, background=memory_hub_background)
         own_private = await family_private_background("connor", room_id, context_limit, history_before=history_before)
-    if hub:
-        history.append({"role": "user", "content": hub, "_context": "memory"})
+    import memory_hub_bridge
+    memory_text = memory_hub_bridge.with_delivery_receipts(
+        "\n\n".join(b for b in (hub, own_private) if b), hub
+    )
+    if memory_text:
+        history.append({"role": "user", "content": memory_text, "_context": "memory"})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些背景。", "_context": "memory_ack"})
-    if own_private:
-        history.append({"role": "user", "content": own_private, "_context": "memory"})
     history.append({"role": "user", "content": f"系统当前的准确时间是 {now_text()}", "_context": "live"})
     history.append({"role": "assistant", "content": "收到。", "_context": "live_ack"})
 
@@ -1246,6 +1250,7 @@ async def build_connor_1v1_context(
     digest_result: dict = None,
     whisper_mode: bool = False,
     memory_hub_background: bool = False,
+    history_before: float | None = None,
 ) -> tuple[list[dict], dict]:
     """为 Connor 1v1 聊天构建 messages 列表（含本地路由、背景浮现、原文追溯、附件图片）。
     返回 (messages, digest_result)。"""
@@ -1270,7 +1275,9 @@ async def build_connor_1v1_context(
     if ability_block:
         messages.append({"role": "user", "content": ability_block, "_context": "abilities"})
     # 私聊可以开多个窗口：都算（窗口只是帮她整理），加上所有群聊
-    merged = await fetch_merged_timeline("connor", context_limit, stable_window=True)
+    timeline_bounds = ({"until_ts": __import__("math").nextafter(float(history_before), -float("inf")),
+                        "stable_window": False} if history_before is not None else {"stable_window": True})
+    merged = await fetch_merged_timeline("connor", context_limit, **timeline_bounds)
     if ability_block:
         messages.append({"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
 
