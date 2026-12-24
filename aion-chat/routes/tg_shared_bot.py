@@ -259,3 +259,209 @@ async def member_memory(request:Request):
         return JSONResponse({"ok":True,"result":result[:8000]},headers=HEADERS)
     finally:
         _MEMBER_ACTIVE.discard(actor)
+
+# TG drawings use the existing Home image pipeline and actor identity. The
+# existing outing ledger counts every accepted job (including uncertain
+# upstream failures), preventing retries after process loss.
+_DRAW_DAILY_LIMIT=2
+_DRAW_MAX_PARALLEL=2
+_DRAW_TTL=600
+_DRAW_MAX_BYTES=3*1024*1024
+_DRAW_JOBS={}
+_DRAW_TASKS=set()
+_DRAW_ACTIVE=set()
+
+def explicit_owner_draw(text):
+    """Conservative public-group gate: an actual current-owner imperative."""
+    if not isinstance(text,str) or not 1<=len(text)<=800:
+        return False
+    if re.search(r"(?:不要|别|不许|不用|禁止|别再)\s*(?:画|绘制|生图|生成图片|自拍)|\b(?:don't|do not)\s+(?:draw|generate)",text,re.I):
+        return False
+    verb=r"(?:画(?:一张|一幅|一只|一份|一个|个|张|幅|点|一下|给我|给咪|吧|图)|绘制|生图|生成(?:一张|一个|一幅)?(?:图片|图像|插画)|(?:发|拍)(?:一张|一个|张|个)?自拍|自拍|draw\b|generate\s+(?:a|an|one)\s+(?:picture|image))"
+    # An explicit request lead-in or an imperative starting a sentence after
+    # an optional bot name/mention. Merely discussing yesterday's drawing
+    # does not grant the tool.
+    lead=r"(?:请|帮(?:我|咪|小猫)|给(?:我|咪|小猫)|能不能|可不可以|可以|来|再|想看|please)\s*[^。！？!?\n]{0,20}?"
+    addressed=r"^\s*(?:[👀😼🥺！!，,：:\s]|@[A-Za-z0-9_]+|狗蛋|狐狸|小克|Jasper|Lucien|Cloudy|咪咪|咪|你们|你)*"
+    return bool(re.search(lead+verb,text,re.I) or re.match(addressed+verb,text,re.I))
+
+
+def _draw_identity(data):
+    if not isinstance(data,dict) or data.get("chat_kind") not in ("private","small_group","big_group"):
+        raise HTTPException(400,"invalid_payload")
+    _check_scope(data)
+    # All billable actions originate from the owner's actual Telegram turn,
+    # never from another group member or a bot's background reply.
+    owner=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID","")
+    if not _id(owner) or data["sender_id"]!=owner:
+        raise HTTPException(403,"owner_required")
+    return "tg-draw:"+data["chat_id"]+":"+data["message_id"]
+
+def _draw_claim(actor,request_id,chat_kind):
+    now=time.time()
+    # Beijing calendar day, independent of server TZ.
+    day=(int((now+8*3600)//86400)*86400)-8*3600
+    db=outing_tools._db()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM outing_calls WHERE actor=? AND request_id=?",(actor,request_id)).fetchone():
+            raise HTTPException(409,"draw_already_requested")
+        count=db.execute("SELECT count(*) FROM outing_calls WHERE actor=? AND tool='draw' AND created_at>=?",(actor,day)).fetchone()[0]
+        if count>=_DRAW_DAILY_LIMIT:
+            raise HTTPException(429,"draw_daily_limit")
+        db.execute("INSERT INTO outing_calls(request_id,actor,tool,chat_type,created_at,status) VALUES(?,?,?,?,?,'running')",
+                   (request_id,actor,"draw",chat_kind,now))
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+def _draw_cleanup():
+    now=time.monotonic()
+    for key,job in list(_DRAW_JOBS.items()):
+        if job["state"]!="running" and now-job["finished_at"]>=_DRAW_TTL:
+            _DRAW_JOBS.pop(key,None)
+
+def _draw_eligible(actor):
+    from capabilities import is_capability_enabled
+    cfg=outing_tools.load_settings()
+    if (not is_capability_enabled("image_gen") or not cfg["enabled"]
+            or not cfg["bots"].get(actor,{}).get("enabled")):
+        raise HTTPException(403,"draw_disabled")
+
+def _draw_jpeg(relative,actor):
+    # Read only the new output returned by our own pipeline, no caller path or
+    # general album browsing/export. Original remains in the actor album.
+    from pathlib import Path
+    from album import get_album_store
+    from PIL import Image,ImageOps
+    import io
+    if not isinstance(relative,str) or not re.fullmatch(r"album/[a-f0-9]{32}\.(?:jpg|png|webp|gif)",relative):
+        raise ValueError("invalid_draw_result")
+    filename=relative.split("/",1)[1]
+    store=get_album_store()
+    photo=store.get_photo(filename.rsplit(".",1)[0])
+    if not photo or photo.get("actor")!=actor or photo.get("source")!="generated" or photo.get("filename")!=filename:
+        raise ValueError("unexpected_draw_owner")
+    root=store.images_dir.resolve(strict=True)
+    p=root/filename
+    if p.resolve(strict=True)!=p or not p.is_file() or p.stat().st_size>40*1024*1024:
+        raise ValueError("invalid_draw_image")
+    with Image.open(p) as image:
+        if image.width*image.height>40_000_000:
+            raise ValueError("draw_too_large")
+        frame=ImageOps.exif_transpose(image).convert("RGBA")
+        frame.thumbnail((2048,2048))
+        background=Image.new("RGB",frame.size,"white")
+        background.paste(frame,mask=frame.getchannel("A"))
+        out=io.BytesIO();background.save(out,format="JPEG",quality=90,optimize=True)
+        data=out.getvalue()
+    if not data or len(data)>_DRAW_MAX_BYTES:
+        raise ValueError("draw_too_large")
+    return data
+
+def _draw_public_prompt(owner_text):
+    # In a public chat never turn the animal's private memories or private
+    # reference photographs into an image. Use only the owner's public text.
+    prefix=""
+    if re.search(r"代码(?:画|插画)|\bcode\b",owner_text,re.I):
+        prefix="code|"
+    elif re.search(r"\bbanana\b",owner_text,re.I):
+        prefix="banana|"
+    elif re.search(r"\bopenai\b|gpt.image",owner_text,re.I):
+        prefix="openai|"
+    return prefix+owner_text.strip()
+
+async def _run_tg_draw(actor,request_id,prompt,is_selfie):
+    import asyncio
+    key=(actor,request_id)
+    job=_DRAW_JOBS[key]
+    try:
+        _draw_eligible(actor)
+        from image_gen import generate_image
+        relative=await asyncio.wait_for(generate_image(prompt,is_selfie=is_selfie,source_identity=actor,
+                                                        single_attempt=True),timeout=310)
+        if not relative:
+            raise ValueError("draw_failed")
+        job["data"]=await asyncio.to_thread(_draw_jpeg,relative,actor)
+        job["state"]="done"
+    except asyncio.CancelledError:
+        job["state"]="failed";job["reason"]="draw_unconfirmed"
+        raise
+    except Exception:
+        job["state"]="failed";job["reason"]="draw_failed"
+    finally:
+        job["finished_at"]=time.monotonic()
+        _DRAW_ACTIVE.discard(actor)
+        try:
+            outing_tools.finish(actor,request_id,"ok" if job["state"]=="done" else "failed",
+                                job.get("reason",""))
+        except Exception:
+            # Claim remains counted even if the finish receipt could not be written.
+            pass
+
+async def _draw_json(request,fields):
+    if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
+        raise HTTPException(400,"invalid_payload")
+    try:
+        data=json.loads(await read_body_limited(request,8192))
+    except (ValueError,UnicodeError):
+        raise HTTPException(400,"invalid_payload") from None
+    if not isinstance(data,dict) or set(data)!=set(fields):
+        raise HTTPException(400,"invalid_payload")
+    return data
+
+_DRAW_ID_FIELDS={"chat_kind","chat_id","sender_id","message_id"}
+
+@router.post("/api/outing/tg-draw-start")
+async def draw_start(request:Request):
+    import asyncio
+    actor=await _bot(request)
+    data=await _draw_json(request,_DRAW_ID_FIELDS|{"mode","prompt","owner_text"})
+    rid=_draw_identity(data)
+    _draw_eligible(actor)
+    prompt=data["prompt"]
+    if (data["mode"] not in ("draw","selfie") or not isinstance(prompt,str)
+            or not 1<=len(prompt.strip())<=1600 or not isinstance(data["owner_text"],str)
+            or len(data["owner_text"])>800):
+        raise HTTPException(400,"invalid_payload")
+    is_selfie=data["mode"]=="selfie"
+    if data["chat_kind"]=="big_group":
+        if not explicit_owner_draw(data["owner_text"]):
+            raise HTTPException(403,"owner_draw_request_required")
+        prompt=_draw_public_prompt(data["owner_text"])
+        is_selfie=False  # public drawing must not read private selfie reference
+    elif data["owner_text"]:
+        raise HTTPException(400,"invalid_payload")
+    _draw_cleanup()
+    key=(actor,rid)
+    if key in _DRAW_JOBS:
+        raise HTTPException(409,"draw_already_requested")
+    if actor in _DRAW_ACTIVE or len(_DRAW_ACTIVE)>=_DRAW_MAX_PARALLEL:
+        raise HTTPException(429,"draw_busy")
+    _draw_claim(actor,rid,data["chat_kind"])
+    _DRAW_ACTIVE.add(actor)
+    _DRAW_JOBS[key]={"state":"running","finished_at":0,"chat_kind":data["chat_kind"],"sender_id":data["sender_id"]}
+    task=asyncio.create_task(_run_tg_draw(actor,rid,prompt,is_selfie))
+    _DRAW_TASKS.add(task)
+    task.add_done_callback(_DRAW_TASKS.discard)
+    return JSONResponse({"ok":True,"state":"running"},status_code=202,headers=HEADERS)
+
+@router.post("/api/outing/tg-draw-result")
+async def draw_result(request:Request):
+    from fastapi.responses import Response
+    actor=await _bot(request)
+    data=await _draw_json(request,_DRAW_ID_FIELDS)
+    rid=_draw_identity(data)
+    _draw_cleanup()
+    job=_DRAW_JOBS.get((actor,rid))
+    if not job or job.get("chat_kind")!=data["chat_kind"] or job.get("sender_id")!=data["sender_id"]:
+        raise HTTPException(404,"draw_unconfirmed")
+    if job["state"]=="running":
+        return JSONResponse({"ok":True,"state":"running"},status_code=202,headers=HEADERS)
+    if job["state"]!="done":
+        raise HTTPException(409,job.get("reason","draw_failed"))
+    # no URL, no public link, and no other album item exposed.
+    return Response(job["data"],media_type="image/jpeg",headers=HEADERS)

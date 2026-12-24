@@ -182,3 +182,29 @@ def test_inherit_legacy_switch_and_split_once(fixture,initial):
     assert not lib.group_settings("ai3")["big_group"]["enabled"]
     with sqlite3.connect(lib.DB) as db:
         assert db.execute("SELECT enabled FROM group_settings WHERE actor='aion'").fetchone()[0]==0
+
+
+def test_tg_draw_only_current_owner_and_public_imperative(monkeypatch):
+    from fastapi import HTTPException
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_OWNER_ID",OWNER)
+    identity={"chat_kind":"big_group","chat_id":"-1234","sender_id":OWNER,"message_id":"5678"}
+    assert gateway._draw_identity(identity)=="tg-draw:-1234:5678"
+    with pytest.raises(HTTPException):gateway._draw_identity({**identity,"sender_id":"9999"})
+    for text in ("狐狸，画一张小猫！","给咪画个圣诞树","@lucien please draw a cat"):
+        assert gateway.explicit_owner_draw(text)
+    for text in ("昨天你画一张猫很好看","不要画一张图","我觉得图片好看","你好"):
+        assert not gateway.explicit_owner_draw(text)
+    assert gateway._draw_public_prompt("画一张小猫")=="画一张小猫"
+
+
+def test_tg_draw_daily_claim_is_durable_and_actor_scoped(tmp_path,monkeypatch):
+    from fastapi import HTTPException
+    monkeypatch.setattr(gateway.outing_tools,"DB_PATH",tmp_path/"outings.sqlite3")
+    gateway._draw_claim("aion","tg-draw:1234:1","private")
+    gateway.outing_tools.finish("aion","tg-draw:1234:1","failed")
+    with pytest.raises(HTTPException) as dup:gateway._draw_claim("aion","tg-draw:1234:1","private")
+    assert dup.value.status_code==409
+    gateway._draw_claim("aion","tg-draw:-999:2","big_group")
+    with pytest.raises(HTTPException) as cap:gateway._draw_claim("aion","tg-draw:1234:3","private")
+    assert cap.value.status_code==429
+    gateway._draw_claim("connor","tg-draw:1234:3","private")

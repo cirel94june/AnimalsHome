@@ -181,7 +181,7 @@ def _code_model(source_identity: str) -> str:
     return own_model(source_identity or 'aion')
 
 
-async def _generate_code_image(prompt: str, is_selfie: bool, source_identity: str) -> str | None:
+async def _generate_code_image(prompt: str, is_selfie: bool, source_identity: str, *, single_attempt: bool = False) -> str | None:
     """模型写画画清单，家里画成 PNG。清单只是数据，不执行。"""
     import image_code
     from ai_providers import CLI_STATUS_PREFIX, stream_ai
@@ -198,7 +198,7 @@ async def _generate_code_image(prompt: str, is_selfie: bool, source_identity: st
     try:
         ask = f"{image_code.instructions()}\n\n要画的内容：{prompt}"
         async with asyncio.timeout(IMAGE_GEN_TIMEOUT):
-            for attempt in range(2):
+            for attempt in range(1 if single_attempt else 2):
                 meta: dict = {}
                 text = ''
                 request = ask if not attempt else ask + '\n上次没有交付可画的完整清单。请重新给出完整 JSON，使用不超过 40 个形状，不要省略号、HTML、Python 或 JavaScript。'
@@ -246,7 +246,7 @@ async def _generate_code_image(prompt: str, is_selfie: bool, source_identity: st
                                       kind="selfie" if is_selfie else "draw")
 
 
-async def generate_image(prompt: str, is_selfie: bool = False, source_identity: str = "", *, references=None) -> str | None:
+async def generate_image(prompt: str, is_selfie: bool = False, source_identity: str = "", *, references=None, single_attempt: bool = False) -> str | None:
     """
     调用设置中的生图模型，未配置时使用 Gemini；保存到相册并返回 uploads 相对路径。
     is_selfie=True 时自动附带参考图。
@@ -275,7 +275,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             return None
         custom = [profile[key] for key in ('base_url', 'api_key', 'model')]
     if provider == "code":
-        return await _generate_code_image(prompt, is_selfie, source_identity)
+        return await _generate_code_image(prompt, is_selfie, source_identity, single_attempt=True) if single_attempt else await _generate_code_image(prompt, is_selfie, source_identity)
     if provider != "gemini" and any(custom):
         if not all(custom):
             _fail('OpenAI 图片线路还没填完整：请在设置的「生图模型 → OpenAI」填写地址、图片 Key 和模型名。')
@@ -342,7 +342,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
 
     try:
         async with httpx.AsyncClient(timeout=IMAGE_GEN_TIMEOUT) as client:
-            print(f"[image_gen] 开始生图... prompt: {prompt[:80]}")
+            print("[image_gen] 开始生图..." if single_attempt else f"[image_gen] 开始生图... prompt: {prompt[:80]}")
             resp = await client.post(url, json=payload, headers={'x-goog-api-key': api_key})
             resp.raise_for_status()
             data = resp.json()
