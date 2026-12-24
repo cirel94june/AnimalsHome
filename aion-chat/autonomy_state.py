@@ -303,38 +303,6 @@ async def schedule_actor_wake(
             await db.close()
 
 
-async def refresh_actor_wake_for_user(
-    actor: str,
-    *,
-    latest_user_at: float,
-    delay_minutes: int | None = None,
-    db=None,
-) -> bool:
-    """Restart an actor's countdown once for each newer user message."""
-    actor = normalize_actor(actor)
-    owns_db = db is None
-    if owns_db:
-        db = await aiosqlite.connect(DB_PATH)
-        db.row_factory = aiosqlite.Row
-    try:
-        await ensure_autonomy_tables(db)
-        cfg = await get_actor_config(actor, db=db)
-        if not cfg["enabled"] or not latest_user_at:
-            return False
-        if cfg.get("timer_started_at") is not None and latest_user_at <= cfg["timer_started_at"]:
-            return False
-        await schedule_actor_wake(
-            actor,
-            anchor_at=latest_user_at,
-            delay_minutes=delay_minutes,
-            db=db,
-        )
-        return True
-    finally:
-        if owns_db:
-            await db.close()
-
-
 async def postpone_due_wake(actor: str, *, wake_at: float, now: float | None = None, db=None) -> bool:
     """到点了但正处在静默时段：只把「已经到点」的那次醒来挪到 wake_at，没到点的不动。"""
     actor = normalize_actor(actor)
@@ -359,7 +327,7 @@ async def postpone_due_wake(actor: str, *, wake_at: float, now: float | None = N
 
 async def restore_claimed_wake(actor: str, *, wake_at: float, db=None) -> bool:
     """认领之后发现不该醒（比如刚进静默）：把这次放回 wake_at。
-    期间已经有了新计时（小猫发了消息重新开始算）就不动它，免得覆盖（Codex §114 R4）。"""
+    期间已经有了新计时（例如修改间隔）就不动它，免得覆盖（Codex §114 R4）。"""
     actor = normalize_actor(actor)
     owns_db = db is None
     if owns_db:

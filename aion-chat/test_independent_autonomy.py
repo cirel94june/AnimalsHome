@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -11,6 +12,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         page = (Path(__file__).parent / "static" / "family-dynamics.html").read_text(encoding="utf-8")
 
         self.assertIn("下次随机唤醒", page)
+        self.assertIn("聊天不重置", page)
         self.assertNotIn("当前状态：", page)
         self.assertNotIn("状态包历史", page)
         self.assertNotIn("醒来目的：", page)
@@ -152,7 +154,6 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autonomy.time, "time", return_value=1_600), \
              patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=1_000)), \
-             patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=AsyncMock(return_value=monitor_context)), \
              patch.object(autonomy, "_save_autonomy_monitor_card", new=AsyncMock()), \
@@ -164,13 +165,54 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         run.assert_awaited_once_with("aion", manual=False, idle_minutes=10)
         schedule.assert_awaited_once_with("aion", anchor_at=1_600)
 
+    async def test_chat_activity_does_not_reset_any_existing_timer(self):
+        manager = autonomy.IdleAutonomyManager()
+        config = {"enabled": True, "timer_started_at": 1_000, "next_wake_at": 8_000}
+        with patch.object(autonomy.time, "time", return_value=2_000), \
+             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=config)), \
+             patch.object(autonomy, "_is_seat", return_value=False), \
+             patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=1_999)) as latest, \
+             patch.object(autonomy.quiet_hours, "is_quiet", return_value=False), \
+             patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=None)), \
+             patch.object(autonomy, "schedule_actor_wake", new=AsyncMock()) as schedule:
+            result = [await manager.run_actor_once(actor) for actor in ("aion", "connor", "ai3")]
+        self.assertTrue(all(x["skipped"] == "not due" for x in result))
+        schedule.assert_not_awaited()
+        latest.assert_not_awaited()
+
+    async def test_slow_member_does_not_block_other_member_ticks(self):
+        manager = autonomy.IdleAutonomyManager()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        other = asyncio.Event()
+        async def run(actor, *, manual=False):
+            if actor == "aion":
+                started.set()
+                await release.wait()
+            elif actor == "connor":
+                await started.wait()
+                other.set()
+        original_sleep = asyncio.sleep
+        async def short_sleep(_seconds):
+            await original_sleep(0)
+        with patch.object(autonomy, "ACTOR_IDS", ("aion", "connor")), \
+             patch.object(autonomy.asyncio, "sleep", new=short_sleep), \
+             patch.object(manager, "run_actor_once", new=run):
+            manager.start()
+            try:
+                await asyncio.wait_for(other.wait(), timeout=1)
+                self.assertFalse(release.is_set())
+            finally:
+                release.set()
+                manager.stop()
+                await asyncio.gather(manager._task, return_exceptions=True)
+
     async def test_enabled_actor_without_a_timer_gets_an_initial_countdown(self):
         manager = autonomy.IdleAutonomyManager()
         config = {"enabled": True, "timer_started_at": None, "next_wake_at": None}
         with patch.object(autonomy.time, "time", return_value=2_000), \
              patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=config)), \
-             patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=0)), \
-             patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
+             patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=1_100)), \
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock(return_value={
                  **config, "timer_started_at": 2_000, "next_wake_at": 5_600,
              })) as schedule, \
@@ -250,7 +292,6 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autonomy.time, "time", return_value=1_600), \
              patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=1_000)), \
-             patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=capture), \
              patch.object(autonomy, "_save_autonomy_monitor_card", new=save_card), \
@@ -270,7 +311,6 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             "get_actor_config",
             new=AsyncMock(side_effect=[timer, {"enabled": False}]),
         ), patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=1_000)), \
-             patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=AsyncMock()) as capture, \
              patch.object(autonomy, "_run_actor_once", new=AsyncMock()) as run, \
@@ -289,7 +329,6 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autonomy.time, "time", return_value=1_600), \
              patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=1_000)), \
-             patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=AsyncMock(return_value=monitor_context)), \
              patch.object(autonomy, "_save_autonomy_monitor_card", new=AsyncMock()), \
@@ -302,7 +341,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("action failed", result["error"])
         schedule.assert_awaited_once_with("aion", anchor_at=1_600)
 
-    async def test_user_message_during_wake_becomes_next_timer_anchor(self):
+    async def test_user_message_during_wake_does_not_become_next_timer_anchor(self):
         manager = autonomy.IdleAutonomyManager()
         timer = {"actor": "connor", "enabled": True, "timer_started_at": 1_000, "next_wake_at": 1_300}
         monitor_context = camera.MonitorPromptContext(
@@ -311,7 +350,6 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autonomy.time, "time", return_value=1_600), \
              patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(side_effect=[1_000, 1_500])), \
-             patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=AsyncMock(return_value=monitor_context)), \
              patch.object(autonomy, "_save_autonomy_monitor_card", new=AsyncMock()), \
@@ -321,7 +359,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock()) as schedule:
             await manager.run_actor_once("connor", manual=False)
 
-        schedule.assert_awaited_once_with("connor", anchor_at=1_500)
+        schedule.assert_awaited_once_with("connor", anchor_at=1_600)
 
 
 if __name__ == "__main__":

@@ -46,7 +46,6 @@ class WakeQuietTests(unittest.IsolatedAsyncioTestCase):
         run = AsyncMock()
         with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"enabled": True, "next_wake_at": 1})), \
                 patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=0)), \
-                patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
                 patch.object(autonomy, "get_wake_quiet_hours", return_value={"enabled": True, "start": "00:00", "end": "23:59"}), \
                 patch.object(autonomy.quiet_hours, "is_quiet", return_value=True), \
                 patch.object(autonomy, "postpone_due_wake", new=postponed), \

@@ -25,7 +25,6 @@ from autonomy_state import (
     claim_due_wake,
     get_actor_config,
     postpone_due_wake,
-    refresh_actor_wake_for_user,
     restore_claimed_wake,
     schedule_actor_wake,
     seeky_pet_enabled,
@@ -2823,14 +2822,18 @@ class IdleAutonomyManager:
             self._task.cancel()
 
     async def _loop(self):
+        await asyncio.gather(*(self._actor_loop(actor) for actor in ACTOR_IDS))
+
+    async def _actor_loop(self, actor: str):
+        """Each member has its own scheduler; a slow outing must not delay the others."""
         while True:
             try:
                 await asyncio.sleep(30)
-                await asyncio.gather(*(self.run_actor_once(actor, manual=False) for actor in ACTOR_IDS))
+                await self.run_actor_once(actor, manual=False)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                print(f"[idle_autonomy] error: {exc}")
+                print(f"[idle_autonomy] {actor} error: {exc}")
 
     async def run_actor_once(self, actor: str, *, manual: bool = False) -> dict:
         if actor not in ACTOR_IDS:
@@ -2846,10 +2849,10 @@ class IdleAutonomyManager:
             cfg = await get_actor_config(actor)
             if not cfg.get("enabled"):
                 return {"ok": False, "actor": actor, "skipped": "disabled"}
-            latest_user = await _latest_user_message_ts()
-            refreshed = await refresh_actor_wake_for_user(actor, latest_user_at=latest_user)
-            if not manual and not cfg.get("next_wake_at") and not refreshed:
-                await schedule_actor_wake(actor, anchor_at=latest_user or time.time())
+            # Existing persistent deadlines are independent of all chat activity.
+            # An interrupted/missing timer starts from now, not old messages.
+            if not manual and not cfg.get("next_wake_at"):
+                await schedule_actor_wake(actor, anchor_at=time.time())
                 return {"ok": False, "actor": actor, "skipped": "not due"}
             quiet = get_wake_quiet_hours()
             now = time.time()
@@ -2872,8 +2875,10 @@ class IdleAutonomyManager:
                     wake_at = quiet_hours.quiet_end_after(quiet, now) + random.randint(0, 30) * 60
                     await restore_claimed_wake(actor, wake_at=wake_at)
                     return {"ok": False, "actor": actor, "skipped": "quiet hours"}
-            idle_minutes = max(0, int((time.time() - latest_user) // 60)) if latest_user else 0
             try:
+                # Last chat time remains context for the animal, never a timer anchor.
+                latest_user = await _latest_user_message_ts()
+                idle_minutes = max(0, int((time.time() - latest_user) // 60)) if latest_user else 0
                 monitor_context = await _capture_autonomy_monitor_context(actor)
                 try:
                     await _save_autonomy_monitor_card(actor, monitor_context)
@@ -2907,11 +2912,7 @@ class IdleAutonomyManager:
                 )
                 return {"ok": False, "actor": actor, "error": str(exc)}
             finally:
-                next_anchor = time.time()
-                latest_user_after_wake = await _latest_user_message_ts()
-                if latest_user_after_wake > latest_user:
-                    next_anchor = latest_user_after_wake
-                await schedule_actor_wake(actor, anchor_at=next_anchor)
+                await schedule_actor_wake(actor, anchor_at=time.time())
 
     async def run_once(self, *, manual: bool = False, actor: str = "aion") -> dict:
         return await self.run_actor_once(actor, manual=manual)

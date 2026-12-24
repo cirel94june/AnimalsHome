@@ -111,41 +111,6 @@ class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(4_600, aion["next_wake_at"])
         self.assertEqual(10_000, connor["next_wake_at"])
 
-    async def test_new_user_message_refreshes_each_actor_timer_from_message_time(self):
-        for actor in autonomy_state.ACTOR_IDS:
-            await autonomy_state.update_actor_config(
-                actor, enabled=True, min_interval_minutes=60, max_interval_minutes=180, db=self.db
-            )
-            await autonomy_state.schedule_actor_wake(
-                actor, anchor_at=1_000, delay_minutes=60, db=self.db
-            )
-
-        self.assertTrue(await autonomy_state.refresh_actor_wake_for_user(
-            "aion", latest_user_at=2_000, delay_minutes=70, db=self.db
-        ))
-        self.assertTrue(await autonomy_state.refresh_actor_wake_for_user(
-            "connor", latest_user_at=2_000, delay_minutes=160, db=self.db
-        ))
-
-        aion = await autonomy_state.get_actor_config("aion", db=self.db)
-        connor = await autonomy_state.get_actor_config("connor", db=self.db)
-        self.assertEqual(6_200, aion["next_wake_at"])
-        self.assertEqual(11_600, connor["next_wake_at"])
-
-    async def test_old_user_message_does_not_keep_rerolling_timer(self):
-        await autonomy_state.update_actor_config("aion", enabled=True, db=self.db)
-        await autonomy_state.schedule_actor_wake(
-            "aion", anchor_at=2_000, delay_minutes=60, db=self.db
-        )
-
-        refreshed = await autonomy_state.refresh_actor_wake_for_user(
-            "aion", latest_user_at=1_999, delay_minutes=180, db=self.db
-        )
-
-        config = await autonomy_state.get_actor_config("aion", db=self.db)
-        self.assertFalse(refreshed)
-        self.assertEqual(5_600, config["next_wake_at"])
-
     async def test_due_wake_claim_only_clears_requested_actor_timer(self):
         for actor in autonomy_state.ACTOR_IDS:
             await autonomy_state.update_actor_config(actor, enabled=True, db=self.db)

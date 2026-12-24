@@ -151,7 +151,6 @@ class ClaimThenQuietTests(unittest.IsolatedAsyncioTestCase):
         run = AsyncMock()
         with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"enabled": True, "next_wake_at": 1})), \
                 patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=0)), \
-                patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
                 patch.object(autonomy, "get_wake_quiet_hours", return_value={"enabled": True, "start": "23:00", "end": "08:00"}), \
                 patch.object(autonomy.quiet_hours, "is_quiet", side_effect=[False, True]), \
                 patch.object(autonomy.quiet_hours, "quiet_end_after", return_value=5000.0), \
@@ -251,7 +250,6 @@ class QuietDuringConfigReadTests(unittest.IsolatedAsyncioTestCase):
         run, capture = AsyncMock(), AsyncMock()
         with patch.object(autonomy, "get_actor_config", new=config), \
                 patch.object(autonomy, "_latest_user_message_ts", new=AsyncMock(return_value=0)), \
-                patch.object(autonomy, "refresh_actor_wake_for_user", new=AsyncMock(return_value=False)), \
                 patch.object(autonomy, "get_wake_quiet_hours", return_value={"enabled": True, "start": "23:00", "end": "08:00"}), \
                 patch.object(autonomy.quiet_hours, "is_quiet", side_effect=lambda cfg, now=None: state["quiet"]), \
                 patch.object(autonomy.quiet_hours, "quiet_end_after", return_value=5000.0), \
