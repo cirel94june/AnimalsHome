@@ -194,3 +194,68 @@ async def execute(request:Request):
     except (ValueError,OSError):
         raise HTTPException(502,"sdk_execution_unconfirmed") from None
     return JSONResponse({"ok":True,"model_key":p["model_key"],**result},headers=HEADERS)
+
+
+# Member tools reuse the existing authenticated bot identity, never the
+# owner secret on Telegram.  One bounded operation per genuine private turn.
+_MEMBER_ACTIVE=set()
+_MEMBER_SEEN={}
+_MEMBER_LIMIT=20
+_MEMBER_WINDOW=600
+
+
+@router.post("/api/outing/tg-member-memory")
+async def member_memory(request:Request):
+    actor=await _bot(request)
+    if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
+        raise HTTPException(400,"invalid_payload")
+    try:
+        data=json.loads(await read_body_limited(request,4096))
+    except (ValueError,UnicodeError):
+        raise HTTPException(400,"invalid_payload") from None
+    if not isinstance(data,dict) or set(data)!={"chat_kind","chat_id","sender_id","message_id","command"}:
+        raise HTTPException(400,"invalid_payload")
+    if data["chat_kind"]!="private":
+        raise HTTPException(403,"owner_private_required")
+    _check_scope(data)
+    from active_memory_search import extract_memory_search_requests
+    from capabilities import is_capability_enabled
+    from hub_active_search import hub_search_context
+    import memory_hub_bridge as bridge
+    cmd=data["command"]
+    if (not isinstance(cmd,str) or len(cmd)>1000 or not
+            re.fullmatch(r"\[MEMORY_SEARCH:[^\[\]\r\n]{1,980}\]",cmd)):
+        raise HTTPException(400,"invalid_command")
+    rest,queries=extract_memory_search_requests(cmd)
+    if rest.strip() or len(queries)!=1:
+        raise HTTPException(400,"invalid_command")
+    q=queries[0]
+    if q.keepsake_action and q.manage_action:
+        raise HTTPException(400,"invalid_command")
+    if not is_capability_enabled("memory_search"):
+        raise HTTPException(403,"memory_search_disabled")
+    if (q.manage_action or q.keepsake_action not in ("","list")) and not is_capability_enabled("memory_write"):
+        raise HTTPException(403,"memory_write_disabled")
+    cfg=bridge.load_config()
+    expected={"aion":("claude","cloudy"),"connor":("lucien",),"ai3":("jasper",)}
+    if (not bridge._is_active(cfg) or not bridge._owner_rest(cfg)
+            or bridge.source_ai_for(actor,cfg) not in expected.get(actor,())):
+        raise HTTPException(503,"member_memory_unavailable")
+    now=time.monotonic()
+    recent=_MEMBER_SEEN.setdefault(actor,{})
+    for mid,ts in list(recent.items()):
+        if now-ts>=_MEMBER_WINDOW:
+            recent.pop(mid,None)
+    mid=data["message_id"]
+    if actor in _MEMBER_ACTIVE or mid in recent or len(recent)>=_MEMBER_LIMIT:
+        raise HTTPException(429,"member_memory_busy")
+    _MEMBER_ACTIVE.add(actor)
+    recent[mid]=now
+    try:
+        result=await hub_search_context(actor,queries,"TG 本人私聊主动查询",
+                                        scene="private",chat_id=data["chat_id"])
+        if not isinstance(result,str) or not result.strip():
+            raise HTTPException(503,"member_memory_unavailable")
+        return JSONResponse({"ok":True,"result":result[:8000]},headers=HEADERS)
+    finally:
+        _MEMBER_ACTIVE.discard(actor)
