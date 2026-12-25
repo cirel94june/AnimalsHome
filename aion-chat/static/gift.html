@@ -261,6 +261,17 @@ window.AionSeats?.names().then(names => { giftSenderNames = { ...giftSenderNames
 let _deleteId = null;
 let _allGifts = [];
 const GIFT_LIST_SNAPSHOT_KEY = 'gift_list_snapshot_v1';
+const GIFT_ARCHIVE_SEEN = 'aion_gift_archive_seen_at_v1';
+function markGiftArchiveSeen(gifts) {
+  try {
+    const latest = gifts.reduce((max,g) => {
+      const time = Number(g?.created_at);
+      return typeof g?.id === 'string' && g.id.startsWith('chat_') && Number.isFinite(time) && time > max ? time : max;
+    }, 0);
+    const raw = Number(localStorage.getItem(GIFT_ARCHIVE_SEEN));
+    localStorage.setItem(GIFT_ARCHIVE_SEEN, String(Math.max(Number.isFinite(raw) ? raw : 0, latest)));
+  } catch (_) {}
+}
 
 function giftSharedDataBridge() {
   try { return window.top?.AppSharedData || window.AppSharedData || null; }
@@ -283,6 +294,7 @@ async function loadGifts() {
   try {
     const res = await fetch('/api/gift/list');
     const data = await res.json();
+    if (data.ok && Array.isArray(data.gifts)) markGiftArchiveSeen(data.gifts);
     if (!data.ok || !data.gifts || data.gifts.length === 0) {
       _allGifts = [];
       list.innerHTML = `

@@ -69,8 +69,24 @@ def occasion_done(actor: str, occasion: str, now: float | None = None) -> bool:
                             (actor, occasion, now - OCCASION_MEMORY_DAYS * 86400)).fetchone() is not None
 
 
+def complete_generated_work(html: str) -> bool:
+    """A generated gift must contain a complete, non-empty standalone body."""
+    if not isinstance(html, str):
+        return False
+    clean = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    if not re.search(r"</html\s*>", clean, re.I):
+        return False
+    body = re.search(r"<body\b[^>]*>(.*?)</body\s*>", clean, re.I | re.S)
+    if not body:
+        return False
+    content = re.sub(r"<!--.*?-->", "", body.group(1), flags=re.S).strip()
+    return bool(content)
+
+
 def save_work(actor: str, name: str, title: str, note: str, html: str, occasion: str, now: float | None = None) -> str | None:
     """存一个作品。上限在写入的同一个事务里再核一次。"""
+    if not complete_generated_work(html):
+        return None
     now = time.time() if now is None else now
     work_id = f"w_{uuid.uuid4().hex[:16]}"
     with _connect() as conn:
@@ -87,6 +103,18 @@ def save_work(actor: str, name: str, title: str, note: str, html: str, occasion:
 def list_works() -> list[dict[str, Any]]:
     with _connect() as conn:
         rows = conn.execute("SELECT id, actor, name, title, note, occasion, created_at, opened_at FROM works ORDER BY created_at DESC LIMIT 200").fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_unopened_web_gifts() -> list[dict[str, Any]]:
+    """No content, no read markers changed; only autonomous unopened presents."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT w.id, w.actor, w.created_at FROM works w "
+            "WHERE w.opened_at IS NULL AND NOT EXISTS ("
+            "SELECT 1 FROM chat_sources c WHERE c.work_id=w.id) "
+            "ORDER BY w.created_at DESC LIMIT 200"
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -129,7 +157,7 @@ def parse_reply(raw: str) -> tuple[str, str, str] | None:
     end = body.lower().rfind("</html>")
     if end >= 0:
         body = body[:end + len("</html>")]
-    if len(body) > MAX_HTML_CHARS:
+    if len(body) > MAX_HTML_CHARS or not complete_generated_work(body):
         return None
     title = re.search(r"标题[:：]\s*(.+)", head)
     note = re.search(r"赠言[:：]\s*(.+)", head)

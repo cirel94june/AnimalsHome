@@ -230,6 +230,116 @@
   }
 
 
+  // Lightweight notices for auto-archived pictures and unopened autonomous web gifts.
+  // The existing pending-image gift animation and its receive path stay unchanged.
+  const ARCHIVE_SEEN = 'aion_gift_archive_seen_at_v1';
+  const ARCHIVE_NOTIFIED = 'aion_gift_archive_notified_at_v1';
+  const WORK_NOTIFIED = 'aion_web_gift_notified_ids_v1';
+  let archiveSeen = null, archiveNotified = 0;
+  let workNotified = new Set(), workNotice = null, workNoticeId = null;
+  let noticeRequest = null;
+
+  function readNumber(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw == null || raw === '') return null;
+      const value = Number(raw);
+      return Number.isFinite(value) && value >= 0 ? value : null;
+    } catch (_) { return null; }
+  }
+  function writeNumber(key, value) {
+    try { localStorage.setItem(key, String(value)); } catch (_) {}
+  }
+  function archiveSnapshotWatermark() {
+    try {
+      const snapshot = JSON.parse(localStorage.getItem('gift_list_snapshot_v1') || 'null');
+      if (!snapshot || !Array.isArray(snapshot.gifts)) return null;
+      return snapshot.gifts.reduce((max, g) => {
+        const time = Number(g?.created_at);
+        return typeof g?.id === 'string' && g.id.startsWith('chat_') && Number.isFinite(time) && time > max ? time : max;
+      }, 0);
+    } catch (_) { return null; }
+  }
+  function mergeWorkNotified() {
+    try {
+      const ids = JSON.parse(localStorage.getItem(WORK_NOTIFIED) || '[]');
+      if (Array.isArray(ids)) ids.filter(id => typeof id === 'string').forEach(id => workNotified.add(id));
+    } catch (_) {}
+  }
+  function rememberWorkNotified(works) {
+    mergeWorkNotified();
+    for (const work of works) workNotified.add(work.id);
+    try { localStorage.setItem(WORK_NOTIFIED, JSON.stringify([...workNotified].slice(-400))); } catch (_) {}
+  }
+  function closeWorkNotice() {
+    workNotice?.remove();
+    workNotice = null;
+    workNoticeId = null;
+  }
+  function showWorkNotice(works) {
+    if (!homeVisible() || _giftShowing || _giftQueue.length || workNotice || !works.length) return;
+    mergeWorkNotified();
+    const fresh = works.filter(w => !workNotified.has(w.id));
+    if (!fresh.length) return;
+    const work = fresh[0];
+    const card = document.createElement('section');
+    card.className = 'web-gift-notice';
+    card.setAttribute('role', 'status');
+    const title = document.createElement('strong');
+    title.textContent = '🎁 有网页小礼物等你收下';
+    const detail = document.createElement('p');
+    detail.textContent = (seatNames[work.actor] || '家里的动物') + ' 为你准备了小作品' +
+      (works.length > 1 ? '，还有 ' + (works.length - 1) + ' 份等你打开。' : '。');
+    const actions = document.createElement('div');
+    const later = document.createElement('button');
+    later.type = 'button'; later.textContent = '晚点'; later.onclick = closeWorkNotice;
+    const receive = document.createElement('button');
+    receive.type = 'button'; receive.className = 'receive'; receive.textContent = '收下并打开';
+    receive.onclick = () => {
+      closeWorkNotice();
+      const url = '/works?work=' + encodeURIComponent(work.id);
+      if (typeof window.openApp === 'function') window.openApp(url);
+      else location.href = url;
+    };
+    actions.append(later, receive);
+    card.append(title, detail, actions);
+    document.body.appendChild(card);
+    workNotice = card; workNoticeId = work.id;
+    rememberWorkNotified(fresh);
+  }
+  async function checkGiftNotices() {
+    if (!homeVisible()) return;
+    if (noticeRequest) return noticeRequest;
+    noticeRequest = (async () => {
+      try {
+        const res = await fetch('/api/gift/notice', {cache: 'no-store'});
+        if (!res.ok) return;
+        const data = await res.json();
+        const latest = Number(data.archive_latest_at);
+        if (!data.ok || !Number.isFinite(latest) || latest < 0 || !Array.isArray(data.unopened_works)) return;
+        const works = data.unopened_works.filter(w => w && typeof w.id === 'string' && /^w_[a-f0-9]{16}$/.test(w.id));
+        const saved = readNumber(ARCHIVE_SEEN);
+        if (archiveSeen === null) {
+          archiveSeen = saved ?? archiveSnapshotWatermark() ?? latest;
+          writeNumber(ARCHIVE_SEEN, archiveSeen);
+        } else if (saved !== null) {
+          archiveSeen = Math.max(archiveSeen, saved);
+        }
+        archiveNotified = Math.max(archiveNotified, readNumber(ARCHIVE_NOTIFIED) ?? 0, archiveSeen);
+        window.setGiftBadge?.(latest > archiveSeen || works.length > 0);
+        if (!homeVisible()) return;
+        if (workNotice && !works.some(w => w.id === workNoticeId)) closeWorkNotice();
+        if (latest > archiveNotified) {
+          archiveNotified = latest;
+          writeNumber(ARCHIVE_NOTIFIED, latest);
+          if (!_giftShowing && typeof window.showToast === 'function') window.showToast('爱的印记有新礼物');
+        }
+        showWorkNotice(works);
+      } catch (_) {}
+    })().finally(() => { noticeRequest = null; });
+    return noticeRequest;
+  }
+
   async function checkPendingGifts() {
     if (pendingRequest) return pendingRequest;
     pendingRequest = (async () => {
@@ -246,19 +356,21 @@
     showNextAlarm();
     if (!_giftShowing) _presentNextGift();
     checkPendingGifts();
+    checkGiftNotices();
   }
   window.onAionSubPageVisibilityChanged = visible => { subPageVisible = !!visible; resume(); };
   document.addEventListener('visibilitychange', resume);
   window.addEventListener('pageshow', resume);
   window.addEventListener('storage', event => {
     if (event.key === ALARMS_KEY || event.key === null) showNextAlarm();
+    if (event.key === ARCHIVE_SEEN || event.key === WORK_NOTIFIED || event.key === null) checkGiftNotices();
   });
   Object.assign(window, { dismissAlarm, _openGiftBox, _showGiftMessage, _receiveGift });
 
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(proto + '//' + location.host + '/ws');
-    socket.onopen = checkPendingGifts;
+    socket.onopen = () => { checkPendingGifts(); checkGiftNotices(); };
     socket.onmessage = event => handleEvent(JSON.parse(event.data));
     socket.onclose = () => setTimeout(connect, 2000);
     socket.onerror = () => socket.close();
@@ -269,4 +381,5 @@
   });
   connect();
   resume();
+  setInterval(checkGiftNotices, 60000);
 })();

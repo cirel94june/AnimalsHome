@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#ff8359">
-<link rel="stylesheet" href="/static/home-popups.css?v=20260923">
+<link rel="stylesheet" href="/static/home-popups.css?v=20261225-gift">
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { height: 100%; overflow: hidden; }
@@ -805,7 +805,7 @@ function folderState() {
   return customFolders === null ? {} : { folders: customFolders, folder_revision: folderRevision };
 }
 // 哪些应用有红点：同一个红点可以同时出现在文件夹上、文件夹里、Dock 上
-const APP_BADGE_KEYS = { moments: 'moments', chat: 'chat-private', chatroom: 'chat-group' };
+const APP_BADGE_KEYS = { moments: 'moments', chat: 'chat-private', chatroom: 'chat-group', gift: 'gift' };
 
 function folderApps(folder) {
   return folder.apps.map(id => APPS.find(app => app.id === id && !app.dock)).filter(Boolean);
@@ -2194,7 +2194,8 @@ setInterval(checkMomentsUnread, 60000);
 
 /* ── 聊天未读红点（11-01）：私聊有没看的新回复亮「聊天」，群聊的亮「群聊」 ── */
 // 用 var：首页一开始画图标时就会调 applyUnreadBadges，那时这里还没执行到，let 会直接报错把后面的脚本全卡住
-var badgeState = { moments: false, 'chat-private': false, 'chat-group': false };
+var badgeState = { moments: false, 'chat-private': false, 'chat-group': false, gift: false };
+window.setGiftBadge = value => { badgeState.gift = Boolean(value); applyUnreadBadges(); };
 function applyUnreadBadges() {
   const state = badgeState || {};
   document.querySelectorAll('[data-badge]').forEach(dot => dot.classList.toggle('show', Boolean(state[dot.dataset.badge])));
@@ -2238,7 +2239,7 @@ loadHomeFeed().finally(() => { startupFeedReady = true; maybeFinishStartup(); })
 setInterval(loadHomeFeed, 120000);
 </script>
 <script>if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');</script>
-<script src="/static/home-popups.js?v=20260923"></script>
+<script src="/static/home-popups.js?v=20261225-gift"></script>
 <script src="/lounge-board/assets/home_board_notice.js?v=20260925"></script>
 </body>
 </html>

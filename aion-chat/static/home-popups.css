@@ -50,3 +50,7 @@
 body[data-theme="dark"] .alarm-box { background: #151a30; color: #edf0ff; }
 body[data-theme="dark"] .alarm-time { color: #aeb6d1; }
 .gift-overlay { z-index: 1000; color: #fff; }
+
+/* One gentle, actionable notice for a web gift, below the original gift/alarm overlays. */
+.web-gift-notice{position:fixed;z-index:90;top:calc(env(safe-area-inset-top) + 64px);left:50%;transform:translateX(-50%);width:min(90vw,340px);padding:14px 16px;border-radius:16px;background:var(--surface,#fff);color:var(--text,#26354a);box-shadow:0 8px 28px rgba(30,50,80,.23);border:1px solid rgba(128,145,170,.25);}
+.web-gift-notice strong{display:block;font-size:15px}.web-gift-notice p{font-size:13px;line-height:1.5;margin:6px 0 12px}.web-gift-notice div{display:flex;justify-content:flex-end;gap:8px}.web-gift-notice button{font:inherit;font-size:13px;border:1px solid rgba(128,145,170,.35);border-radius:10px;background:transparent;color:inherit;padding:7px 12px;cursor:pointer}.web-gift-notice button.receive{background:#eb8b70;color:#fff;border-color:#eb8b70}

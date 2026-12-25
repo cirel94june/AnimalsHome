@@ -43,6 +43,20 @@ async def api_receive(gift_id: str):
     return {"ok": ok}
 
 
+@router.get("/notice")
+async def api_notice():
+    """Only gift-related unread metadata; no contents, no receive side effects."""
+    from html_works import list_unopened_web_gifts
+    async with get_db() as db:
+        cur = await db.execute(
+            "SELECT COALESCE(MAX(created_at), 0) FROM gifts "
+            "WHERE status='received' AND substr(id,1,5)='chat_'"
+        )
+        archive_latest = (await cur.fetchone())[0]
+    works = await asyncio.to_thread(list_unopened_web_gifts)
+    return {"ok": True, "archive_latest_at": archive_latest, "unopened_works": works}
+
+
 @router.get("/list")
 async def api_list():
     """查询所有已领取的礼物（陈列馆）"""

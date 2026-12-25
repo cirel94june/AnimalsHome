@@ -33,6 +33,7 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
 <div id="viewer">
   <div id="note"></div>
   <iframe id="frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="小作品"></iframe>
+  <div id="workUnavailable" class="empty" hidden>这份小作品的网页内容没有保存完整。赠言和原件仍保留，不会自动重做。</div>
   <div class="foot"><button id="del" type="button">删除</button></div>
 </div>
 <script>
@@ -43,6 +44,17 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
   var CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
   var list = document.getElementById('list'), viewer = document.getElementById('viewer');
   var frame = document.getElementById('frame'), heading = document.getElementById('title'), del = document.getElementById('del');
+  var unavailable = document.getElementById('workUnavailable');
+  function hasWorkContent(value) {
+    if (typeof value !== 'string') return false;
+    var clean = value.replace(/<!--([\s\S]*?)-->/g, '').replace(/<!doctype[^>]*>/gi, '').trim();
+    if (!clean) return false;
+    if (/<html\b/i.test(clean)) {
+      var body = clean.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
+      return Boolean(body && body[1].trim() && /<\/html\s*>/i.test(clean));
+    }
+    return Boolean(clean);
+  }
   var openId = null;
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -50,7 +62,7 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
   function when(ts) { var d = new Date(ts * 1000); return (d.getMonth() + 1) + '月' + d.getDate() + '日'; }
 
   function showList() {
-    openId = null; frame.srcdoc = ''; viewer.style.display = 'none'; list.style.display = 'block'; heading.textContent = '小作品';
+    openId = null; frame.srcdoc = ''; frame.style.display = ''; unavailable.hidden = true; viewer.style.display = 'none'; list.style.display = 'block'; heading.textContent = '小作品';
     api('/api/works').then(function (d) {
       list.textContent = '';
       if (!d.works.length) { list.appendChild(el('div', 'empty', '还没有小作品。\nAI 想给你做的时候，会悄悄放在这里。')); return; }
@@ -69,7 +81,9 @@ body { font-family: var(--ib-sans, system-ui, sans-serif); color: var(--ib-tx, #
       openId = id; list.style.display = 'none'; viewer.style.display = 'flex'; heading.textContent = w.title;
       document.getElementById('note').textContent = w.note ? w.name + '：' + w.note : '';
       del.dataset.sure = ''; del.textContent = '删除';
-      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="' + CSP + '">' + w.html;
+      var valid = hasWorkContent(w.html);
+      unavailable.hidden = valid; frame.style.display = valid ? '' : 'none';
+      frame.srcdoc = valid ? '<meta http-equiv="Content-Security-Policy" content="' + CSP + '">' + w.html : '';
     }).catch(function () { showList(); });
   }
   del.onclick = function () {
