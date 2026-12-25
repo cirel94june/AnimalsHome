@@ -26,7 +26,11 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
 input[type="text"] { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(120, 150, 200, 0.3); background: rgba(255, 255, 255, 0.75); font-size: 14px; color: inherit; }
 .go { width: 100%; margin-top: 16px; padding: 12px 0; border: 0; border-radius: 14px; background: var(--ib-acc); color: #fff; font-size: 15px; }
 .go:disabled { opacity: 0.5; }
-.status { margin-top: 10px; font-size: 12.5px; color: var(--ib-tx2); min-height: 1.4em; line-height: 1.6; }
+.status { margin-top: 10px; font-size: 13.5px; color: var(--ib-tx2); min-height: 1.4em; line-height: 1.6; }
+.status[data-kind="success"], .status[data-kind="pending"], .status[data-kind="error"] { padding: 10px 12px; border-radius: 12px; font-weight: 500; }
+.status[data-kind="success"] { background: rgba(43, 137, 96, .12); color: #176943; }
+.status[data-kind="pending"] { background: rgba(61, 111, 216, .12); color: #315a9e; }
+.status[data-kind="error"] { background: rgba(180, 72, 90, .10); color: #a13d51; }
 h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--ib-tx2); }
 .journal { border-radius: 20px; overflow: hidden; margin-bottom: 12px; background: rgba(255, 255, 255, 0.5); border: 1px solid rgba(255, 255, 255, 0.8); }
 .journal img { width: 100%; max-height: 220px; object-fit: cover; display: block; }
@@ -92,8 +96,8 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
     <div id="named-box" style="display:none;margin-top:8px"><input type="text" id="named" maxlength="80" placeholder="例如 冰岛雷克雅未克、大理古城"></div>
     <div class="label">想说一句（可以不填）</div>
     <input type="text" id="wish" maxlength="200" placeholder="例如 想看看秋天的样子">
-    <button class="go" id="go">出发</button>
-    <div class="status" id="status"></div>
+    <button class="go" id="go" type="button" disabled>确认旅行状态中…</button>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
   </div>
   <h3 class="sec">去过的地方</h3>
   <section class="panel">
@@ -127,8 +131,17 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
   var state = { mode: 'solo', where: 'pick', actors: [], hasLocation: false };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function api(path, opts) {
-    return fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}))
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || r.status); return j; }); });
+    var request = Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {});
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timeout = null;
+    if (controller && (path === '/api/travel' || path === '/api/travel/options')) {
+      request.signal = controller.signal;
+      timeout = setTimeout(function () { controller.abort(); }, 15000);
+    }
+    return fetch(path, request).then(function (r) { return r.json().then(function (j) {
+      if (!r.ok) { var err = new Error(j.detail || r.status); err.httpStatus = r.status; throw err; }
+      return j;
+    }); }).finally(function () { if (timeout !== null) clearTimeout(timeout); });
   }
   function seg(id, key, after) {
     $(id).addEventListener('click', function (e) {
@@ -149,25 +162,97 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
   seg('mode', 'mode', renderWho);
   seg('where', 'where', function () { $('named-box').style.display = state.where === 'named' ? '' : 'none'; });
 
-  function status(text) { $('status').textContent = text || ''; }
-  var polling = null;
+  function status(text, kind) {
+    $('status').textContent = text || '';
+    $('status').dataset.kind = kind || '';
+  }
+  function goLabel(text, disabled) {
+    $('go').textContent = text;
+    $('go').disabled = disabled;
+    $('go').setAttribute('aria-busy', disabled ? 'true' : 'false');
+  }
+  var polling = null, submitting = false, checking = false, initialized = false;
+  var ambiguous = false, accepted = false, attempt = 0;
+  function startPolling() {
+    if (polling === null) polling = setInterval(poll, 5000);
+  }
+  function stopPolling() {
+    if (polling !== null) clearInterval(polling);
+    polling = null;
+  }
+  function applyOptions(o) {
+    if (!initialized) {
+      state.actors = o.actors || []; state.hasLocation = o.has_location;
+      var near = document.querySelector('#where [data-v="near"]');
+      near.disabled = !o.has_location; if (!o.has_location) near.title = '定位追踪里还没有你的位置';
+      renderWho();
+      initialized = true;
+      // 地球组件加载失败不能影响出发按钮的状态回执。
+      try { if (window.TravelMap) window.TravelMap.init(state.actors); } catch (e) { console.warn('旅行地图加载失败', e); }
+    }
+    var last = o.last || {};
+    if (o.running || last.status === 'running') {
+      ambiguous = false;
+      accepted = true;
+      goLabel('旅行进行中…', true);
+      status('✓ 已出发，正在旅行！回来后会在聊天里讲，也会出现在下面的游记里。', 'success');
+      startPolling();
+      return;
+    }
+    stopPolling();
+    var prefix = ambiguous ? '未收到本次出发回执，当前没有旅行在进行。请先核对下面的游记。' : '';
+    ambiguous = false; accepted = false;
+    goLabel(last.status === 'done' ? '再出发' : '出发', false);
+    if (last.status === 'done') {
+      status(prefix + '✓ 最新一趟旅行已完成：' + (last.title || '') + (last.place ? '（' + last.place + '）' : '') + '。', prefix ? 'pending' : 'success');
+      loadJournals();
+    } else if (last.status === 'failed') {
+      status(prefix + '最新一趟没去成：' + (last.error || '请稍后再试'), 'error');
+    } else {
+      status(prefix || '准备好就出发吧。', prefix ? 'pending' : '');
+    }
+  }
   function poll() {
-    api('/api/travel/options').then(function (o) {
-      var last = o.last || {};
-      if (o.running) { status('在路上了……回来后会在聊天里讲，也会出现在下面的游记里。'); $('go').disabled = true; return; }
-      $('go').disabled = false;
-      clearInterval(polling); polling = null;
-      if (last.status === 'done') { status('回来了：' + last.title + '（' + last.place + '）'); loadJournals(); }
-      else if (last.status === 'failed') status('这趟没去成：' + last.error);
-    });
+    if (checking || submitting) return Promise.resolve();
+    checking = true;
+    var current = attempt;
+    return api('/api/travel/options').then(function (o) {
+      if (current === attempt && !submitting) applyOptions(o);
+    }).catch(function () {
+      if (current !== attempt || submitting) return;
+      goLabel('确认旅行状态中…', true);
+      status(accepted ? '✓ 已收到出发回执，暂时读不到进度，正在重新确认……' : '暂时读不到旅行状态，正在重新确认，请不要重复出发。', 'pending');
+      startPolling();
+    }).finally(function () { checking = false; });
   }
   $('go').onclick = function () {
+    if ($('go').disabled || submitting || !initialized) return;
+    // 在任何网络请求之前立即反馈、锁住按钮，拦住连点。
     var chosen = Array.prototype.map.call(document.querySelectorAll('#who input:checked'), function (c) { return c.value; });
     var body = { mode: state.mode, actors: chosen, where: state.where, named: $('named').value.trim(), wish: $('wish').value.trim() };
-    api('/api/travel', { method: 'POST', body: JSON.stringify(body) }).then(function () {
-      status('出发了……'); $('go').disabled = true;
-      if (!polling) polling = setInterval(poll, 5000);
-    }).catch(function (e) { status(e.message); });
+    submitting = true; accepted = false; ambiguous = false; attempt += 1;
+    goLabel('正在出发…', true);
+    status('正在提交旅行请求，请稍等，不用重复点击。', 'pending');
+    stopPolling();
+    api('/api/travel', { method: 'POST', body: JSON.stringify(body) }).then(function (res) {
+      if (!res.started) throw new Error('未收到出发回执');
+      submitting = false; accepted = true;
+      goLabel('旅行进行中…', true);
+      status('✓ 出发成功！正在旅行，回来后会告诉你。', 'success');
+      startPolling();
+    }).catch(function (e) {
+      submitting = false;
+      if (e.httpStatus === 400) {
+        goLabel('出发', false);
+        status(e.message, 'error');
+        return;
+      }
+      // 409 已有旅行；断网/5xx 回执可能已丢失。只查状态，不重新发送 POST。
+      ambiguous = e.httpStatus !== 409;
+      goLabel('确认旅行状态中…', true);
+      status(ambiguous ? '还没收到出发回执，正在确认是否已出发，请不要重复点击。' : '大家已经在旅行，正在确认进度。', 'pending');
+      startPolling(); poll();
+    });
   };
 
   // 只认旅行下载下来的本站照片
@@ -201,13 +286,9 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
   }
   $('journals').addEventListener('click', function (e) { var j = e.target.closest('.journal'); if (j) j.classList.toggle('open'); });
 
-  api('/api/travel/options').then(function (o) {
-    state.actors = o.actors; state.hasLocation = o.has_location;
-    if (window.TravelMap) window.TravelMap.init(o.actors);
-    var near = document.querySelector('#where [data-v="near"]');
-    near.disabled = !o.has_location; if (!o.has_location) near.title = '定位追踪里还没有你的位置';
-    renderWho();
-    if (o.running) { $('go').disabled = true; polling = setInterval(poll, 5000); poll(); }
+  poll();
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) poll();
   });
   loadJournals();
 })();
