@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 import uuid
 from typing import Any
@@ -94,6 +95,13 @@ async def _visited(actor: str, limit: int = 8) -> list[str]:
         return [c["title"] for c in await list_niche_cards(actor, limit=limit)]
     except Exception:
         return []
+
+
+def destination_chooser(mode: str, actors: list[str], where: str) -> str:
+    """全家自由选地点随机交给一位同行成员；主人点名地点不需要随机。"""
+    if mode == "family" and where in ("pick", "near"):
+        return random.choice(list(dict.fromkeys(actors)))
+    return actors[0]
 
 
 async def choose_place(actor: str, *, where: str, named: str = "", wish: str = "", model: dict | None = None) -> str:
@@ -225,7 +233,7 @@ def _photo_attachments(place: travel_places.Place) -> list[str]:
 # ── 三种玩法 ──
 
 async def trip(mode: str, actors: list[str], *, where: str = "pick", named: str = "", wish: str = "",
-               claimed: bool = False) -> dict[str, Any]:
+               claimed: bool = False, destination_actor: str | None = None) -> dict[str, Any]:
     """走一趟。claimed=True 表示调用方已经 try_claim() 占好位（路由先占位再起后台任务）。"""
     if mode not in MODES or where not in WHERE:
         if claimed:
@@ -234,7 +242,7 @@ async def trip(mode: str, actors: list[str], *, where: str = "pick", named: str 
     if not claimed and not try_claim():
         raise TravelBusy("大家还在路上，等这一趟回来再出发")
     try:
-        return await _trip(mode, actors, where=where, named=named, wish=wish)
+        return await _trip(mode, actors, where=where, named=named, wish=wish, destination_actor=destination_actor)
     finally:
         release()
 
@@ -270,15 +278,19 @@ async def _lookup_place(place_name: str, model: dict) -> travel_places.Place:
     return place
 
 
-async def _trip(mode: str, actors: list[str], *, where: str, named: str, wish: str) -> dict[str, Any]:
+async def _trip(mode: str, actors: list[str], *, where: str, named: str, wish: str,
+                destination_actor: str | None = None) -> dict[str, Any]:
     import autonomy
     if not actors or (mode != "family" and len(actors) != 1) or (mode == "family" and len(actors) < 2):
         raise ValueError("独自和两人只能选一位 AI，全家至少两位")
     models = models_for(actors)  # 出发前就固定每位的模型，没有就不去
     user = _user_name()
     wish = (wish or "").strip()[:200]
-    place_name = await choose_place(actors[0], where=where, named=named, wish=wish, model=models[actors[0]])
-    place = await _lookup_place(place_name, models[actors[0]])
+    if destination_actor is not None and destination_actor not in actors:
+        raise ValueError("领队必须是本次同行的 AI")
+    chooser = (destination_actor or destination_chooser(mode, actors, where)) if mode == "family" and where in ("pick", "near") else actors[0]
+    place_name = await choose_place(chooser, where=where, named=named, wish=wish, model=models[chooser])
+    place = await _lookup_place(place_name, models[chooser])
     try:
         import travel_map
         travel_map.remember(place.label, place.latitude, place.longitude)  # 地球上的标记用

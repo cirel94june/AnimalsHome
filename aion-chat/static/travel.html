@@ -153,6 +153,7 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
   }
   function renderWho() {
     var multi = state.mode === 'family';
+    document.querySelector('#where [data-v="pick"]').textContent = multi ? '随机一位挑' : 'TA 自己挑';
     $('who-label').textContent = multi ? '谁去（至少选两位，按顺序轮流写）' : (state.mode === 'duo' ? '和谁去' : '谁去');
     $('who').innerHTML = state.actors.map(function (a, i) {
       return '<label><input type="' + (multi ? 'checkbox' : 'radio') + '" name="who" value="' + esc(a.id) + '"' +
@@ -180,6 +181,11 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
     if (polling !== null) clearInterval(polling);
     polling = null;
   }
+  function chooserText(data) {
+    if (!data || !data.chooser) return '';
+    var actor = state.actors.find(function (a) { return a.id === data.chooser; });
+    return actor ? '由 ' + actor.name + ' 领队选地点。' : '';
+  }
   function applyOptions(o) {
     if (!initialized) {
       state.actors = o.actors || []; state.hasLocation = o.has_location;
@@ -195,7 +201,7 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
       ambiguous = false;
       accepted = true;
       goLabel('旅行进行中…', true);
-      status('✓ 已出发，正在旅行！回来后会在聊天里讲，也会出现在下面的游记里。', 'success');
+      status('✓ 已出发，正在旅行！' + chooserText(last) + '回来后会在聊天里讲，也会出现在下面的游记里。', 'success');
       startPolling();
       return;
     }
@@ -204,7 +210,7 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
     ambiguous = false; accepted = false;
     goLabel(last.status === 'done' ? '再出发' : '出发', false);
     if (last.status === 'done') {
-      status(prefix + '✓ 最新一趟旅行已完成：' + (last.title || '') + (last.place ? '（' + last.place + '）' : '') + '。', prefix ? 'pending' : 'success');
+      status(prefix + '✓ 最新一趟旅行已完成：' + (last.title || '') + (last.place ? '（' + last.place + '）' : '') + '。' + chooserText(last), prefix ? 'pending' : 'success');
       loadJournals();
     } else if (last.status === 'failed') {
       status(prefix + '最新一趟没去成：' + (last.error || '请稍后再试'), 'error');
@@ -238,7 +244,7 @@ h3.sec { font-weight: 400; font-size: 15px; margin: 22px 2px 10px; color: var(--
       if (!res.started) throw new Error('未收到出发回执');
       submitting = false; accepted = true;
       goLabel('旅行进行中…', true);
-      status('✓ 出发成功！正在旅行，回来后会告诉你。', 'success');
+      status('✓ 出发成功！' + chooserText(res) + '正在旅行，回来后会告诉你。', 'success');
       startPolling();
     }).catch(function (e) {
       submitting = false;

@@ -135,13 +135,16 @@ async def api_go(request: Request):
     # 回复「出发了」之前就占好位：手动和自主旅行共用这一个占位，两个请求不会同时被接受
     if not travel.try_claim():
         raise HTTPException(409, "大家还在路上，等这一趟回来再出发")
+    destination_actor = travel.destination_chooser(mode, actor_ids, where)
+    chooser = destination_actor if mode == "family" and where in ("pick", "near") else ""
     _last.clear()
-    _last.update({"status": "running", "mode": mode, "actors": actor_ids})
+    _last.update({"status": "running", "mode": mode, "actors": actor_ids, "chooser": chooser})
 
     async def run():
         try:
             result = await travel.trip(mode, actor_ids, where=where, named=str(body.get("named") or ""),
-                                       wish=str(body.get("wish") or ""), claimed=True)
+                                       wish=str(body.get("wish") or ""), claimed=True,
+                                       destination_actor=destination_actor)
             _last.update({"status": "done", "place": result["place"], "title": result["title"]})
         except Exception as error:
             log.warning("[travel] 这趟没成：%s", error)
@@ -150,4 +153,4 @@ async def api_go(request: Request):
     task = asyncio.create_task(run())
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
-    return {"started": True}
+    return {"started": True, "chooser": chooser}
