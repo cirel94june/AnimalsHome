@@ -1024,11 +1024,11 @@ async def _wechat_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
     await manager.broadcast({"type": "msg_created", "data": msg})
 
 
-async def _hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
+async def _hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None, *, model_context: bool = True):
     """Insert a hug-pillow action notice that remains visible to later models."""
     now = time.time()
     msg_id = f"msg_{time.time_ns()}_hug"
-    order_atts = [{"type": "system_model_context"}]
+    order_atts = [{"type": "system_model_context"}] if model_context else []
     if after_msg_id:
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
     att_json = json.dumps(order_atts, ensure_ascii=False)
@@ -1047,6 +1047,22 @@ async def _hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None)
         "attachments": order_atts,
     }
     await manager.broadcast({"type": "msg_created", "data": msg})
+
+
+async def _private_action_notice(conv_id: str, msg_id: str, action: str) -> None:
+    """User-visible status only; a failed status must not cancel the existing action."""
+    try:
+        name = load_worldbook().get("ai_name") or "小克"
+        icon, label = {
+            "selfie": ("📸", "在拍照……"),
+            "draw": ("🎨", "在画图……"),
+            "cam": ("📷", "正在查看监控……"),
+            "activity": ("📊", "正在查看用户动态……"),
+            "poi": ("📍", "正在搜索附近……"),
+        }[action]
+        await _hug_pillow_sys_msg(conv_id, f"{icon} {name}{label}", after_msg_id=msg_id, model_context=False)
+    except Exception as error:
+        print(f"[ActionNotice] status unavailable: {type(error).__name__}")
 
 
 async def _process_private_wechat_commands(full_text: str, conv_id: str, ai_msg_id: str) -> str:
@@ -1988,12 +2004,14 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
 
             if cam_triggered:
+                await _private_action_notice(conv_id, ai_msg_id, "cam")
                 cam_data = {'type': 'cam_check', 'conv_id': conv_id, 'model_key': model_key, 'msg_id': ai_msg_id}
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
                 spawn_generation_task(_delayed_cam_check(conv_id, model_key))
 
             if poi_matches:
+                await _private_action_notice(conv_id, ai_msg_id, "poi")
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
@@ -2013,6 +2031,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches))
 
             if activity_n > 0:
+                await _private_action_notice(conv_id, ai_msg_id, "activity")
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
@@ -2031,6 +2050,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 await _music_sys_msg(conv_id, music_cards, account_generation=music_generation)
 
             if image_gen_prompt:
+                await _private_action_notice(conv_id, ai_msg_id, "selfie" if image_gen_is_selfie else "draw")
                 ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
                 await _q.put(ig_data)
                 await manager.broadcast({"type": "image_gen_start", "data": ig_data})
@@ -2741,6 +2761,7 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
             if cam_triggered:
+                await _private_action_notice(conv_id, ai_msg_id, "cam")
                 cam_data = {'type': 'cam_check', 'conv_id': conv_id, 'model_key': model_key, 'msg_id': ai_msg_id}
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
@@ -2748,6 +2769,7 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
             if poi_matches:
+                await _private_action_notice(conv_id, ai_msg_id, "poi")
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
@@ -2768,6 +2790,7 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
             if activity_n > 0:
+                await _private_action_notice(conv_id, ai_msg_id, "activity")
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
@@ -2788,6 +2811,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                 await _music_sys_msg(conv_id, music_cards, account_generation=music_generation)
 
             if image_gen_prompt:
+                await _private_action_notice(conv_id, ai_msg_id, "selfie" if image_gen_is_selfie else "draw")
                 ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
                 await _q.put(ig_data)
                 await manager.broadcast({"type": "image_gen_start", "data": ig_data})
@@ -4394,6 +4418,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
             if cam_triggered:
+                await _private_action_notice(conv_id, ai_msg_id, "cam")
                 cam_data = {'type': 'cam_check', 'conv_id': conv_id, 'model_key': model_key, 'msg_id': ai_msg_id}
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
@@ -4401,6 +4426,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
             if poi_matches:
+                await _private_action_notice(conv_id, ai_msg_id, "poi")
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
@@ -4421,6 +4447,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
             if activity_n > 0:
+                await _private_action_notice(conv_id, ai_msg_id, "activity")
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
@@ -4441,6 +4468,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 await _music_sys_msg(conv_id, music_cards, account_generation=music_generation)
 
             if image_gen_prompt:
+                await _private_action_notice(conv_id, ai_msg_id, "selfie" if image_gen_is_selfie else "draw")
                 ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
                 await _q.put(ig_data)
                 await manager.broadcast({"type": "image_gen_start", "data": ig_data})

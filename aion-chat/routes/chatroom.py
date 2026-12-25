@@ -525,11 +525,11 @@ def _process_voice_attachments(history: list):
 #  群聊工具指令处理
 # ══════════════════════════════════════════════════
 
-async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue, after_msg_id: str = None):
+async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue, after_msg_id: str = None, *, model_context: bool = True):
     """在聊天室中插入系统消息气泡"""
     now = time.time()
     msg_id = f"cm_{time.time_ns()}_sys"
-    order_atts = [{"type": "system_model_context"}]
+    order_atts = [{"type": "system_model_context"}] if model_context else []
     if after_msg_id:
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
     att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
@@ -544,6 +544,14 @@ async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue, after_ms
         await _q.put({"type": "system_msg", "message": msg})
     await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": msg})
     return msg
+
+
+async def _chatroom_action_notice(room_id: str, text: str, queue: asyncio.Queue, msg_id: str) -> None:
+    """Display only, without changing action gating or model context."""
+    try:
+        await _chatroom_sys_msg(room_id, text, queue, after_msg_id=msg_id, model_context=False)
+    except Exception as error:
+        print(f"[ActionNotice] status unavailable: {type(error).__name__}")
 
 
 async def _append_system_message_attachment(
@@ -1213,6 +1221,7 @@ async def _process_chatroom_commands(
     if poi_matches:
         full_text = POI_SEARCH_PATTERN.sub("", full_text)
         triggered["poi"] = poi_matches
+        await _chatroom_action_notice(room_id, f"📍 {who_label}正在搜索附近……", _q, msg_id)
 
     # ── 玩具 ──
     from svakom_ai import process_commands as process_svakom_commands
@@ -1274,6 +1283,9 @@ async def _process_chatroom_commands(
     elif draw_match:
         triggered["image_gen"] = {"prompt": draw_match.group(1).strip(), "is_selfie": False}
         full_text = DRAW_CMD_PATTERN.sub("", full_text)
+    if triggered.get("image_gen"):
+        await _chatroom_action_notice(
+            room_id, f"📸 {who_label}在拍照……" if selfie_match else f"🎨 {who_label}在画图……", _q, msg_id)
 
     # ── 视频通话 ──
     song_match = SONG_CMD_PATTERN.search(full_text)
