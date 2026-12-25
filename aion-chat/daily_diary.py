@@ -164,7 +164,7 @@ async def _materials(actor, now, user_name):
     moment_text = "\n".join(f"[{stamp(t)}] {_actor_label(a)}：{clip(c,160)}" for t,a,c in reversed(moments))
     hub = ""
     try:
-        data = await fetch_day(actor,day)
+        data = await fetch_day(actor,day,public_diary_excerpts=True)
         if data:
             hub = format_day(data,day,user_name)[:5000]
     except Exception:
