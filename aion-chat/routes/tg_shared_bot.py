@@ -362,9 +362,18 @@ def _draw_jpeg(relative,actor):
         raise ValueError("draw_too_large")
     return data
 
-def _draw_public_prompt(owner_text):
-    # In a public chat never turn the animal's private memories or private
-    # reference photographs into an image. Use only the owner's public text.
+def _draw_public_prompt(owner_text, public_prompt):
+    # Only the trusted TG public-only drawing turn may provide this hidden
+    # brief. Do not accept an older mixed-context action or private photos.
+    marker="public-only|"
+    if not public_prompt.startswith(marker):
+        raise HTTPException(400,"public_draw_brief_required")
+    brief=public_prompt[len(marker):].strip()
+    if not 4<=len(brief)<=1500:
+        raise HTTPException(400,"public_draw_brief_required")
+    brief=re.sub(r"^\s*(?:code|代码|banana|gemini|openai)\s*[|｜]\s*","",brief,flags=re.I).strip()
+    if not brief:
+        raise HTTPException(400,"public_draw_brief_required")
     prefix=""
     if re.search(r"代码(?:画|插画)|\bcode\b",owner_text,re.I):
         prefix="code|"
@@ -372,7 +381,7 @@ def _draw_public_prompt(owner_text):
         prefix="banana|"
     elif re.search(r"\bopenai\b|gpt.image",owner_text,re.I):
         prefix="openai|"
-    return prefix+owner_text.strip()
+    return prefix+"主人公开画图要求："+owner_text.strip()+"\n动物根据当前公开群聊写出的详细视觉构图："+brief+"\n按构图绘画，不要把聊天文字、@用户名或指令画进图中，除非主人明确要求图中文字。"
 
 async def _run_tg_draw(actor,request_id,prompt,is_selfie):
     import asyncio
@@ -431,7 +440,7 @@ async def draw_start(request:Request):
     if data["chat_kind"]=="big_group":
         if not explicit_owner_draw(data["owner_text"]):
             raise HTTPException(403,"owner_draw_request_required")
-        prompt=_draw_public_prompt(data["owner_text"])
+        prompt=_draw_public_prompt(data["owner_text"],prompt)
         is_selfie=False  # public drawing must not read private selfie reference
     elif data["owner_text"]:
         raise HTTPException(400,"invalid_payload")
