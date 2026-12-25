@@ -1074,6 +1074,7 @@ async def _send_owner_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
         "chat_type": "private" if row["chat_type"] == "private" else "private_group",
         "chat_id": row["chat_id"],
         "event_id": row["event_id"],
+        "message_timestamp": row["created_at"],
         "sender_type": "owner",
     }
     return await _post_capture_rest(cfg, base, headers, body, receipt=receipt)
@@ -1260,6 +1261,7 @@ async def _send_capture(cfg: dict[str, Any], row: sqlite3.Row, *,
     arguments["chat_type"] = "private" if row["chat_type"] == "private" else "private_group"
     if row["event_id"]:
         arguments["event_id"] = row["event_id"]  # 重复提交时 Hub 回 {"status": "duplicate"}，同样算送达
+        arguments["message_timestamp"] = row["created_at"]
     if row["chat_id"]:
         arguments["chat_id"] = row["chat_id"]  # 群里几位 AI 的回合进同一个缓冲区，只提取一次（Hub #131）
     sent: list = []
