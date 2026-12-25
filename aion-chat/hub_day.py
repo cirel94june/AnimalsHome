@@ -164,7 +164,7 @@ def format_day(day: dict[str, Any], date: str, user_name: str) -> str:
         "大群里有" + user_name + "的朋友和朋友的 AI：他们说的话、好玩的事都可以写进日记和朋友圈，写清是谁；群友的事不要写成是" + user_name + "的。",
     ]
     if public_lines:
-        parts.append("今天的TG公开大群实录片段（经过限量抽样，不是摘要；只回顾实际发生的事，别把群友说的话当成主人说的）：")
+        parts.append("今天TG大群中主人亲自参与或有明确回复关系的实录片段（少量抽样，不是摘要；群友的话不能归成主人的话）：")
         # Independently keep morning, afternoon and evening rather than
         # letting a long Home summary crowd out the whole public group.
         if len(public_lines)>8:
