@@ -1160,6 +1160,87 @@ function normalizeRoutesForUi(routes, collapsedState) {
 }
 
 var customRoutesRev = 0;  // 中转站列表的版本号：在别处改过时服务器会拒绝这次整份保存
+var savedCustomRoutes = []; // Last server-confirmed snapshot, separate from other unsaved form edits.
+var endpointMigrationBusy = false;
+function copyRouteSnapshot(routes) {
+  return JSON.parse(JSON.stringify(routes || []));
+}
+function isSavedEndpoint(route) {
+  return savedCustomRoutes.some(r => r.id === route.id && customEndpointKey(r) === customEndpointKey(route));
+}
+function planSavedEndpointMigration(old, next) {
+  const url = new URL(next);
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.hash || url.search || (url.port && url.port !== "443"))
+    throw Error("请输入供应商官方 HTTPS API 地址，不能含账号、查询参数或片段。");
+  const routes = copyRouteSnapshot(savedCustomRoutes);
+  const ids = new Set();
+  for (const route of routes) {
+    if (customEndpointKey(route) !== old) continue;
+    if (!route.id || ids.has(route.id)) throw Error("分组标识异常，请刷新设置。");
+    ids.add(route.id);
+    route.base_url = next;
+    for (const m of route.models || []) if (m && typeof m === "object") delete m.protocol_verified;
+  }
+  if (!ids.size) throw Error("原地址已改变，请刷新设置。");
+  return {routes, ids};
+}
+async function saveEndpointMigration(old, next) {
+  if (endpointMigrationBusy) throw Error("地址正在保存，请稍等。");
+  next = String(next || "").trim().replace(/\/+$/, "");
+  if (old === next) throw Error("新旧地址一样，不需要修改。");
+  const {routes, ids} = planSavedEndpointMigration(old,next);
+  endpointMigrationBusy = true;
+  try {
+    // Submit only the confirmed, saved relay snapshot. Other unsaved settings
+    // and model/key edits are not part of an address migration.
+    const result = await api("PUT","/api/settings",{custom_model_routes:routes,custom_routes_rev:customRoutesRev});
+    if (!result || result.ok !== true || typeof result.custom_routes_rev !== "number")
+      throw Error("保存结果未确认，请刷新页面核对，不要重复提交。");
+    customRoutesRev = result.custom_routes_rev;
+    savedCustomRoutes = copyRouteSnapshot(routes);
+    customModelRoutes.forEach((r,i)=>{
+      if (ids.has(r.id) && customEndpointKey(r)===old) updateCustomRoute(i,"base_url",next);
+    });
+    rememberProtocolProbeRoutes(savedCustomRoutes);
+    renderCustomRoutes(new URL(next).origin);
+    renderImageRouteOptions();
+    return ids.size;
+  } finally {
+    endpointMigrationBusy = false;
+  }
+}
+function openSavedEndpointMigration(routeIndex) {
+  const source=customModelRoutes[routeIndex];
+  if (!source || !isSavedEndpoint(source) || endpointMigrationBusy) return;
+  const old=customEndpointKey(source);
+  const count=savedCustomRoutes.filter(r=>customEndpointKey(r)===old).length;
+  const mask=document.createElement("div");
+  mask.className="model-picker-mask";
+  mask.innerHTML='<div class="model-picker" role="dialog" aria-modal="true" aria-label="更换 API 地址">'+
+    '<h3>更换 API 地址（保留 Key）</h3>'+
+    '<div class="hint">原地址：<strong class="migration-old"></strong></div>'+
+    '<label class="route-field"><span>同一供应商的新 HTTPS 地址</span><input class="form-input mono-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1"></label>'+
+    '<p class="hint">仅迁移此地址下已保存的分组，各自原 Key、模型、名称不变。保存后新地址会收到这些 Key；请确认是同一供应商。旧协议检测失效，TG 共享需重新授权。其他未保存编辑不会一并提交。</p>'+
+    '<div class="migration-status hint" role="status"></div>'+
+    '<div class="model-picker-foot"><button type="button" class="ghost-btn migration-cancel">取消</button><button type="button" class="ghost-btn migration-save">确认并保存地址</button></div></div>';
+  document.body.appendChild(mask);
+  mask.querySelector(".migration-old").textContent=old+"（"+count+" 个分组）";
+  const input=mask.querySelector("input"), cancel=mask.querySelector(".migration-cancel"), submit=mask.querySelector(".migration-save"), status=mask.querySelector(".migration-status");
+  input.value=old;
+  cancel.onclick=()=>{if(!endpointMigrationBusy)mask.remove()};
+  submit.onclick=async()=>{
+    if(endpointMigrationBusy)return;
+    submit.disabled=cancel.disabled=input.disabled=true; status.textContent="正在保存地址…";
+    try {
+      const n=await saveEndpointMigration(old,input.value);
+      mask.remove();showToast("✅ 地址已保存，"+n+" 个分组保留原 Key");
+    } catch (e) {
+      status.textContent=e.message || "保存失败，请刷新后核对。";
+      submit.disabled=cancel.disabled=input.disabled=false;
+    }
+  };
+  input.focus();
+}
 
 // Friendly labels are display-only; unknown providers keep their exact host.
 const customProviderLabels = {"api.dzzi.ai": "大肘子", "api.jiushi.xin": "玖时", "api.ebutterfly.cc": "电子蝴蝶", "open.selart.cc": "赛艺", "modelrouter.fun": "Model Proxy（原cc-coding）", "xn--vduyey89e.com": "空悲切", "api2.ekan8.com": "Ekan8", "az.zlapi.pro": "宅恋", "linkapi.ai": "Link", "api.tuturu.dev": "tuturu", "codeflow.sh": "Codeflow", "codeflow.asia": "Codeflow", "4router.net": "4router", "api.55.al": "55", "api.jumengai.net": "聚梦", "cn.jixiangai.xyz": "即享", "xingya.site": "星芽", "api1.apistar.com.cn": "星辰", "www.micuapi.ai": "米醋", "timicc.com": "TIMI", "switchbase.vip": "Switchbase", "api.shuaiapi.com": "帅API"};
@@ -1438,7 +1519,8 @@ function renderCustomRoutes(forceOpen) {
         const first=indices[0];
         return '<section class="provider-endpoint"><div class="provider-endpoint-head"><label class="route-field"><span>'+
           (endpoints.length>1?'API 地址 '+(i+1):'API 地址（此处统一管理）')+'</span>'+
-          '<input class="form-input mono-input provider-address" type="url" aria-label="API 地址" value="'+escAttr(address)+'" placeholder="https://example.com/v1" onchange="applyCustomEndpoint('+first+', this)"></label>'+
+          '<input class="form-input mono-input provider-address" type="url" aria-label="API 地址" value="'+escAttr(address)+'" placeholder="https://example.com/v1" '+(isSavedEndpoint(customModelRoutes[first])?'readonly':'onchange="applyCustomEndpoint('+first+', this)"')+'></label>'+
+          (isSavedEndpoint(customModelRoutes[first])?'<button class="ghost-btn" type="button" onclick="openSavedEndpointMigration('+first+')">换地址（保留 Key）</button>':'')+
           (address?'<button class="ghost-btn provider-add-group" type="button" onclick="addCustomGroup('+first+')">＋ 新增分组</button>':'')+
           '</div><div class="provider-endpoint-groups">'+indices.map(i=>cards[i]).join("")+'</div></section>';
       }).join("")+'</div></details>';
@@ -1477,9 +1559,9 @@ function protocolVerifiedLabel(model) {
     (v.cache ? " · 写缓存 " + count(v.cache.first_write) + " / 读缓存 " + count(v.cache.second_read) : "");
 }
 
-function rememberProtocolProbeRoutes() {
+function rememberProtocolProbeRoutes(routes=customModelRoutes) {
   protocolSavedModels = new Map();
-  for (const r of customModelRoutes) for (const m of r.models || []) {
+  for (const r of routes) for (const m of r.models || []) {
     protocolSavedModels.set(JSON.stringify([r.id,m.key]), {
       url:(r.base_url||"").trim().replace(/\/+$/,""), key:(r.api_key||"").trim(),
       model:(m.model||"").trim(), vision:m.vision!==false, ttl:r.cache_ttl||"1h"
@@ -2054,6 +2136,7 @@ function updateAsrProviderUi(usePreset) {
   $("luckinLatitudeInput").value = s.luckin_default_latitude || "";
   $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
+  savedCustomRoutes = copyRouteSnapshot(s.custom_model_routes || []);
   customRoutesRev = s.custom_routes_rev || 0;
   rememberProtocolProbeRoutes();
   renderCustomRoutes();
@@ -2087,6 +2170,7 @@ async function loadElevenVoices() {
 }
 
 async function saveSettings() {
+  if (endpointMigrationBusy) { showToast("正在保存中转站地址，请稍等"); return; }
   var asrConfig = {
     asr_provider: $("asrProviderInput").value,
     asr_base_url: $("asrBaseUrlInput").value.trim(),
@@ -2183,7 +2267,8 @@ async function saveSettings() {
     return;
   }
   if (saved && typeof saved.custom_routes_rev === "number") customRoutesRev = saved.custom_routes_rev;
-  customModelRoutes = normalizeRoutesForUi(saved?.custom_model_routes || customRoutes, collapsedState);
+  savedCustomRoutes = copyRouteSnapshot(saved?.custom_model_routes || customRoutes);
+  customModelRoutes = normalizeRoutesForUi(savedCustomRoutes, collapsedState);
   rememberProtocolProbeRoutes();
   renderCustomRoutes();
   renderImageRouteOptions();
