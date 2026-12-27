@@ -155,7 +155,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       '<div class="wrow" style="margin-top:12px"><span>TA 自己的模型</span>' +
       '<span class="seg"><button type="button" id="f-mode-pick">选中转站</button><button type="button" id="f-mode-own">单独填</button></span></div>' +
       '<div id="f-pick">' +
-      '<label class="field">中转站<select id="f-route"></select></label>' +
+      '<label class="field">供应商 / 分组<select id="f-route"></select></label>' +
       '<label class="field">模型<select id="f-model"></select></label>' +
       '<div id="f-more" class="pick-list" style="display:none"><input type="search" id="f-more-q" placeholder="搜索模型，例如 opus / gemini">' +
       '<div id="f-more-list"></div></div>' +
@@ -230,25 +230,36 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
         .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || r.status); return j; }); });
     }
     function opt(sel, value, text) { var o = document.createElement('option'); o.value = value; o.textContent = text; sel.appendChild(o); return o; }
+    // Supplier is derived from the saved address's public hostname, not a key or the model's protocol.
+    var supplierLabels = {"api.dzzi.ai":"大肘子","api.jiushi.xin":"玖时","api.ebutterfly.cc":"电子蝴蝶","open.selart.cc":"赛艺","modelrouter.fun":"Model Proxy（原cc-coding）","xn--vduyey89e.com":"空悲切","api2.ekan8.com":"Ekan8","az.zlapi.pro":"宅恋","linkapi.ai":"Link","api.tuturu.dev":"tuturu","codeflow.sh":"Codeflow","4router.net":"4router","api.55.al":"55","api.jumengai.net":"聚梦","cn.jixiangai.xyz":"即享","xingya.site":"星芽","api1.apistar.com.cn":"星辰","www.micuapi.ai":"米醋","timicc.com":"TIMI","switchbase.vip":"Switchbase","api.shuaiapi.com":"帅API","codeflow.asia":"Codeflow"};
+    function routeLabel(m) {
+      var name = m.route_name || '未命名分组';
+      if (!m.route_id) return '内置 / 其他';
+      var host = String(m.route_host || '').trim();
+      if (!host) return name;
+      var supplier = Object.prototype.hasOwnProperty.call(supplierLabels, host.toLowerCase())
+        ? supplierLabels[host.toLowerCase()] : host;
+      return (supplier === host ? host : supplier + '（' + host + '）') + ' · ' + name;
+    }
     function routeOf(m) { return m.route_id || '__builtin'; }
     function routes() {
-      var seen = {}, list = [];
+      var seen = Object.create(null), list = [];
       models.forEach(function (m) {
         var id = routeOf(m);
         if (id.indexOf('seat_') === 0 && id !== 'seat_' + a.id) return;  // 别的 AI 单独填的线路不给这位选
-        if (!seen[id]) { seen[id] = true; list.push({ id: id, name: m.route_id ? (m.route_name || '中转站') : '内置 / 其他' }); }
+        if (!seen[id]) { seen[id] = true; list.push({ id: id, name: routeLabel(m) }); }
       });
       // 自己的中转站排前面，内置的放最后
       return list.filter(function (r) { return r.id !== '__builtin'; }).concat(list.filter(function (r) { return r.id === '__builtin'; }));
     }
     function fillBackground(current) {
-      var sel = $('#f-bg'), groups = {};
+      var sel = $('#f-bg'), groups = Object.create(null);
       sel.innerHTML = ''; opt(sel, '', '和上面一样');
       var list = models.slice(), keys = models.map(function (m) { return m.key; });
       if (current && keys.indexOf(current) < 0) list.unshift({ key: current, route_name: '当前可选列表未返回' });
       list.forEach(function (m) {
-        var g = m.route_name || '内置', grp = groups[g];
-        if (!grp) { grp = groups[g] = document.createElement('optgroup'); grp.label = g; sel.appendChild(grp); }
+        var g = m.route_id || (m.route_name ? '__current_missing' : '__builtin'), grp = groups[g];
+        if (!grp) { grp = groups[g] = document.createElement('optgroup'); grp.label = m.route_id ? routeLabel(m) : (m.route_name || '内置'); sel.appendChild(grp); }
         opt(grp, m.key, m.key);
       });
       sel.value = current || '';

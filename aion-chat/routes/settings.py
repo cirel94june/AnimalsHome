@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, FileResponse
 from pydantic import BaseModel, Field
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -27,6 +28,19 @@ router = APIRouter()
 RELAY_MODEL_PROVIDERS = {"aipro", "custom_openai"}
 
 # ── 模型列表 ──────────────────────────────────────
+def _model_route_host(cfg: dict) -> str:
+    """Only expose the supplier hostname of ordinary shared model groups."""
+    route_id = str(cfg.get("route_id") or "")
+    if not route_id or route_id.startswith(SEAT_ROUTE_PREFIX) or cfg.get("provider") != "custom_openai":
+        return ""
+    try:
+        parts = urlsplit(str(cfg.get("base_url") or ""))
+        if parts.scheme in ("http", "https") and parts.username is None and parts.password is None:
+            return parts.hostname or ""
+    except ValueError:
+        pass
+    return ""
+
 @router.get("/api/models")
 async def list_models():
     try:
@@ -54,6 +68,7 @@ async def list_models():
             "custom": v.get("provider") == "custom_openai",
             "route_name": v.get("route_name", ""),
             "route_id": v.get("route_id", ""),
+            "route_host": _model_route_host(v),
             "model": v.get("model", "") if v.get("provider") == "custom_openai" else "",
             "transport_mode": resolve_model_transport_mode(k),
             "supports_safe_live": model_supports_safe_live(k),

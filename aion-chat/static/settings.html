@@ -1162,7 +1162,7 @@ function normalizeRoutesForUi(routes, collapsedState) {
 var customRoutesRev = 0;  // 中转站列表的版本号：在别处改过时服务器会拒绝这次整份保存
 
 // Friendly labels are display-only; unknown providers keep their exact host.
-const customProviderLabels = {"api.dzzi.ai": "大肘子", "api.jiushi.xin": "玖时", "api.ebutterfly.cc": "电子蝴蝶", "open.selart.cc": "赛艺", "modelrouter.fun": "Model Proxy（原cc-coding）", "xn--vduyey89e.com": "空悲切", "api2.ekan8.com": "Ekan8", "az.zlapi.pro": "宅恋", "linkapi.ai": "Link", "api.tuturu.dev": "tuturu", "codeflow.sh": "Codeflow", "4router.net": "4router", "api.55.al": "55", "api.jumengai.net": "聚梦", "cn.jixiangai.xyz": "即享", "xingya.site": "星芽", "api1.apistar.com.cn": "星辰", "www.micuapi.ai": "米醋", "timicc.com": "TIMI", "switchbase.vip": "Switchbase", "api.shuaiapi.com": "帅API"};
+const customProviderLabels = {"api.dzzi.ai": "大肘子", "api.jiushi.xin": "玖时", "api.ebutterfly.cc": "电子蝴蝶", "open.selart.cc": "赛艺", "modelrouter.fun": "Model Proxy（原cc-coding）", "xn--vduyey89e.com": "空悲切", "api2.ekan8.com": "Ekan8", "az.zlapi.pro": "宅恋", "linkapi.ai": "Link", "api.tuturu.dev": "tuturu", "codeflow.sh": "Codeflow", "codeflow.asia": "Codeflow", "4router.net": "4router", "api.55.al": "55", "api.jumengai.net": "聚梦", "cn.jixiangai.xyz": "即享", "xingya.site": "星芽", "api1.apistar.com.cn": "星辰", "www.micuapi.ai": "米醋", "timicc.com": "TIMI", "switchbase.vip": "Switchbase", "api.shuaiapi.com": "帅API"};
 function customEndpointKey(route) {
   return String(route.base_url || "").trim().replace(/\/+$/, "");
 }
@@ -1242,13 +1242,24 @@ function applyCustomEndpoint(routeIndex, input) {
   const bucket=customProviderBucket(source,routeIndex);
   const indices=customModelRoutes.map((r,i)=>i).filter(i=>
     customProviderBucket(customModelRoutes[i],i).key===bucket.key && customEndpointKey(customModelRoutes[i])===old);
-  // Never move existing credentials to a different origin by editing a shared address.
-  if (bucket.key!==target.origin && indices.some(i=>String(customModelRoutes[i].api_key||"").trim())) {
-    input.value=old;
-    alert("不同站点不能自动沿用旧 Key。请添加新中转站，或先清空此地址下各组的 Key 再修改。");
-    return;
-  }
-  if (old && !window.confirm("将此地址下 "+indices.length+" 个分组的 API 地址改为 "+next+"？仅修改草稿；保存设置后生效，旧协议检测结果将失效。")) {
+  const retainingKeys = bucket.key !== target.origin &&
+    indices.some(i=>String(customModelRoutes[i].api_key||"").trim());
+  if (retainingKeys) {
+    // A domain migration is an explicit owner decision, not an automatic key transfer.
+    // Never retain credentials when moving to plaintext HTTP or a URL carrying extra data.
+    if (target.protocol !== "https:" || target.search) {
+      input.value=old;
+      alert("带旧 Key 换域名只支持不含查询参数的 HTTPS 地址。请先核对供应商的新地址。");
+      return;
+    }
+    const from = bucket.host || "原地址";
+    if (!window.confirm("确认这是同一供应商的官方新地址？\n\n"+from+" → "+target.host+
+      "\n将此地址下 "+indices.length+" 个分组保留各自原 Key，不用重新填写。"+
+      "\n保存设置或主动拉取模型后，新地址会收到这些 Key。若不是同一供应商，请取消。"+
+      "\n此次只改草稿，旧协议检测结果失效。")) {
+      input.value=old; return;
+    }
+  } else if (old && !window.confirm("将此地址下 "+indices.length+" 个分组的 API 地址改为 "+next+"？仅修改草稿；保存设置后生效，旧协议检测结果将失效。")) {
     input.value=old; return;
   }
   indices.forEach(i=>updateCustomRoute(i,"base_url",next));
