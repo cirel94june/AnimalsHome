@@ -11,7 +11,7 @@ from owner_session import Identity, Refused, SessionController, connect_native
 SOCKET = "/run/jasper-agy-agent.sock"
 HOME_UID = 999
 WORKSPACE = Path("/var/lib/jasper-agy/workspace")
-MAX_LINE = 32768
+MAX_LINE = 1024 * 1024
 PROTECTED = (
     "/srv", "/var/lib/hub-fixed-release", "/opt/aionshome", "/opt/memory-hub",
     "/var/lib/aionshome", "/var/lib/animalshome", "/var/lib/memory-hub",
@@ -37,7 +37,7 @@ class LocalAgent:
                     "reset_required": self.controller.failed,
                     "run_device": os.stat("/run").st_dev}
         fields = {"op", "actor", "scope", "origin", "owner_verified"}
-        if set(data) != (fields | {"request_id", "text"} if op == "turn" else fields):
+        if set(data) != (fields | {"request_id", "text"} if op in ("turn", "chat") else fields):
             raise Refused("invalid_request")
         identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"])
         self.controller._auth(identity)
@@ -58,10 +58,10 @@ class LocalAgent:
                 raise Refused("agent_disabled")
             await self.controller.reset(identity)
             return {"state": "enabled", "reset": True}
-        if op == "turn":
+        if op in ("turn", "chat"):
             if not self.active:
                 raise Refused("agent_disabled")
-            return await self.controller.turn(identity, data["request_id"], data["text"])
+            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op=="chat")
         raise Refused("invalid_request")
 
     async def handle(self, reader, writer):
@@ -142,3 +142,4 @@ def main():
 
 if __name__=="__main__":
     main()
+
