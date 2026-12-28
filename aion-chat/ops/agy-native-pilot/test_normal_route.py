@@ -1,9 +1,9 @@
-import sys, types, unittest, importlib.util
+import os, sys, types, unittest, importlib.util
 from pathlib import Path
 from unittest.mock import AsyncMock
 from fastapi import FastAPI, HTTPException
 import httpx
-base=Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 and sys.argv[1].startswith('/') else Path(__file__).resolve().parents[2]
+base=Path(os.environ.get('AGY_HOME_CANDIDATE_DIR',str(Path(__file__).resolve().parents[2]))).resolve()
 sys.path.insert(0,str(base))
 import jasper_agent_client as client
 # Auth stays in real existing gateway; simulate only authenticated identity results.
@@ -46,3 +46,5 @@ class Test(unittest.IsolatedAsyncioTestCase):
         self.mock.assert_not_awaited()
     async def test_debug_home_page_cannot_submit_contextual_chat(self):
         r=await self.http.post('/api/jasper-agent',json={'op':'chat','request_id':'a'*32,'text':'normal'},headers={'x-test-owner':'1'});self.assertEqual(r.status_code,400);self.mock.assert_not_awaited()
+
+if __name__=='__main__': unittest.main()
