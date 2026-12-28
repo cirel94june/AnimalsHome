@@ -11,22 +11,22 @@ from request_limits import read_body_limited
 router=APIRouter()
 PAGE=Path(__file__).resolve().parents[1]/"static"/"jasper-agent.html"
 HEADERS={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"}
-OPS={"status","enable","disable","reset","turn"}
+OPS={"status","enable","disable","reset","turn","chat"}
 
 async def body(request):
     if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
         raise HTTPException(400,"invalid_payload")
     try:
-        d=json.loads(await read_body_limited(request,32768))
+        d=json.loads(await read_body_limited(request,1024 * 1024))
     except (ValueError,UnicodeError):
         raise HTTPException(400,"invalid_payload") from None
     if not isinstance(d,dict) or not isinstance(d.get("op"),str) or d["op"] not in OPS:
         raise HTTPException(400,"invalid_payload")
     return d
 
-def prompt_text(s):
+def prompt_text(s, *, contextual=False):
     try:
-        valid=isinstance(s,str) and bool(s.strip()) and len(s.encode("utf-8"))<=16384
+        valid=isinstance(s,str) and bool(s.strip()) and len(s.encode("utf-8"))<=(131072 if contextual else 16384)
     except UnicodeError:
         valid=False
     if not valid:
@@ -54,6 +54,8 @@ async def home(request:Request):
     await _owner(request,write=True)
     d=await body(request)
     op=d["op"]
+    if op=="chat":
+        raise HTTPException(400,"normal_chat_only")
     if set(d)!=({"op","request_id","text"} if op=="turn" else {"op"}):
         raise HTTPException(400,"invalid_payload")
     if op=="turn":
@@ -72,11 +74,12 @@ async def telegram(request:Request):
     d=await body(request)
     op=d["op"]
     fields={"op","chat_kind","chat_id","sender_id","message_id"}
-    if set(d)!=(fields|{"text"} if op=="turn" else fields):
+    if set(d)!=(fields|{"text"} if op in ("turn","chat") else fields):
         raise HTTPException(400,"invalid_payload")
     if d["chat_kind"]!="private":
         raise HTTPException(403,"owner_private_required")
     _check_scope(d)
-    if op=="turn":
-        return await dispatch(op,"tg",d["message_id"],prompt_text(d["text"]))
+    if op in ("turn","chat"):
+        return await dispatch(op,"tg",d["message_id"],prompt_text(d["text"],contextual=op=="chat"))
     return await dispatch(op,"tg")
+
