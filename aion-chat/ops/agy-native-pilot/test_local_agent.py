@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from owner_session import SessionController
-from local_agent import LocalAgent
+from local_agent import LocalAgent, MAX_LINE
 from test_owner_session import Fake
 
 class LocalTest(unittest.IsolatedAsyncioTestCase):
@@ -18,7 +18,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.ctl=SessionController(self.path/"claims.sqlite",connect,self.path)
         self.api=LocalAgent(self.ctl,peer_uid=os.getuid())
         self.socket=self.path/"test.sock"
-        self.server=await asyncio.start_unix_server(self.api.handle,path=str(self.socket))
+        self.server=await asyncio.start_unix_server(self.api.handle,path=str(self.socket),limit=MAX_LINE)
     async def asyncTearDown(self):
         self.server.close(); await self.server.wait_closed()
         await self.ctl.close(); self.temp.cleanup()
@@ -53,3 +53,16 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.agents),0)
 
 if __name__=="__main__": unittest.main()
+
+
+class ContextualTest(LocalTest):
+    async def test_native_context_bounded_and_manual_limit_preserved(self):
+        await self.request(self.req("enable")); large="记忆"*10000
+        self.assertEqual((await self.request(self.req("turn",request_id="large",text=large)))["error"],"invalid_turn")
+        self.assertEqual((await self.request(self.req("chat",request_id="large",text=large)))["text"],"ok")
+        self.assertEqual(self.agents[0].calls,[large])
+        self.assertEqual((await self.request(self.req("chat",request_id="large",text=large)))["error"],"already_claimed")
+        self.assertEqual((await self.request(self.req("chat",request_id="too-big",text="x"*131073)))["error"],"invalid_turn")
+    async def test_contextual_owner_only(self):
+        await self.request(self.req("enable")); d=self.req("chat",request_id="1",text="private")
+        d["scope"]="big_group";self.assertEqual((await self.request(d))["error"],"owner_private_jasper_only")
