@@ -392,8 +392,6 @@ from routes.tg_shared_owner import router as tg_shared_owner_router
 app.include_router(tg_shared_owner_router)
 from routes.tg_shared_bot import router as tg_shared_bot_router
 app.include_router(tg_shared_bot_router)
-from routes.jasper_agent import router as jasper_agent_router
-app.include_router(jasper_agent_router)
 app.include_router(memories.router)
 app.include_router(memory_library.router)
 app.include_router(user_profile.router)
