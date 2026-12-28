@@ -80,3 +80,108 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
                 await c.request("turn",request_id="a",text="hello")
 
 if __name__=="__main__":unittest.main()
+
+
+class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_authorization_room_and_scope(self):
+        import ast
+        from unittest.mock import Mock
+        import jasper_agent_client as native
+        cfg=types.ModuleType("config");cfg.SETTINGS={native.HOME_ROUTE_KEY:True};cfg.save_settings=Mock()
+        owner=types.ModuleType("routes.tg_shared_owner");owner._owner=AsyncMock()
+        row=("group","")
+        class DB:
+            async def __aenter__(self):return self
+            async def __aexit__(self,*args):pass
+            async def execute(self,*args):return self
+            async def fetchone(self):return row
+        source=ast.parse((Path(__file__).parent/"routes/chatroom.py").read_text())
+        node=next(n for n in source.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="_native_home_authorize")
+        g={"get_db":DB};exec(compile(ast.Module(body=[node],type_ignores=[]),"auth","exec"),g)
+        authorize=g[node.name]
+        with patch.dict(sys.modules,{"config":cfg,"routes.tg_shared_owner":owner}):
+            self.assertTrue(await authorize(object(),"family"))
+            with self.assertRaises(HTTPException):await authorize(None,"family")
+            self.assertFalse(await authorize(object(),"billiards_test"))
+            self.assertFalse(await authorize(object(),"family",target="ai4"))
+            row=("seat_1v1","ai3")
+            self.assertTrue(await authorize(object(),"private"))
+            with self.assertRaises(HTTPException):await authorize(object(),"private",attachments=[{}])
+            row=("seat_1v1","ai4");self.assertFalse(await authorize(object(),"other"))
+            cfg.SETTINGS[native.HOME_ROUTE_KEY]=False;self.assertFalse(await authorize(None,"family"))
+
+    async def test_group_native_prompt_and_wire(self):
+        import hashlib
+        import jasper_agent_client as native
+        with tempfile.TemporaryDirectory() as d:
+            path=str(Path(d)/"sock");received=[]
+            async def handle(r,w):
+                received.append(json.loads(await r.readline()))
+                w.write(b'{"ok":true,"text":"ok","stopReason":"end_turn"}\n');await w.drain();w.close();await w.wait_closed()
+            server=await asyncio.start_unix_server(handle,path=path)
+            try:
+                with patch.object(native,"SOCKET",path),patch.object(native,"home_selected",return_value=True):
+                    answer,receipts=await native.home_chat([{"role":"user","content":"test"}],"id",family_room="family")
+                    self.assertEqual(answer,"ok");self.assertEqual(receipts,[])
+                    self.assertEqual(received[0]["scope"],"home_family")
+                    self.assertEqual(received[0]["room_key"],hashlib.sha256(b"family").hexdigest())
+                    self.assertIn("当前场景：Home 家庭群",received[0]["text"])
+                    with self.assertRaises(ValueError):await native.request("chat",origin="tg",text="test",request_id="x",family_room="family")
+            finally:server.close();await server.wait_closed()
+
+    async def test_group_orchestration_owner_once_and_background_normal(self):
+        import ast,time,random
+        from unittest.mock import Mock
+        import group_mentions
+        source=ast.parse((Path(__file__).parent/"routes/chatroom.py").read_text())
+        node=next(n for n in source.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="_generate_group_replies")
+        room={"type":"group"};msgs=[{"id":"m1","sender":"user","content":"hello","room_id":"family"}]
+        seat=AsyncMock()
+        async def latest(room,actor,started):return "@dog" if actor in ("aion","connor") else ""
+        def mentions(text,members):
+            return [key for key,token in [("ai3","@dog"),("aion","@fox")] if key in members and token in text]
+        async def load(*args):return room,msgs
+        g=dict(group_prompt_rows=lambda rows,room:rows,memory_hub_bridge=Mock(),load_chatroom_config=lambda:{"reply_order":"aion"},
+               get_chatroom_names=lambda:("owner","fox","bird"),_seat_name_map=lambda:{"ai3":"dog"},
+               instant_digest=AsyncMock(return_value={}),_group_seat_members=lambda **kw:["ai3"], group_mentions=group_mentions,time=time,random=random,
+               _load_room_and_messages=load,_reply_aion=AsyncMock(),_reply_connor=AsyncMock(),
+               _generate_seat_reply=seat,_latest_text_from=latest,_is_ai_sender=lambda x:x!="user")
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"group","exec"),g)
+        fn=g[node.name]
+        with patch.object(group_mentions,"find_mentions",side_effect=mentions):
+            await fn("family",room,msgs,"a","b",asyncio.Queue(),30,native_home=True,native_turn_id="m1")
+            self.assertEqual(seat.await_count,1);self.assertTrue(seat.await_args.kwargs["native_home"])
+            self.assertEqual(seat.await_args.kwargs["native_turn_id"],"m1")
+            seat.reset_mock();msgs[0]["content"]="@fox"
+            await fn("family",room,msgs,"a","b",asyncio.Queue(),30,native_home=True,native_turn_id="m1")
+            self.assertTrue(seat.await_count>=1)
+            self.assertTrue(all(not call.kwargs["native_home"] for call in seat.await_args_list))
+            seat.reset_mock();msgs[0]["content"]="hello"
+            await fn("family",room,msgs,"a","b",asyncio.Queue(),30)
+            self.assertTrue(all(not call.kwargs["native_home"] for call in seat.await_args_list))
+
+    async def test_group_capture_and_superseded_turn(self):
+        import ast
+        from unittest.mock import Mock
+        import jasper_agent_client as native
+        source=ast.parse((Path(__file__).parent/"routes/chatroom.py").read_text())
+        nodes=[n for n in source.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef)) and n.name in ("_native_jasper_ready","_generate_native_jasper_private")]
+        seat=Mock();seat.actors.get_actor.return_value={"enabled":True};seat.actors.persona_sections.return_value={"identity_core":"persona"}
+        seat.merged_messages=AsyncMock(return_value=[]);seat.build_context=AsyncMock(return_value=[{"role":"user","content":"group"}])
+        hub=Mock();hub.pending_user_turn.side_effect=lambda rows,actor: rows[-1] if rows else None
+        hub.paired_user_message.return_value="user";hub.acknowledge_model_delivery=AsyncMock()
+        save=AsyncMock(return_value={"id":"reply"});fail=AsyncMock()
+        g=dict(seat_chat=seat,memory_hub_bridge=hub,_save_msg=save,_save_chatroom_reply_failure=fail,_visible_chatroom_text=lambda x:x)
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),"reply","exec"),g)
+        fn=g["_generate_native_jasper_private"];msgs=[{"id":"m1","sender":"user","content":"hi","room_id":"family"}]
+        with patch.object(native,"home_chat",AsyncMock(return_value=("answer",[{"delivery_token":"sample"}]))) as call:
+            await fn("family",msgs,asyncio.Queue(),30,"r1",None,group=True,native_turn_id="m1")
+            self.assertEqual(seat.build_context.await_args.kwargs["group"],True)
+            self.assertEqual(seat.merged_messages.await_args.kwargs["group_room_id"],"family")
+            self.assertEqual(call.await_args.kwargs["family_room"],"family")
+            self.assertEqual(hub.schedule_chatroom_capture.call_args.args[3],"group")
+            self.assertEqual(hub.acknowledge_model_delivery.await_count,1)
+            await fn("family",msgs,asyncio.Queue(),30,"r2",None,group=True,native_turn_id="another")
+            self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,1)
+            await fn("family",[dict(msgs[0],attachments=[{}])],asyncio.Queue(),30,"r3",None,group=True,native_turn_id="m1")
+            self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,2)

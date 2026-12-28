@@ -9,12 +9,17 @@ MAX_REPLY=512*1024
 class NativeUnavailable(RuntimeError):
     pass
 
-async def request(op, *, origin="home", request_id=None, text=None):
+async def request(op, *, origin="home", request_id=None, text=None, family_room=None):
     if op not in ALLOWED or origin not in ("home","tg"):
         raise ValueError("invalid native operation")
     data={"op":op}
     if op!="status":
         data.update(actor="jasper",scope="private",origin=origin,owner_verified=True)
+    if family_room is not None:
+        import hashlib
+        if op != "chat" or origin != "home" or not valid_family_room(family_room):
+            raise ValueError("invalid_native_family_scope")
+        data.update(scope="home_family", room_key=hashlib.sha256(family_room.encode("utf-8")).hexdigest())
     if op in ("turn","chat"):
         data.update(request_id=request_id,text=text)
     writer=None
@@ -78,20 +83,25 @@ def set_home_selected(enabled):
             SETTINGS[HOME_ROUTE_KEY] = previous
         raise
 
-async def authorize_home(request, actor, *, attachments=None):
+def valid_family_room(room_id):
+    return isinstance(room_id, str) and 0 < len(room_id) <= 200 and not room_id.startswith("billiards_")
+
+async def authorize_home(request, actor, *, attachments=None, family_room=None):
     """Only an independently authenticated owner may spend the native allowance."""
     if actor != "ai3" or not home_selected():
+        return False
+    if family_room is not None and not valid_family_room(family_room):
         return False
     from fastapi import HTTPException
     from routes.tg_shared_owner import _owner
     if request is None:
         raise HTTPException(403, "请从主人登录的家庭网页发起原生聊天")
     await _owner(request, write=True)
-    if attachments:
+    if attachments and family_room is None:
         raise HTTPException(400, "原生 AGY 私聊目前仅支持文字；图片请明确切回原口粮")
     return True
 
-def home_prompt(messages):
+def home_prompt(messages, *, family_room=None):
     """Render actual text context once, preserving role, no silent truncation."""
     lines, receipts = [], []
     for m in messages:
@@ -112,15 +122,19 @@ def home_prompt(messages):
             if isinstance(expected, str) and expected and expected in content:
                 receipts.append(receipt)
     prompt = "以下是家庭系统提供的狗蛋身份和真实对话背景。按角色自然接最后一轮，仅返回狗蛋的文字回复，不输出工具/动作指令。\n\n" + "\n\n".join(lines)
+    if family_room is not None:
+        if not valid_family_room(family_room):
+            raise NativeUnavailable("native_scope_denied")
+        prompt = "[当前场景：Home 家庭群] 只接当前群的话，不替小猫公开敏感私事，不逐字转述私聊，不使用 @ 指令触发新回复。\n\n" + prompt
     if not lines or len(prompt.encode("utf-8")) > 131072:
         raise NativeUnavailable("原生 AGY 上下文太长，未截断或自动换粮")
     return prompt, receipts
 
-async def home_chat(messages, request_id):
+async def home_chat(messages, request_id, *, family_room=None):
     if not home_selected():
         raise NativeUnavailable("口粮选择刚刚改变，请重新发送")
-    prompt, receipts = home_prompt(messages)
-    result = await request("chat", origin="home", request_id=request_id, text=prompt)
+    prompt, receipts = home_prompt(messages, family_room=family_room)
+    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room)
     if not result.get("ok"):
         raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
     return result["text"], receipts

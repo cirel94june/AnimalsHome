@@ -4627,7 +4627,7 @@ async function triggerReplyOnce(speaker) {
   try {
     const resp = await _crControl.fetch(generation, `${API}/rooms/${currentRoom.id}/reply-once`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'X-AH-Request': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify({
         speaker,
         model: chatroomModel,

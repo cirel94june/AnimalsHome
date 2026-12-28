@@ -3844,7 +3844,7 @@ async def send_message(room_id: str, body: MsgSend, request: Request = None):
     """用户发消息，触发 AI 回复"""
 
     import jasper_agent_client as native_jasper
-    native_home = await native_jasper.authorize_home(request, await _room_seat(room_id), attachments=body.voice_attachments or body.attachments) if native_jasper.home_selected() else False
+    native_home = await _native_home_authorize(request, room_id, attachments=body.voice_attachments or body.attachments) if native_jasper.home_selected() else False
 
     # 保存用户消息（语音消息保存完整附件元数据）
     save_atts = body.voice_attachments if body.voice_attachments else body.attachments
@@ -3948,7 +3948,7 @@ async def send_message(room_id: str, body: MsgSend, request: Request = None):
                 _, fresh = await _load_room_and_messages(room_id)  # 带上汤主刚回的话（不改外层的 room）
                 msgs[:] = fresh or msgs
             if room_type == seat_chat.SEAT_ROOM_TYPE:
-                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, native_home=native_home)
+                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, native_home=native_home, native_turn_id=user_msg.get("id"))
             elif room_type == "connor_1v1":
                 # Connor 单聊：只请求 Connor
                 await _generate_connor_reply(room_id, room, msgs, _q, context_limit,
@@ -3961,7 +3961,7 @@ async def send_message(room_id: str, body: MsgSend, request: Request = None):
                 # 群聊：Aion 和 Connor 都回复
                 await _generate_group_replies(room_id, room, msgs, model_key, connor_model_key, _q, context_limit,
                                               tts_enabled=tts_enabled, tts_aion_voice=tts_aion_voice, tts_connor_voice=tts_connor_voice,
-                                              whisper_mode=whisper_mode)
+                                              whisper_mode=whisper_mode, native_home=native_home, native_turn_id=user_msg.get("id"))
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -3987,7 +3987,7 @@ async def send_message(room_id: str, body: MsgSend, request: Request = None):
 
 @router.post("/rooms/{room_id}/reply-once")
 @cancellable("chatroom", _save_cancelled_reply)
-async def reply_once(room_id: str, body: ReplyOnceTrigger):
+async def reply_once(room_id: str, body: ReplyOnceTrigger, request: Request = None):
     """指定群聊中的某一位 AI 单独回复一次。"""
     room, msgs = await _load_room_and_messages(room_id)
     if not room:
@@ -3996,9 +3996,13 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
         return {"error": "仅群聊支持指定回复"}
 
     speaker = (body.speaker or "").strip().lower()
+    native_home = await _native_home_authorize(request, room_id, target=speaker)
     if speaker in seat_chat.SEAT_ACTORS:  # 手动轮流也能点狗蛋等座位说话（要已经入住、准备好）
         try:
-            seat_chat.check_ready(speaker)
+            if native_home:
+                _native_jasper_ready()
+            else:
+                seat_chat.check_ready(speaker)
         except seat_chat.SeatNotReady as exc:
             return {"error": str(exc)}
     elif speaker not in ("aion", "connor"):
@@ -4015,7 +4019,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
     async def _bg_generate():
         try:
             if speaker in seat_chat.SEAT_ACTORS:
-                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, actor=speaker, group=True)
+                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, actor=speaker, group=True, native_home=native_home)
             elif speaker == "aion":
                 await _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
@@ -4186,7 +4190,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend, request
         if orig["sender"] != "user":
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
-        native_home = await native_jasper.authorize_home(request, await _room_seat(room_id), attachments=json.loads(orig["attachments"] or "[]")) if native_jasper.home_selected() else False
+        native_home = await _native_home_authorize(request, room_id, attachments=json.loads(orig["attachments"] or "[]")) if native_jasper.home_selected() else False
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -4229,7 +4233,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend, request
     async def _bg_generate():
         try:
             if room_type == seat_chat.SEAT_ROOM_TYPE:
-                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, native_home=native_home)
+                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, native_home=native_home, native_turn_id=msg_id)
             elif room_type == "connor_1v1":
                 await _generate_connor_reply(
                     room_id, room, msgs, _q, context_limit,
@@ -4246,7 +4250,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend, request
                     tts_enabled=body.tts_enabled,
                     tts_aion_voice=body.tts_aion_voice,
                     tts_connor_voice=body.tts_connor_voice,
-                    whisper_mode=body.whisper_mode,
+                    whisper_mode=body.whisper_mode, native_home=native_home, native_turn_id=msg_id,
                 )
         except Exception as e:
             import traceback
@@ -4282,7 +4286,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate, request:
         if target["sender"] not in ("aion", "connor", *seat_chat.SEAT_ACTORS):
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
-        native_home = await native_jasper.authorize_home(request, await _room_seat(room_id)) if native_jasper.home_selected() and target['sender']=='ai3' else False
+        native_home = await _native_home_authorize(request, room_id, target=target["sender"]) if native_jasper.home_selected() and target["sender"]=="ai3" else False
         msg_created_at = target["created_at"]
         later_msgs = [target]
         await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
@@ -4854,23 +4858,50 @@ async def _apply_group_likes(text, room_id, speaker, msgs, allowed):
         return group_reactions.extract(text)[0], False
 
 
-async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before):
+async def _native_home_authorize(request, room_id, *, target=None, attachments=None):
+    import jasper_agent_client as native
+    if not native.home_selected() or target not in (None, "ai3"):
+        return False
+    async with get_db() as db:
+        row = await (await db.execute("SELECT type, actor FROM chatroom_rooms WHERE id=?", (room_id,))).fetchone()
+    if not row:
+        return False
+    if row[0] == "seat_1v1" and row[1] == "ai3":
+        return await native.authorize_home(request, "ai3", attachments=attachments)
+    if row[0] == "group" and native.valid_family_room(room_id):
+        return await native.authorize_home(request, "ai3", family_room=room_id)
+    return False
+
+
+def _native_jasper_ready():
+    actor = seat_chat.actors.get_actor("ai3")
+    if not actor or not actor.get("enabled") or not seat_chat.actors.persona_sections("ai3").get("identity_core"):
+        raise seat_chat.SeatNotReady("狗蛋未启用或缺少人设")
+    return actor
+
+
+async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before, *, group=False, native_turn_id=None):
     import jasper_agent_client as native
     actor_id = "ai3"
     await _q.put({"type":"seat_start", "id":msg_id, "actor":actor_id})
     try:
-        actor = seat_chat.actors.get_actor(actor_id)
-        if not actor or not actor.get("enabled") or not seat_chat.actors.persona_sections(actor_id).get("identity_core"):
-            raise native.NativeUnavailable("狗蛋未启用或缺少人设")
+        _native_jasper_ready()
+        if group and not native.valid_family_room(room_id):
+            raise native.NativeUnavailable("native_scope_denied")
+        pending = memory_hub_bridge.pending_user_turn(msgs, actor_id)
+        if native_turn_id is not None and (not pending or str(pending.get("id")) != str(native_turn_id)):
+            raise native.NativeUnavailable("这句已被其他消息更新或已经回复，未再次使用 AGY")
+        if pending and pending.get("attachments"):
+            raise native.NativeUnavailable("AGY 当前仅支持文字，未自动换粮")
         try:
-            merged = await seat_chat.merged_messages(actor_id, context_limit, **({"history_before":history_before} if history_before is not None else {}))
+            merged = await seat_chat.merged_messages(actor_id, context_limit, **({"group_room_id": room_id} if group else {}), **({"history_before":history_before} if history_before is not None else {}))
         except Exception:
             merged = []
         messages = await seat_chat.build_context(actor_id, merged or msgs, context_limit=context_limit,
-            chat_id=room_id, group=False, query_text=seat_chat.hub_query_for(actor_id,msgs),
+            chat_id=room_id, group=group, query_text=seat_chat.hub_query_for(actor_id,msgs),
             include_image_attachments=False,
             **({"history_before":history_before} if history_before is not None else {}))
-        raw, receipts = await native.home_chat(messages, msg_id)
+        raw, receipts = await native.home_chat(messages, msg_id, family_room=room_id if group else None)
         clean = _visible_chatroom_text(raw).strip()
         if not clean:
             raise native.NativeUnavailable("empty_response")
@@ -4882,7 +4913,9 @@ async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_
     msg = await _save_msg(room_id, actor_id, clean, msg_id, auto_tts=False)
     await _q.put({"type":"seat_chunk", "actor":actor_id, "content":clean})
     await _q.put({"type":"seat_done", "actor":actor_id, "message":msg})
-    memory_hub_bridge.schedule_chatroom_capture(actor_id, memory_hub_bridge.paired_user_message(msgs,actor_id), clean, "private",room_id)
+    paired = memory_hub_bridge.paired_user_message(msgs,actor_id)
+    if paired:
+        memory_hub_bridge.schedule_chatroom_capture(actor_id, paired, clean, "group" if group else "private",room_id)
     if receipts:
         await memory_hub_bridge.acknowledge_model_delivery(receipts)
 
@@ -4890,7 +4923,7 @@ async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
                                extra_prompt: str = "", proceed_check=None, extra_attachments: list | None = None,
                                capture_user_turn: bool = True, hub_background: bool = False,
-                               history_before: float | None = None, native_home: bool = False):
+                               history_before: float | None = None, native_home: bool = False, native_turn_id=None):
     """座位 3～6 的回复（seat_chat 轻量线路：人设 + Memory Hub + 座位自己的模型）。
 
     私聊时 actor 取房间登记的座位；群聊时由调用方指定，并按群聊方式组织上下文。
@@ -4902,10 +4935,10 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
     if native_home:
         # Owner authentication occurs at the three actual foreground
         # endpoints, never inside background or group generation.
-        if actor_id != "ai3" or group or extra_prompt or hub_background or not capture_user_turn:
+        if actor_id != "ai3" or extra_prompt or hub_background or not capture_user_turn or (group and room.get("type") != "group"):
             await _save_chatroom_reply_failure(room_id, actor_id, _q, "native_scope_denied", msg_id=msg_id)
             return
-        await _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before)
+        await _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before, group=group, native_turn_id=native_turn_id)
         return
     try:
         _, model_key = seat_chat.check_ready(actor_id)
@@ -5189,7 +5222,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
 
 
-async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_key, _q, context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="", whisper_mode=False):
+async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_key, _q, context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="", whisper_mode=False, native_home: bool=False, native_turn_id=None):
     """群聊回复：顺序执行，第二个 AI 能看到第一个的回复和工具执行结果"""
     msgs = group_prompt_rows(msgs, room_id)
     query_text = memory_hub_bridge.spoken_text(msgs[-1]["content"], msgs[-1].get("attachments")) if msgs else ""
@@ -5237,7 +5270,7 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         first_responder = random.choice(["aion", "connor"])
 
     # 谁说、按什么顺序（11-07 小猫：@ 功能、所有家人都能排顺序）
-    seats = _group_seat_members()
+    seats = _group_seat_members(native_home=native_home)
     members = ["aion", "connor"] + seats
     her_text = str(msgs[-1].get("content") or "") if msgs and msgs[-1].get("sender") == "user" else ""
     mentioned = group_mentions.find_mentions(her_text, members)
@@ -5247,6 +5280,9 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         order = group_mentions.clean_order(load_chatroom_config().get("speak_order") or [], members)
     else:
         order = [first_responder, "connor" if first_responder == "aion" else "aion"] + seats
+    # One AGY turn only for a member in the original owner-triggered order.
+    native_initial = native_home and "ai3" in order
+    native_used = False
     turn = group_mentions.Turn(order, members)
     first = True
     while (actor := turn.next()) is not None:
@@ -5267,7 +5303,13 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
                                          connor_model_key=connor_model_key, tts_enabled=tts_enabled,
                                          tts_voice=tts_connor_voice, digest_result=digest, whisper_mode=whisper_mode)
         else:  # 狗蛋等座位：能看到前面所有人的话
-            await _generate_seat_reply(room_id, room_now, current, _q, context_limit, actor=actor, group=True)
+            if actor == "ai3" and native_used:
+                continue
+            use_native = actor == "ai3" and native_initial
+            if use_native:
+                native_used = True
+            await _generate_seat_reply(room_id, room_now, current, _q, context_limit, actor=actor, group=True,
+                                       native_home=use_native, native_turn_id=native_turn_id if use_native else None)
         said = await _latest_text_from(room_id, actor, started)
         if said:
             turn.heard(actor, said)
@@ -5294,12 +5336,15 @@ async def _latest_text_from(room_id: str, sender: str, since: float) -> str:
     return str(row[0] or "")
 
 
-def _group_seat_members() -> list[str]:
+def _group_seat_members(*, native_home=False) -> list[str]:
     """群聊里除小克、Lucien 外要发言的座位：已启用、已选好模型（没准备好的直接跳过，不报错）。"""
     members = []
     for actor in seat_chat.SEAT_ACTORS:
         try:
-            seat_chat.check_ready(actor)
+            if native_home and actor == "ai3":
+                _native_jasper_ready()
+            else:
+                seat_chat.check_ready(actor)
         except seat_chat.SeatNotReady:
             continue
         members.append(actor)
