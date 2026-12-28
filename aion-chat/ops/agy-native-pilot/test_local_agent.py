@@ -1,0 +1,55 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from owner_session import SessionController
+from local_agent import LocalAgent
+from test_owner_session import Fake
+
+class LocalTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.path=Path(self.temp.name)
+        self.agents=[]
+        async def connect(event):
+            f=Fake(event); self.agents.append(f); return f
+        self.ctl=SessionController(self.path/"claims.sqlite",connect,self.path)
+        self.api=LocalAgent(self.ctl,peer_uid=os.getuid())
+        self.socket=self.path/"test.sock"
+        self.server=await asyncio.start_unix_server(self.api.handle,path=str(self.socket))
+    async def asyncTearDown(self):
+        self.server.close(); await self.server.wait_closed()
+        await self.ctl.close(); self.temp.cleanup()
+    async def request(self,data):
+        r,w=await asyncio.open_unix_connection(str(self.socket))
+        w.write((json.dumps(data)+"\n").encode()); await w.drain()
+        result=json.loads(await r.readline())
+        w.close(); await w.wait_closed()
+        return result
+    def req(self,op,**values):
+        return dict(op=op,actor="jasper",scope="private",origin="home",owner_verified=True,**values)
+    async def test_default_disabled_no_agent(self):
+        self.assertEqual((await self.request({"op":"status"}))["state"],"disabled")
+        self.assertEqual((await self.request(self.req("turn",request_id="1",text="hello")))["error"],"agent_disabled")
+        self.assertEqual(len(self.agents),0)
+    async def test_peer_credential(self):
+        self.api.peer_uid=os.getuid()+1
+        self.assertEqual((await self.request({"op":"status"}))["error"],"peer_denied")
+    async def test_explicit_enable_and_disable(self):
+        self.assertTrue((await self.request(self.req("enable")))["ok"])
+        self.assertEqual(len(self.agents),0)
+        self.assertEqual((await self.request(self.req("turn",request_id="1",text="hello")))["text"],"ok")
+        self.assertTrue((await self.request(self.req("disable")))["ok"])
+        self.assertEqual((await self.request(self.req("turn",request_id="2",text="hello")))["error"],"agent_disabled")
+        self.assertEqual(len(self.agents),1)
+    async def test_no_group_or_nonowner_enable(self):
+        for key,val in [("scope","big_group"),("owner_verified",False),("actor","cloudy")]:
+            data=self.req("enable");data[key]=val
+            self.assertEqual((await self.request(data))["error"],"owner_private_jasper_only")
+    async def test_no_model_or_arbitrary_parameters(self):
+        self.assertEqual((await self.request({**self.req("enable"),"model":"x"}))["error"],"invalid_request")
+        self.assertEqual(len(self.agents),0)
+
+if __name__=="__main__": unittest.main()
