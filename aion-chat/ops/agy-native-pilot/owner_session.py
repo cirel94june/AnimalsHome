@@ -71,10 +71,10 @@ class SessionController:
             await self._close()
             self.failed=False
 
-    async def turn(self, identity, request_id, text):
+    async def turn(self, identity, request_id, text, *, contextual=False):
         self._auth(identity)
         if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
-                or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>16384):
+                or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>(131072 if contextual else 16384)):
             raise Refused("invalid_turn")
         # Explicit mode entry and consent are enforced in the authenticated
         # Home/TG adapter. No fallback, automatic wake or prefetch here.
@@ -124,3 +124,4 @@ async def connect_native(event, workspace: Path):
         cwd=workspace,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,limit=2*1024*1024)
     return NativeAgent(proc,event,timeout=180)
+
