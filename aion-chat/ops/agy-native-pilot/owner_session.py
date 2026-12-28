@@ -1,0 +1,126 @@
+"""Owner-only, stateful native AGY session controller for the existing Home/TG clients.
+
+No HTTP/model API, no credentials, no model selector, no tools auto-approved.
+This module is not a production route: caller must authenticate the owner before
+constructing an Identity. The future local Unix socket must enforce SO_PEERCRED.
+"""
+import asyncio
+import re
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from pilot import ACPError, NativeAgent
+
+
+class Refused(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Identity:
+    # Constructed by a trusted Home adapter after its existing auth checks.
+    actor: str
+    scope: str
+    origin: str
+    owner_verified: bool
+
+
+class SessionController:
+    def __init__(self, ledger_path: Path, connect, workspace: Path):
+        self.db = sqlite3.connect(ledger_path, isolation_level=None)
+        self.db.execute("CREATE TABLE IF NOT EXISTS claim (origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(origin,id))")
+        self.connect = connect
+        self.workspace = workspace
+        self.agent = None
+        self.failed = False
+        self.lock = asyncio.Lock()
+        self.chunks = []
+
+    def _auth(self, identity):
+        if (identity.actor != "jasper" or identity.scope != "private"
+                or identity.origin not in ("home", "tg") or identity.owner_verified is not True):
+            raise Refused("owner_private_jasper_only")
+
+    def _event(self, event):
+        # Do not export raw events, thought chunks, tool arguments, or config.
+        if event.get("sessionUpdate") == "agent_message_chunk":
+            c=event.get("content", {})
+            if c.get("type") == "text" and isinstance(c.get("text"), str):
+                self.chunks.append(c["text"])
+                if sum(map(len,self.chunks)) > 65536:
+                    raise ACPError("native_reply_too_large")
+
+    async def _close(self):
+        if self.agent is not None:
+            agent,self.agent=self.agent,None
+            proc=agent.proc
+            if proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), 5)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+
+    async def reset(self, identity):
+        self._auth(identity)
+        if self.lock.locked():
+            raise Refused("agent_busy")
+        async with self.lock:
+            await self._close()
+            self.failed=False
+
+    async def turn(self, identity, request_id, text):
+        self._auth(identity)
+        if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
+                or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>16384):
+            raise Refused("invalid_turn")
+        # Explicit mode entry and consent are enforced in the authenticated
+        # Home/TG adapter. No fallback, automatic wake or prefetch here.
+        if self.lock.locked():
+            raise Refused("agent_busy")
+        async with self.lock:
+            if self.failed:
+                raise Refused("session_reset_required")
+            try:
+                self.db.execute("INSERT INTO claim(origin,id) VALUES (?,?)",(identity.origin,request_id))
+            except sqlite3.IntegrityError:
+                raise Refused("already_claimed") from None
+            self.chunks=[]
+            try:
+                if self.agent is None:
+                    self.agent=await self.connect(self._event)
+                    await self.agent.open(self.workspace)
+                result=await self.agent.prompt(text)
+                if result.get("stopReason")!="end_turn":
+                    raise ACPError("native_turn_incomplete")
+                answer="".join(self.chunks).strip()
+                if not answer:
+                    raise ACPError("native_reply_empty")
+                return {"text":answer,"stopReason":"end_turn"}
+            except (Exception,asyncio.CancelledError):
+                self.failed=True
+                await self._close()
+                raise
+            finally:
+                self.chunks=[]
+
+    async def close(self):
+        async with self.lock:
+            await self._close()
+            self.db.close()
+
+
+async def connect_native(event, workspace: Path):
+    """Native ACP executable only; invoking process must already be OS-confined."""
+    import os
+    if os.geteuid()!=988 or Path.home()!=Path("/var/lib/jasper-agy"):
+        raise Refused("wrong_agent_identity")
+    workspace=workspace.resolve(strict=True)
+    if workspace!=Path("/var/lib/jasper-agy/workspace"):
+        raise Refused("wrong_agent_workspace")
+    proc=await asyncio.create_subprocess_exec("/opt/jasper-agy/bin/agy","acp","--sandbox","--process-per-session",
+        cwd=workspace,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,limit=2*1024*1024)
+    return NativeAgent(proc,event,timeout=180)
