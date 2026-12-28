@@ -37,9 +37,15 @@ class LocalAgent:
                     "reset_required": self.controller.failed,
                     "run_device": os.stat("/run").st_dev}
         fields = {"op", "actor", "scope", "origin", "owner_verified"}
-        if set(data) != (fields | {"request_id", "text"} if op in ("turn", "chat") else fields):
+        if op in ("turn", "chat"):
+            fields |= {"request_id", "text"}
+        if data.get("scope") == "home_family":
+            if op != "chat":
+                raise Refused("invalid_request")
+            fields.add("room_key")
+        if set(data) != fields:
             raise Refused("invalid_request")
-        identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"])
+        identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"], data.get("room_key"))
         self.controller._auth(identity)
         # This assertion is trusted only after kernel peer UID verification.
         # Home must independently authenticate the actual owner for all commands.

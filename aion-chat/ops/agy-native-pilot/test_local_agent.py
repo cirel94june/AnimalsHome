@@ -66,3 +66,16 @@ class ContextualTest(LocalTest):
     async def test_contextual_owner_only(self):
         await self.request(self.req("enable")); d=self.req("chat",request_id="1",text="private")
         d["scope"]="big_group";self.assertEqual((await self.request(d))["error"],"owner_private_jasper_only")
+
+class FamilySocketTest(LocalTest):
+    async def test_family_real_socket_and_invalid_scope(self):
+        await self.request(self.req("enable"))
+        d=self.req("chat",request_id="group1",text="family")
+        d.update(scope="home_family",room_key="a"*64)
+        self.assertEqual((await self.request(d))["text"],"ok")
+        self.assertEqual((await self.request({**d,"request_id":"bad","origin":"tg"}))["error"],"owner_private_jasper_only")
+        self.assertEqual((await self.request({**d,"request_id":"bad","room_key":"bad"}))["error"],"owner_private_jasper_only")
+        self.assertEqual((await self.request({**self.req("enable"),"scope":"home_family","room_key":"a"*64}))["error"],"invalid_request")
+        self.assertEqual((await self.request({**d,"request_id":"group2","room_key":"b"*64}))["text"],"ok")
+        self.assertEqual([a.calls for a in self.agents],[["family"],["family"]])
+        self.assertEqual(self.agents[0].proc.returncode,0)

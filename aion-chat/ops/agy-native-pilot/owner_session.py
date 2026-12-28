@@ -24,6 +24,7 @@ class Identity:
     scope: str
     origin: str
     owner_verified: bool
+    room_key: str | None = None
 
 
 class SessionController:
@@ -33,14 +34,20 @@ class SessionController:
         self.connect = connect
         self.workspace = workspace
         self.agent = None
+        self.session_scope = None
         self.failed = False
         self.lock = asyncio.Lock()
         self.chunks = []
 
     def _auth(self, identity):
-        if (identity.actor != "jasper" or identity.scope != "private"
-                or identity.origin not in ("home", "tg") or identity.owner_verified is not True):
+        if identity.actor != "jasper" or identity.owner_verified is not True:
             raise Refused("owner_private_jasper_only")
+        if identity.scope == "private" and identity.origin in ("home", "tg") and identity.room_key is None:
+            return ("private",)
+        if (identity.scope == "home_family" and identity.origin == "home"
+                and isinstance(identity.room_key, str) and re.fullmatch(r"[0-9a-f]{64}", identity.room_key)):
+            return ("home_family", identity.room_key)
+        raise Refused("owner_private_jasper_only")
 
     def _event(self, event):
         # Do not export raw events, thought chunks, tool arguments, or config.
@@ -54,6 +61,7 @@ class SessionController:
     async def _close(self):
         if self.agent is not None:
             agent,self.agent=self.agent,None
+            self.session_scope=None
             proc=agent.proc
             if proc.returncode is None:
                 proc.terminate()
@@ -72,7 +80,9 @@ class SessionController:
             self.failed=False
 
     async def turn(self, identity, request_id, text, *, contextual=False):
-        self._auth(identity)
+        scope = self._auth(identity)
+        if identity.scope != "private" and not contextual:
+            raise Refused("owner_private_jasper_only")
         if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
                 or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>(131072 if contextual else 16384)):
             raise Refused("invalid_turn")
@@ -89,9 +99,15 @@ class SessionController:
                 raise Refused("already_claimed") from None
             self.chunks=[]
             try:
+                # One process at a time; changing visibility scope closes the
+                # previous ACP process before opening a new session. Context
+                # comes from the normal Home/TG prompt, never the old scope.
+                if self.agent is not None and self.session_scope != scope:
+                    await self._close()
                 if self.agent is None:
                     self.agent=await self.connect(self._event)
                     await self.agent.open(self.workspace)
+                    self.session_scope=scope
                 result=await self.agent.prompt(text)
                 if result.get("stopReason")!="end_turn":
                     raise ACPError("native_turn_incomplete")

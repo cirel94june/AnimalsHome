@@ -64,4 +64,25 @@ class Test(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_turn_no_agent(self):
         with self.assertRaisesRegex(Refused,"invalid_turn"): await self.b.turn(HOME,"../foo","hello")
         self.assertEqual([],self.agents)
+    async def test_family_session_replaced_on_scope_switch(self):
+        family1=Identity("jasper","home_family","home",True,"a"*64)
+        family2=Identity("jasper","home_family","home",True,"b"*64)
+        await self.b.turn(HOME,"private1","private")
+        await self.b.turn(family1,"group1","group-a",contextual=True)
+        self.assertEqual(self.agents[0].proc.returncode,0)
+        await self.b.turn(family1,"group2","same room",contextual=True)
+        await self.b.turn(family2,"group3","group-b",contextual=True)
+        await self.b.turn(TG,"private2","private tg")
+        self.assertEqual([a.calls for a in self.agents],[["private"],["group-a","same room"],["group-b"],["private tg"]])
+        self.assertEqual([a.proc.returncode for a in self.agents[:-1]],[0,0,0])
+    async def test_family_rejects_tg_nonowner_and_bad_key(self):
+        for identity in [Identity("jasper","home_family","tg",True,"a"*64),
+                         Identity("jasper","home_family","home",False,"a"*64),
+                         Identity("jasper","home_family","home",True,"bad"),
+                         Identity("jasper","private","home",True,"a"*64)]:
+            with self.assertRaisesRegex(Refused,"owner_private_jasper_only"):
+                await self.b.turn(identity,"1","text",contextual=True)
+        with self.assertRaisesRegex(Refused,"owner_private_jasper_only"):
+            await self.b.turn(Identity("jasper","home_family","home",True,"a"*64),"1","text")
+        self.assertEqual([],self.agents)
 if __name__=="__main__": unittest.main()
