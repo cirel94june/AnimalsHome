@@ -83,3 +83,32 @@ async def telegram(request:Request):
         return await dispatch(op,"tg",d["message_id"],prompt_text(d["text"],contextual=op=="chat"))
     return await dispatch(op,"tg")
 
+
+
+@router.post("/api/jasper-agent/home-route")
+async def home_route(request: Request):
+    from routes.tg_shared_owner import _owner
+    await _owner(request, write=True)
+    try:
+        data=json.loads(await read_body_limited(request, 1024))
+    except (ValueError, UnicodeError):
+        raise HTTPException(400, "invalid_payload") from None
+    if data == {"op":"status"}:
+        try: status=await native.request("status")
+        except native.NativeUnavailable: status={"state":"offline"}
+        return JSONResponse({"ok":True,"selected":native.home_selected(),"state":status.get("state","offline")},headers=HEADERS)
+    if data == {"op":"original"}:
+        native.set_home_selected(False)
+        return JSONResponse({"ok":True,"selected":False},headers=HEADERS)
+    if data != {"op":"native"}:
+        raise HTTPException(400, "invalid_payload")
+    try:
+        status=await native.request("status")
+        if status.get("state")=="disabled":
+            status=await native.request("enable")
+    except native.NativeUnavailable as e:
+        raise HTTPException(503,str(e)) from None
+    if not status.get("ok") or status.get("state")!="enabled":
+        raise HTTPException(409,"native_service_offline")
+    native.set_home_selected(True)
+    return JSONResponse({"ok":True,"selected":True,"state":"enabled"},headers=HEADERS)

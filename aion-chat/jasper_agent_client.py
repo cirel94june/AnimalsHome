@@ -54,3 +54,73 @@ async def request(op, *, origin="home", request_id=None, text=None):
             try: await asyncio.wait_for(writer.wait_closed(),1)
             except (OSError,asyncio.TimeoutError): pass
 
+
+# Foreground private chat routing is an owner choice, independent of the
+# original seat model.  Ordinary settings updates cannot set this field.
+HOME_ROUTE_KEY = "jasper_native_home_private"
+
+def home_selected():
+    from config import SETTINGS
+    return SETTINGS.get(HOME_ROUTE_KEY) is True
+
+def set_home_selected(enabled):
+    from config import SETTINGS, save_settings
+    if type(enabled) is not bool:
+        raise ValueError("invalid_route")
+    previous = SETTINGS.get(HOME_ROUTE_KEY)
+    SETTINGS[HOME_ROUTE_KEY] = enabled
+    try:
+        save_settings(SETTINGS)
+    except Exception:
+        if previous is None:
+            SETTINGS.pop(HOME_ROUTE_KEY, None)
+        else:
+            SETTINGS[HOME_ROUTE_KEY] = previous
+        raise
+
+async def authorize_home(request, actor, *, attachments=None):
+    """Only an independently authenticated owner may spend the native allowance."""
+    if actor != "ai3" or not home_selected():
+        return False
+    from fastapi import HTTPException
+    from routes.tg_shared_owner import _owner
+    if request is None:
+        raise HTTPException(403, "请从主人登录的家庭网页发起原生聊天")
+    await _owner(request, write=True)
+    if attachments:
+        raise HTTPException(400, "原生 AGY 私聊目前仅支持文字；图片请明确切回原口粮")
+    return True
+
+def home_prompt(messages):
+    """Render actual text context once, preserving role, no silent truncation."""
+    lines, receipts = [], []
+    for m in messages:
+        kind = m.get("_context")
+        # Native pilot does not execute Home actions or paid follow-up turns.
+        if kind == "abilities" or (m.get("role") == "assistant" and lines and lines[-1] == "[能力暂不接入]"):
+            if kind == "abilities": lines.append("[能力暂不接入]")
+            continue
+        content = m.get("content")
+        if not isinstance(content, str) or m.get("attachments"):
+            raise NativeUnavailable("原生 AGY 目前仅支持文字上下文，未自动换粮")
+        role = m.get("role")
+        if role not in ("user", "assistant", "system"):
+            raise NativeUnavailable("原生 AGY 上下文角色不明")
+        lines.append(f"[{role}]\n{content}")
+        for receipt in getattr(content, "_memory_hub_receipts", ()):
+            expected = receipt.get("expected_text")
+            if isinstance(expected, str) and expected and expected in content:
+                receipts.append(receipt)
+    prompt = "以下是家庭系统提供的狗蛋身份和真实对话背景。按角色自然接最后一轮，仅返回狗蛋的文字回复，不输出工具/动作指令。\n\n" + "\n\n".join(lines)
+    if not lines or len(prompt.encode("utf-8")) > 131072:
+        raise NativeUnavailable("原生 AGY 上下文太长，未截断或自动换粮")
+    return prompt, receipts
+
+async def home_chat(messages, request_id):
+    if not home_selected():
+        raise NativeUnavailable("口粮选择刚刚改变，请重新发送")
+    prompt, receipts = home_prompt(messages)
+    result = await request("chat", origin="home", request_id=request_id, text=prompt)
+    if not result.get("ok"):
+        raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
+    return result["text"], receipts

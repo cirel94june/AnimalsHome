@@ -882,7 +882,7 @@ window.ChatroomVoiceCallAdapter = {
     try {
       const resp = await _crControl.fetch(generation, `${API}/rooms/${currentRoom.id}/send`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-AH-Request": "1", "Content-Type": "application/json" },
         body: JSON.stringify({
           content,
           model: chatroomModel,
@@ -3926,7 +3926,7 @@ async function saveChatroomEdit(msgId) {
     isSending = true;
     const resp = await _crControl.fetch(generation, `${API}/messages/${encodeURIComponent(msgId)}/edit-resend`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { "X-AH-Request": "1", 'Content-Type': 'application/json' },
       body: JSON.stringify({
         content,
         model: chatroomModel,
@@ -3979,7 +3979,7 @@ async function regenerateChatroomMsg(msgId) {
   try {
     const resp = await _crControl.fetch(generation, `${API}/messages/${msgId}/regenerate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { "X-AH-Request": "1", 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: chatroomModel,
         connor_model: chatroomConnorModel,
@@ -4347,7 +4347,7 @@ composer.addEventListener('submit', async (e) => {
   try {
     const resp = await _crControl.fetch(generation, `${API}/rooms/${currentRoom.id}/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { "X-AH-Request": "1", 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: text, model: chatroomModel, connor_model: chatroomConnorModel, attachments, tts_enabled: crTtsEnabled, tts_aion_voice: crTtsAionVoice, tts_connor_voice: crTtsConnorVoice, whisper_mode: crWhisperMode }),
     });
 
@@ -7341,7 +7341,7 @@ async function _crVoiceSend(audioBlob, duration) {
   try {
     const resp = await _crControl.fetch(generation, `${API}/rooms/${currentRoom.id}/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { "X-AH-Request": "1", 'Content-Type': 'application/json' },
       body: JSON.stringify({
         content: transcript || '',
         model: chatroomModel,

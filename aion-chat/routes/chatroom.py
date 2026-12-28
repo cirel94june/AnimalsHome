@@ -20,7 +20,7 @@ from pathlib import Path
 from datetime import date
 
 import aiosqlite, httpx
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, HTTPException, Query, UploadFile, File, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -3840,8 +3840,11 @@ async def abort_generation(room_id: str, generation_id: str | None = Query(None,
 
 @router.post("/rooms/{room_id}/send")
 @cancellable("chatroom", _save_cancelled_reply)
-async def send_message(room_id: str, body: MsgSend):
+async def send_message(room_id: str, body: MsgSend, request: Request = None):
     """用户发消息，触发 AI 回复"""
+
+    import jasper_agent_client as native_jasper
+    native_home = await native_jasper.authorize_home(request, await _room_seat(room_id), attachments=body.voice_attachments or body.attachments) if native_jasper.home_selected() else False
 
     # 保存用户消息（语音消息保存完整附件元数据）
     save_atts = body.voice_attachments if body.voice_attachments else body.attachments
@@ -3945,7 +3948,7 @@ async def send_message(room_id: str, body: MsgSend):
                 _, fresh = await _load_room_and_messages(room_id)  # 带上汤主刚回的话（不改外层的 room）
                 msgs[:] = fresh or msgs
             if room_type == seat_chat.SEAT_ROOM_TYPE:
-                await _generate_seat_reply(room_id, room, msgs, _q, context_limit)
+                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, native_home=native_home)
             elif room_type == "connor_1v1":
                 # Connor 单聊：只请求 Connor
                 await _generate_connor_reply(room_id, room, msgs, _q, context_limit,
@@ -4171,7 +4174,8 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
 
 @router.post("/messages/{msg_id}/edit-resend")
 @cancellable("chatroom", _save_cancelled_reply)
-async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
+async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend, request: Request = None):
+    import jasper_agent_client as native_jasper
     """编辑用户消息后重发：更新内容，删除后续消息，再按房间类型重新生成回复。"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -4182,6 +4186,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
         if orig["sender"] != "user":
             return {"error": "only user messages can be edited"}
         room_id = orig["room_id"]
+        native_home = await native_jasper.authorize_home(request, await _room_seat(room_id), attachments=json.loads(orig["attachments"] or "[]")) if native_jasper.home_selected() else False
         msg_created_at = orig["created_at"]
         resent_at = time.time()
         cur2 = await db.execute(
@@ -4224,7 +4229,7 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
     async def _bg_generate():
         try:
             if room_type == seat_chat.SEAT_ROOM_TYPE:
-                await _generate_seat_reply(room_id, room, msgs, _q, context_limit)
+                await _generate_seat_reply(room_id, room, msgs, _q, context_limit, native_home=native_home)
             elif room_type == "connor_1v1":
                 await _generate_connor_reply(
                     room_id, room, msgs, _q, context_limit,
@@ -4264,7 +4269,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
 
 @router.post("/messages/{msg_id}/regenerate")
 @cancellable("chatroom", _save_cancelled_reply)
-async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
+async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate, request: Request = None):
+    import jasper_agent_client as native_jasper
     """重新生成一条 AI 消息：只换这一条，后面别人已经回的留着（11-11 小猫）。
     重答时只看这条之前的对话；新回复放回原来的位置。"""
     async with get_db() as db:
@@ -4276,6 +4282,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
         if target["sender"] not in ("aion", "connor", *seat_chat.SEAT_ACTORS):
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
+        native_home = await native_jasper.authorize_home(request, await _room_seat(room_id)) if native_jasper.home_selected() and target['sender']=='ai3' else False
         msg_created_at = target["created_at"]
         later_msgs = [target]
         await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
@@ -4314,7 +4321,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
         try:
             if target["sender"] in seat_chat.SEAT_ACTORS:
                 await _generate_seat_reply(room_id, room, msgs, _q, context_limit, actor=target["sender"],
-                                           group=room.get("type") == "group", history_before=msg_created_at)
+                                           group=room.get("type") == "group", history_before=msg_created_at, native_home=native_home)
             elif target["sender"] == "aion":
                 await _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
@@ -4847,10 +4854,43 @@ async def _apply_group_likes(text, room_id, speaker, msgs, allowed):
         return group_reactions.extract(text)[0], False
 
 
+async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before):
+    import jasper_agent_client as native
+    actor_id = "ai3"
+    await _q.put({"type":"seat_start", "id":msg_id, "actor":actor_id})
+    try:
+        actor = seat_chat.actors.get_actor(actor_id)
+        if not actor or not actor.get("enabled") or not seat_chat.actors.persona_sections(actor_id).get("identity_core"):
+            raise native.NativeUnavailable("狗蛋未启用或缺少人设")
+        try:
+            merged = await seat_chat.merged_messages(actor_id, context_limit, **({"history_before":history_before} if history_before is not None else {}))
+        except Exception:
+            merged = []
+        messages = await seat_chat.build_context(actor_id, merged or msgs, context_limit=context_limit,
+            chat_id=room_id, group=False, query_text=seat_chat.hub_query_for(actor_id,msgs),
+            include_image_attachments=False,
+            **({"history_before":history_before} if history_before is not None else {}))
+        raw, receipts = await native.home_chat(messages, msg_id)
+        clean = _visible_chatroom_text(raw).strip()
+        if not clean:
+            raise native.NativeUnavailable("empty_response")
+    except Exception as exc:
+        await _save_chatroom_reply_failure(room_id, actor_id, _q, str(exc) if isinstance(exc,native.NativeUnavailable) else "native_turn_unconfirmed", msg_id=msg_id)
+        return
+    # Do not route command followups through the original paid model. Save
+    # normal visible text and capture the usual turn for the existing Hub.
+    msg = await _save_msg(room_id, actor_id, clean, msg_id, auto_tts=False)
+    await _q.put({"type":"seat_chunk", "actor":actor_id, "content":clean})
+    await _q.put({"type":"seat_done", "actor":actor_id, "message":msg})
+    memory_hub_bridge.schedule_chatroom_capture(actor_id, memory_hub_bridge.paired_user_message(msgs,actor_id), clean, "private",room_id)
+    if receipts:
+        await memory_hub_bridge.acknowledge_model_delivery(receipts)
+
+
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
                                extra_prompt: str = "", proceed_check=None, extra_attachments: list | None = None,
                                capture_user_turn: bool = True, hub_background: bool = False,
-                               history_before: float | None = None):
+                               history_before: float | None = None, native_home: bool = False):
     """座位 3～6 的回复（seat_chat 轻量线路：人设 + Memory Hub + 座位自己的模型）。
 
     私聊时 actor 取房间登记的座位；群聊时由调用方指定，并按群聊方式组织上下文。
@@ -4859,6 +4899,14 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
         msgs = group_prompt_rows(msgs, room_id)
     actor_id = str(actor or room.get("actor") or "")
     msg_id = f"cm_{time.time_ns()}_s"
+    if native_home:
+        # Owner authentication occurs at the three actual foreground
+        # endpoints, never inside background or group generation.
+        if actor_id != "ai3" or group or extra_prompt or hub_background or not capture_user_turn:
+            await _save_chatroom_reply_failure(room_id, actor_id, _q, "native_scope_denied", msg_id=msg_id)
+            return
+        await _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before)
+        return
     try:
         _, model_key = seat_chat.check_ready(actor_id)
     except seat_chat.SeatNotReady as exc:

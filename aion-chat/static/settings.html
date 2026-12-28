@@ -746,6 +746,15 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             <button class="ghost-btn" type="button" id="codexModelsRefreshBtn" onclick="refreshCodexModels()">⟳ 刷新 Codex 模型</button>
           </div>
         </div>
+        <div class="sub-block">
+          <p class="sub-title">狗蛋 · Google AGY 订阅</p>
+          <p class="hint">只切换主人在 Home 的普通文字私聊，不用指令。原模型、人设及历史保留；家庭群、后台活动暂用原口粮。订阅线路出错不会自动换粮。需主人登录。</p>
+          <p id="jasperNativeState" class="hint" role="status">读取中…</p>
+          <div class="section-actions">
+            <button type="button" class="ghost-btn" id="jasperNativeOn" disabled>用 AGY</button>
+            <button type="button" class="ghost-btn" id="jasperNativeOff" disabled>切回原口粮</button>
+          </div>
+        </div>
         <p class="sub-title">中转站</p>
         <p class="hint">先选站点，再选分组。相同 API 地址只填写一次，每组独立 Key 和模型；同站不同接口地址分开显示。修改仅在保存设置后生效，已有线路及模型名不会自动改动。</p>
         <div id="customRoutesList" class="route-list"></div>
@@ -2400,6 +2409,22 @@ function setFloatingChatEnabled(enabled) {
 }
 document.addEventListener('visibilitychange', refreshFloatingChatStatus);
 window.addEventListener('focus', refreshFloatingChatStatus);
+</script>
+<script>
+(()=>{
+const state=document.getElementById("jasperNativeState"), on=document.getElementById("jasperNativeOn"), off=document.getElementById("jasperNativeOff");
+async function mode(op){
+  on.disabled=off.disabled=true;
+  try{
+    const r=await fetch("/api/jasper-agent/home-route",{method:"POST",headers:{"Content-Type":"application/json","X-AH-Request":"1"},credentials:"same-origin",cache:"no-store",body:JSON.stringify({op})});
+    const data=await r.json();
+    if(!r.ok||data.ok!==true) throw Error(r.status===403?"请从主人登录入口操作":"AGY 服务未连接或忙，未自动切换");
+    state.textContent=data.selected?("已选择 AGY 文字私聊"+(data.state&&data.state!=="enabled"?"（服务未启用，需重新连接）":"")):"当前使用原口粮";
+    on.disabled=data.selected&&data.state==="enabled";off.disabled=!data.selected;
+  }catch(e){state.textContent=e.message+"。刷新后核对当前选择。";if(op==="status")on.disabled=off.disabled=true;else{on.disabled=off.disabled=false;}}
+}
+on.addEventListener("click",()=>mode("native"));off.addEventListener("click",()=>mode("original"));mode("status");
+})();
 </script>
 </body>
 </html>
