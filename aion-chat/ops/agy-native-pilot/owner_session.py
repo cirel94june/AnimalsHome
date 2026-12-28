@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from pilot import ACPError, NativeAgent
+from pilot import ACPError, NativeAgent, MemoryRelay
 
 
 class Refused(RuntimeError):
@@ -35,6 +35,7 @@ class SessionController:
         self.workspace = workspace
         self.agent = None
         self.session_scope = None
+        self.memory = None
         self.failed = False
         self.lock = asyncio.Lock()
         self.chunks = []
@@ -59,6 +60,9 @@ class SessionController:
                     raise ACPError("native_reply_too_large")
 
     async def _close(self):
+        if self.memory is not None:
+            memory,self.memory=self.memory,None
+            await memory.close()
         if self.agent is not None:
             agent,self.agent=self.agent,None
             self.session_scope=None
@@ -79,8 +83,11 @@ class SessionController:
             await self._close()
             self.failed=False
 
-    async def turn(self, identity, request_id, text, *, contextual=False):
+    async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None):
         scope = self._auth(identity)
+        if memory_callback is not None and (not contextual or identity.origin!="home" or not callable(memory_callback)):
+            raise Refused("owner_private_jasper_only")
+        scope = (*scope, "home_memory" if memory_callback is not None else "no_memory")
         if identity.scope != "private" and not contextual:
             raise Refused("owner_private_jasper_only")
         if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
@@ -106,9 +113,20 @@ class SessionController:
                     await self._close()
                 if self.agent is None:
                     self.agent=await self.connect(self._event)
-                    await self.agent.open(self.workspace)
+                    if memory_callback is not None:
+                        self.memory=MemoryRelay(self.workspace,self.agent.proc)
+                        servers=await self.memory.start()
+                        await self.agent.open(self.workspace,mcp_servers=servers)
+                    else:
+                        await self.agent.open(self.workspace)
                     self.session_scope=scope
-                result=await self.agent.prompt(text)
+                if self.memory is not None:
+                    self.memory.activate(memory_callback)
+                try:
+                    result=await self.agent.prompt(text)
+                finally:
+                    if self.memory is not None:
+                        await self.memory.deactivate()
                 if result.get("stopReason")!="end_turn":
                     raise ACPError("native_turn_incomplete")
                 answer="".join(self.chunks).strip()

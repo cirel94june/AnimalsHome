@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import sys
+import socket
+import struct
+import tempfile
 
 
 class ACPError(RuntimeError):
@@ -63,7 +66,7 @@ class NativeAgent:
             self.failed = True
             raise
 
-    async def open(self, workspace):
+    async def open(self, workspace, *, mcp_servers=None):
         async with self.busy:
             if self.session:
                 raise ACPError('Already opened')
@@ -71,7 +74,7 @@ class NativeAgent:
             if result.get('protocolVersion') != 1:
                 self.failed = True
                 raise ACPError('Unsupported ACP version')
-            new = await self._request('session/new', {'cwd': str(workspace), 'mcpServers': []})
+            new = await self._request('session/new', {'cwd': str(workspace), 'mcpServers': list(mcp_servers or [])})
             self.session = new.get('sessionId')
             if not self.session:
                 self.failed = True
@@ -86,6 +89,172 @@ class NativeAgent:
             # Keep native stop reasons visible. No retry, no fallback, no duplicate send.
             self.event({'sessionUpdate': 'native_stop', 'stopReason': result.get('stopReason')})
             return result
+
+
+MEMORY_FAILURE = "记忆工具暂不可用，不代表没有这段经历。"
+MCP_MAX = 64 * 1024
+
+
+def valid_query(query):
+    return isinstance(query, str) and 0 < len(query.strip()) <= 80 and len(query) <= 80 and all(ord(ch)>=32 for ch in query)
+
+
+def descendant_of(pid, root):
+    """Only the current ACP process tree may use its session socket."""
+    if type(pid) is not int or type(root) is not int or min(pid,root)<=1:
+        return False
+    for _ in range(32):
+        if pid == root:
+            return True
+        if pid <= 1:
+            return False
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+            pid = int(stat.rsplit(")",1)[1].split()[1])
+        except (OSError, ValueError, IndexError, UnicodeError):
+            return False
+    return False
+
+
+class MemoryRelay:
+    """Ephemeral, one ACP process, at most two reads per live Home prompt."""
+    def __init__(self, workspace, proc):
+        self.workspace = Path(workspace)
+        self.proc = proc
+        self.temp = None
+        self.server = None
+        self.callback = None
+        self.used = 0
+        self.lock = asyncio.Lock()
+
+    async def start(self):
+        self.temp = tempfile.TemporaryDirectory(prefix=".agy-memory-",dir=self.workspace)
+        self.path = Path(self.temp.name)/"read.sock"
+        try:
+            self.server = await asyncio.start_unix_server(self._handle,path=str(self.path),limit=MCP_MAX)
+            self.path.chmod(0o600)
+        except BaseException:
+            await self.close()
+            raise
+        return [{"name":"household_memory","command":"/usr/bin/python3",
+                 "args":[str(Path(__file__).resolve()),"--memory-stdio",str(self.path)],"env":[]}]
+
+    def activate(self, callback):
+        if self.callback is not None or not callable(callback):
+            raise ACPError("memory relay already active")
+        self.used=0
+        self.callback=callback
+
+    async def deactivate(self):
+        async with self.lock:
+            self.callback=None
+
+    async def _handle(self, reader, writer):
+        outcome={"ok":False,"text":MEMORY_FAILURE}
+        try:
+            peer=writer.get_extra_info("socket")
+            pid,uid,_ = struct.unpack("3i",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            if (uid != os.geteuid() or self.proc.returncode is not None
+                    or not descendant_of(pid,self.proc.pid)):
+                raise ValueError()
+            # Bind the arrival to the active callback, not whatever turn wakes later.
+            callback=self.callback
+            if callback is None:
+                raise ValueError()
+            line=await asyncio.wait_for(reader.readline(),3)
+            req=json.loads(line)
+            if not line.endswith(b"\n") or len(line)>1024 or not isinstance(req,dict) or set(req)!={"query"} or not valid_query(req["query"]):
+                raise ValueError()
+            async with self.lock:
+                if callback is not self.callback or self.used>=2 or self.proc.returncode is not None:
+                    raise ValueError()
+                self.used+=1
+                result=await asyncio.wait_for(callback(req["query"].strip()),18)
+                if not isinstance(result,str) or len(result)>8000:
+                    raise ValueError()
+                outcome={"ok":True,"text":result}
+        except Exception:
+            pass
+        try:
+            writer.write((json.dumps(outcome,ensure_ascii=False)+"\n").encode())
+            await asyncio.wait_for(writer.drain(),3)
+        except (OSError,asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+            try: await writer.wait_closed()
+            except OSError: pass
+
+    async def close(self):
+        await self.deactivate()
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+            self.server=None
+        if self.temp is not None:
+            self.temp.cleanup()
+            self.temp=None
+
+
+def memory_socket_lookup(path, query):
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+            sock.settimeout(20)
+            sock.connect(str(path))
+            sock.sendall((json.dumps({"query":query},ensure_ascii=False)+"\n").encode())
+            with sock.makefile("rb") as reader:
+                raw=reader.readline(MCP_MAX+1)
+            if not raw.endswith(b"\n") or len(raw)>MCP_MAX:
+                raise ValueError()
+            result=json.loads(raw)
+            if (not isinstance(result,dict) or set(result)!={"ok","text"}
+                    or type(result["ok"]) is not bool or not isinstance(result["text"],str) or len(result["text"])>8000):
+                raise ValueError()
+            return result
+    except (ValueError,OSError):
+        return {"ok":False,"text":MEMORY_FAILURE}
+
+
+def memory_stdio(path, source=None, sink=None):
+    source=source or sys.stdin
+    sink=sink or sys.stdout
+    schema={"type":"object","properties":{"query":{"type":"string","maxLength":80,"minLength":1}},
+            "required":["query"],"additionalProperties":False}
+    while True:
+        line=source.readline(MCP_MAX+1)
+        if not line:
+            break
+        if len(line)>MCP_MAX or not line.endswith("\n"):
+            return
+        try:
+            request=json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(request,dict) or request.get("jsonrpc")!="2.0" or "id" not in request:
+            continue
+        rid=request["id"];method=request.get("method");params=request.get("params",{})
+        response={"jsonrpc":"2.0","id":rid}
+        if method=="initialize":
+            offered=params.get("protocolVersion") if isinstance(params,dict) else None
+            version=offered if offered in ("2024-11-05","2025-03-26","2025-06-18","2025-11-25") else "2025-03-26"
+            response["result"]={"protocolVersion":version,"capabilities":{"tools":{}},
+                "serverInfo":{"name":"household_memory","version":"1.0"}}
+        elif method=="ping":
+            response["result"]={}
+        elif method=="tools/list":
+            response["result"]={"tools":[{"name":"memory_search","description":"Read your existing visible memories for this conversation by keyword. No writing or cross-member access.",
+                "inputSchema":schema,"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}}]}
+        elif method=="tools/call":
+            args=params.get("arguments") if isinstance(params,dict) else None
+            if not isinstance(params,dict) or params.get("name")!="memory_search" or not isinstance(args,dict) or set(args)!={"query"} or not valid_query(args["query"]):
+                result={"ok":False,"text":MEMORY_FAILURE}
+            else:
+                result=memory_socket_lookup(path,args["query"].strip())
+            response["result"]={"content":[{"type":"text","text":result["text"]}],"isError":not result["ok"]}
+        else:
+            response["error"]={"code":-32601,"message":"Unsupported memory tool method"}
+        sink.write(json.dumps(response,ensure_ascii=False)+"\n")
+        sink.flush()
 
 
 def display(event):
@@ -124,6 +293,14 @@ async def interactive(binary, workspace):
 
 
 def main():
+    if len(sys.argv)==3 and sys.argv[1]=="--memory-stdio":
+        path=Path(sys.argv[2])
+        workspace=(Path.home()/"workspace").resolve()
+        if (not path.is_absolute() or path.name!="read.sock" or not path.parent.name.startswith(".agy-memory-")
+                or path.parent.resolve().parent!=workspace):
+            raise ACPError("invalid memory socket")
+        memory_stdio(path)
+        return
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--binary', type=Path, required=True)
     p.add_argument('--workspace', type=Path, required=True)

@@ -79,3 +79,70 @@ class FamilySocketTest(LocalTest):
         self.assertEqual((await self.request({**d,"request_id":"group2","room_key":"b"*64}))["text"],"ok")
         self.assertEqual([a.calls for a in self.agents],[["family"],["family"]])
         self.assertEqual(self.agents[0].proc.returncode,0)
+
+class MemoryRoundTripTest(unittest.IsolatedAsyncioTestCase):
+    async def test_real_stdio_unix_owner_callback_one_prompt(self):
+        import sys,importlib.util
+        from pilot import NativeAgent
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);workspace=root/"workspace";workspace.mkdir()
+            fake=root/"fake_acp.py"
+            fake.write_text("""
+import json,sys,subprocess
+def emit(obj): print(json.dumps({"jsonrpc":"2.0",**obj}),flush=True)
+def call(p,obj):
+ p.stdin.write(json.dumps({"jsonrpc":"2.0",**obj})+"\\n");p.stdin.flush();return json.loads(p.stdout.readline())
+mcp=None
+for line in sys.stdin:
+ d=json.loads(line);m=d.get("method")
+ if m=="initialize":emit({"id":d["id"],"result":{"protocolVersion":1}})
+ elif m=="session/new":
+  s=d["params"]["mcpServers"][0]
+  mcp=subprocess.Popen([s["command"],*s["args"]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+  init=call(mcp,{"id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})
+  assert "tools" in init["result"]["capabilities"]
+  tools=call(mcp,{"id":2,"method":"tools/list"})
+  assert [x["name"] for x in tools["result"]["tools"]]==["memory_search"]
+  pre=call(mcp,{"id":3,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"before owner turn"}}})
+  assert pre["result"]["isError"]
+  emit({"id":d["id"],"result":{"sessionId":"s"}})
+ elif m=="session/prompt":
+  bad=call(mcp,{"id":4,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"q","actor":"other"}}})
+  assert bad["result"]["isError"]
+  a=call(mcp,{"id":5,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"alpha"}}})
+  b=call(mcp,{"id":6,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"beta"}}})
+  c=call(mcp,{"id":7,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"over budget"}}})
+  assert a["result"]["content"][0]["text"]=="mock alpha" and b["result"]["content"][0]["text"]=="mock beta" and c["result"]["isError"]
+  emit({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"owner reply"}}}})
+  emit({"id":d["id"],"result":{"stopReason":"end_turn"}})
+""")
+            connects=[]
+            async def connect(event):
+                env=dict(os.environ,HOME=str(root))
+                proc=await asyncio.create_subprocess_exec(sys.executable,str(fake),env=env,
+                    stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                connects.append(proc)
+                return NativeAgent(proc,event,timeout=15)
+            ctl=SessionController(root/"claims.sqlite",connect,workspace)
+            api=LocalAgent(ctl,peer_uid=os.getuid())
+            srv=await asyncio.start_unix_server(api.handle,path=str(root/"broker.sock"),limit=MAX_LINE)
+            client_path=Path(__file__).resolve().parents[2]/"jasper_agent_client.py"
+            spec=importlib.util.spec_from_file_location("home_native_testclient",client_path)
+            client=importlib.util.module_from_spec(spec);spec.loader.exec_module(client)
+            client.SOCKET=str(root/"broker.sock")
+            calls=[]
+            async def lookup(query):calls.append(query);return "mock "+query
+            try:
+                self.assertEqual((await client.request("enable"))["state"],"enabled")
+                with self.assertRaises(ValueError):await client.request("chat",origin="tg",request_id="tg",text="bad",lookup=lookup)
+                result=await client.request("chat",request_id="m1",text="owner",lookup=lookup,family_room="family")
+                self.assertEqual(result["text"],"owner reply")
+                self.assertEqual(calls,["alpha","beta"]);self.assertEqual(len(connects),1)
+                # Unrelated same-UID process cannot query the live relay path.
+                from pilot import memory_socket_lookup
+                denied=await asyncio.to_thread(memory_socket_lookup,ctl.memory.path,"not descendant")
+                self.assertFalse(denied["ok"])
+                self.assertEqual(calls,["alpha","beta"])
+            finally:
+                srv.close();await srv.wait_closed();await ctl.close()
+                self.assertFalse(list(workspace.glob(".agy-memory-*")))

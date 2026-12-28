@@ -27,7 +27,7 @@ class LocalAgent:
         self.peer_uid = peer_uid
         self.active = False
 
-    async def dispatch(self, data):
+    async def dispatch(self, data, *, memory_callback=None):
         if not isinstance(data, dict):
             raise Refused("invalid_request")
         op = data.get("op")
@@ -43,6 +43,11 @@ class LocalAgent:
             if op != "chat":
                 raise Refused("invalid_request")
             fields.add("room_key")
+        wants_memory = data.get("memory_tools") is True
+        if wants_memory:
+            if op != "chat" or data.get("origin")!="home" or memory_callback is None:
+                raise Refused("invalid_request")
+            fields.add("memory_tools")
         if set(data) != fields:
             raise Refused("invalid_request")
         identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"], data.get("room_key"))
@@ -67,7 +72,8 @@ class LocalAgent:
         if op in ("turn", "chat"):
             if not self.active:
                 raise Refused("agent_disabled")
-            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op=="chat")
+            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op=="chat",
+                **({"memory_callback":memory_callback} if wants_memory else {}))
         raise Refused("invalid_request")
 
     async def handle(self, reader, writer):
@@ -83,7 +89,27 @@ class LocalAgent:
                 req = json.loads(line)
             except (ValueError, UnicodeError):
                 raise Refused("invalid_request") from None
-            result = {"ok": True, **await self.dispatch(req)}
+            # Only the verified Home peer on this exact request may answer
+            # callbacks. No identity, room or mutation parameters leave broker.
+            queries=0
+            async def lookup(query):
+                nonlocal queries
+                from pilot import valid_query
+                if queries>=2 or not valid_query(query):
+                    raise Refused("invalid_memory_callback")
+                queries+=1
+                writer.write((json.dumps({"type":"memory_search","id":queries,"query":query},ensure_ascii=False)+"\n").encode())
+                await asyncio.wait_for(writer.drain(),3)
+                line=await asyncio.wait_for(reader.readline(),17)
+                if not line.endswith(b"\n") or len(line)>64*1024:
+                    raise Refused("invalid_memory_result")
+                reply=json.loads(line)
+                if (not isinstance(reply,dict) or set(reply)!={"type","id","text"}
+                        or reply["type"]!="memory_result" or type(reply["id"]) is not int or reply["id"]!=queries
+                        or not isinstance(reply["text"],str) or len(reply["text"])>8000):
+                    raise Refused("invalid_memory_result")
+                return reply["text"]
+            result = {"ok": True, **await self.dispatch(req,memory_callback=lookup)}
         except Refused as e:
             result = {"ok": False, "error": str(e)}
         except (ValueError, asyncio.TimeoutError):
