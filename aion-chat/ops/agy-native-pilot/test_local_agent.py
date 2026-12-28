@@ -146,3 +146,23 @@ for line in sys.stdin:
             finally:
                 srv.close();await srv.wait_closed();await ctl.close()
                 self.assertFalse(list(workspace.glob(".agy-memory-*")))
+
+
+class SelectedModeTest(LocalTest):
+    async def test_persisted_selection_allows_activity_after_service_restart(self):
+        self.assertEqual((await self.request({"op":"status"}))["state"],"disabled")
+        d=self.req("activity",request_id="diary1",text="write diary")
+        d.update(scope="home_activity",owner_verified=False,selected_mode=True)
+        self.assertEqual((await self.request(d))["text"],"ok")
+        self.assertEqual((await self.request({**d,"request_id":"activity2","text":"daily activity"}))["text"],"ok")
+        self.assertEqual([a.calls for a in self.agents],[["write diary"],["daily activity"]])
+        self.assertEqual(self.agents[0].proc.returncode,0)
+        self.assertEqual((await self.request(d))["error"],"already_claimed")
+    async def test_activity_cannot_be_tg_or_unselected(self):
+        d=self.req("activity",request_id="bad",text="no")
+        d.update(scope="home_activity",owner_verified=False,selected_mode=True)
+        for invalid in [dict(d,origin="tg"),dict(d,owner_verified=True),dict(d,actor="cloudy"),dict(d,selected_mode=False),dict(d,memory_tools=True)]:
+            result=await self.request(invalid)
+            self.assertFalse(result["ok"])
+        self.assertEqual([],self.agents)
+        self.assertEqual((await self.request({"op":"status"}))["state"],"disabled")

@@ -25,6 +25,7 @@ class Identity:
     origin: str
     owner_verified: bool
     room_key: str | None = None
+    selected_mode: bool = False
 
 
 class SessionController:
@@ -41,7 +42,14 @@ class SessionController:
         self.chunks = []
 
     def _auth(self, identity):
-        if identity.actor != "jasper" or identity.owner_verified is not True:
+        if identity.actor != "jasper":
+            raise Refused("owner_private_jasper_only")
+        if (identity.scope=="home_activity" and identity.origin=="home" and identity.owner_verified is False
+                and identity.selected_mode is True and identity.room_key is None):
+            return ("home_activity",)
+        if identity.owner_verified is not True:
+            raise Refused("owner_private_jasper_only")
+        if identity.selected_mode is True and identity.origin!="home":
             raise Refused("owner_private_jasper_only")
         if identity.scope == "private" and identity.origin in ("home", "tg") and identity.room_key is None:
             return ("private",)
@@ -85,7 +93,7 @@ class SessionController:
 
     async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None):
         scope = self._auth(identity)
-        if memory_callback is not None and (not contextual or identity.origin!="home" or not callable(memory_callback)):
+        if memory_callback is not None and (not contextual or identity.origin!="home" or identity.owner_verified is not True or not callable(memory_callback)):
             raise Refused("owner_private_jasper_only")
         scope = (*scope, "home_memory" if memory_callback is not None else "no_memory")
         if identity.scope != "private" and not contextual:
@@ -93,6 +101,8 @@ class SessionController:
         if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
                 or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>(131072 if contextual else 16384)):
             raise Refused("invalid_turn")
+        if identity.scope=="home_activity":
+            scope=(*scope,request_id)  # fresh native session for each independent background task
         # Explicit mode entry and consent are enforced in the authenticated
         # Home/TG adapter. No fallback, automatic wake or prefetch here.
         if self.lock.locked():

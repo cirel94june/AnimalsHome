@@ -37,20 +37,29 @@ class LocalAgent:
                     "reset_required": self.controller.failed,
                     "run_device": os.stat("/run").st_dev}
         fields = {"op", "actor", "scope", "origin", "owner_verified"}
-        if op in ("turn", "chat"):
+        if op in ("turn", "chat", "activity"):
             fields |= {"request_id", "text"}
         if data.get("scope") == "home_family":
             if op != "chat":
                 raise Refused("invalid_request")
             fields.add("room_key")
+        selected = data.get("selected_mode") is True
+        if selected:
+            if op not in ("chat","activity") or data.get("origin")!="home":
+                raise Refused("invalid_request")
+            fields.add("selected_mode")
+        if op=="activity" and (not selected or data.get("scope")!="home_activity"):
+            raise Refused("invalid_request")
+        if data.get("scope")=="home_activity" and op!="activity":
+            raise Refused("invalid_request")
         wants_memory = data.get("memory_tools") is True
         if wants_memory:
-            if op != "chat" or data.get("origin")!="home" or memory_callback is None:
+            if op != "chat" or data.get("origin")!="home" or memory_callback is None or data.get("owner_verified") is not True:
                 raise Refused("invalid_request")
             fields.add("memory_tools")
         if set(data) != fields:
             raise Refused("invalid_request")
-        identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"], data.get("room_key"))
+        identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"], data.get("room_key"), selected)
         self.controller._auth(identity)
         # This assertion is trusted only after kernel peer UID verification.
         # Home must independently authenticate the actual owner for all commands.
@@ -69,10 +78,13 @@ class LocalAgent:
                 raise Refused("agent_disabled")
             await self.controller.reset(identity)
             return {"state": "enabled", "reset": True}
-        if op in ("turn", "chat"):
+        if op in ("turn", "chat", "activity"):
+            if not self.active and selected:
+                # Owner persisted a Home choice; socket service restart is not a switch back.
+                self.active=True
             if not self.active:
                 raise Refused("agent_disabled")
-            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op=="chat",
+            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity"),
                 **({"memory_callback":memory_callback} if wants_memory else {}))
         raise Refused("invalid_request")
 
