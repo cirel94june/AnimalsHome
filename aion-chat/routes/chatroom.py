@@ -4901,7 +4901,8 @@ async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_
             chat_id=room_id, group=group, query_text=seat_chat.hub_query_for(actor_id,msgs),
             include_image_attachments=False,
             **({"history_before":history_before} if history_before is not None else {}))
-        raw, receipts = await native.home_chat(messages, msg_id, family_room=room_id if group else None)
+        raw, receipts = await native.home_chat(messages, msg_id, family_room=room_id if group else None,
+                                               room_id=room_id, question=memory_hub_bridge.paired_user_message(msgs,actor_id))
         clean = _visible_chatroom_text(raw).strip()
         if not clean:
             raise native.NativeUnavailable("empty_response")

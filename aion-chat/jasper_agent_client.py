@@ -9,7 +9,7 @@ MAX_REPLY=512*1024
 class NativeUnavailable(RuntimeError):
     pass
 
-async def request(op, *, origin="home", request_id=None, text=None, family_room=None):
+async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None):
     if op not in ALLOWED or origin not in ("home","tg"):
         raise ValueError("invalid native operation")
     data={"op":op}
@@ -22,16 +22,39 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         data.update(scope="home_family", room_key=hashlib.sha256(family_room.encode("utf-8")).hexdigest())
     if op in ("turn","chat"):
         data.update(request_id=request_id,text=text)
+    if lookup is not None:
+        if op != "chat" or origin != "home" or not callable(lookup):
+            raise ValueError("invalid_memory_callback")
+        data["memory_tools"] = True
     writer=None
     async def once():
         nonlocal writer
         reader,writer=await asyncio.open_unix_connection(SOCKET,limit=MAX_REPLY)
         writer.write((json.dumps(data,ensure_ascii=False)+"\n").encode())
         await writer.drain()
-        raw=await reader.readline()
-        if not raw.endswith(b"\n") or len(raw)>MAX_REPLY:
-            raise ValueError()
-        result=json.loads(raw)
+        searches = 0
+        while True:
+            raw=await reader.readline()
+            if not raw.endswith(b"\n") or len(raw)>MAX_REPLY:
+                raise ValueError()
+            result=json.loads(raw)
+            if not isinstance(result,dict) or result.get("type") != "memory_search":
+                break
+            query = result.get("query")
+            rid = result.get("id")
+            if (lookup is None or set(result) != {"type","id","query"}
+                    or type(rid) is not int or rid != searches+1 or searches >= 2
+                    or not valid_memory_query(query)):
+                raise ValueError("invalid_memory_callback")
+            searches += 1
+            try:
+                found = await asyncio.wait_for(lookup(query.strip()), 15)
+                if not isinstance(found,str) or len(found)>8000:
+                    raise ValueError()
+            except Exception:
+                found = "记忆查询暂不可用，不能据此认定没有这段经历。"
+            writer.write((json.dumps({"type":"memory_result","id":rid,"text":found},ensure_ascii=False)+"\n").encode())
+            await writer.drain()
         if not isinstance(result,dict) or type(result.get("ok")) is not bool:
             raise ValueError()
         # Do not expose private runtime metadata to either surface.
@@ -130,11 +153,39 @@ def home_prompt(messages, *, family_room=None):
         raise NativeUnavailable("原生 AGY 上下文太长，未截断或自动换粮")
     return prompt, receipts
 
-async def home_chat(messages, request_id, *, family_room=None):
+def valid_memory_query(query):
+    return isinstance(query, str) and 0 < len(query.strip()) <= 80 and len(query) <= 80 and all(ord(ch)>=32 for ch in query)
+
+
+async def home_memory_lookup(query, *, room_id, group, question):
+    """Reuse Home's current Hub visibility and capability checks; no legacy fallback."""
+    if not home_selected() or not valid_family_room(room_id) or not valid_memory_query(query):
+        return "当前记忆查询范围未确认。"
+    from capabilities import is_capability_enabled
+    if not is_capability_enabled("memory_search"):
+        return "当前记忆检索能力已关闭。"
+    from active_memory_search import MemorySearchRequest
+    from hub_active_search import hub_search_context, KEEPSAKE_HELP, MANAGE_HELP
+    result = await hub_search_context("ai3", [MemorySearchRequest(query=query.strip())],
+        str(question or "")[:500], scene="private_group" if group else "private", chat_id=room_id)
+    if not isinstance(result,str):
+        return "跨端记忆暂未连接，不能据此认定没有这段经历。"
+    result = "\n".join(line for line in result.splitlines()
+        if line not in (KEEPSAKE_HELP,MANAGE_HELP) and not (line.startswith("mem:") and " 可整理版本=" in line))
+    return result[:8000]
+
+
+async def home_chat(messages, request_id, *, family_room=None, room_id=None, question=""):
     if not home_selected():
         raise NativeUnavailable("口粮选择刚刚改变，请重新发送")
     prompt, receipts = home_prompt(messages, family_room=family_room)
-    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room)
+    lookup = None
+    if room_id is not None:
+        if not valid_family_room(room_id) or (family_room is not None and family_room != room_id):
+            raise NativeUnavailable("native_scope_denied")
+        async def lookup(query):
+            return await home_memory_lookup(query, room_id=room_id, group=family_room is not None, question=question)
+    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room, lookup=lookup)
     if not result.get("ok"):
         raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
     return result["text"], receipts

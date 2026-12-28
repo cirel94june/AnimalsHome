@@ -185,3 +185,41 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,1)
             await fn("family",[dict(msgs[0],attachments=[{}])],asyncio.Queue(),30,"r3",None,group=True,native_turn_id="m1")
             self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,2)
+
+class NativeReadOnlyMemoryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_home_query_reuses_bound_identity_and_no_write(self):
+        import jasper_agent_client as native
+        from dataclasses import dataclass
+        @dataclass(frozen=True)
+        class Query: query:str
+        cap=types.ModuleType("capabilities");cap.is_capability_enabled=lambda name:name=="memory_search"
+        req=types.ModuleType("active_memory_search");req.MemorySearchRequest=Query
+        hub=types.ModuleType("hub_active_search");hub.KEEPSAKE_HELP="WRITE_HELP";hub.MANAGE_HELP="MANAGE_HELP"
+        hub.hub_search_context=AsyncMock(return_value="evidence\nWRITE_HELP\nMANAGE_HELP\nmem:x 可整理版本=secret")
+        with patch.dict(sys.modules,{"capabilities":cap,"active_memory_search":req,"hub_active_search":hub}),patch.object(native,"home_selected",return_value=True):
+            result=await native.home_memory_lookup("topic",room_id="family",group=True,question="owner question")
+            self.assertEqual(result,"evidence")
+            hub.hub_search_context.assert_awaited_once_with("ai3",[Query("topic")],"owner question",scene="private_group",chat_id="family")
+            result=await native.home_memory_lookup("private",room_id="private-room",group=False,question="")
+            self.assertEqual(result,"evidence")
+            self.assertEqual(hub.hub_search_context.await_args.kwargs["scene"],"private")
+            await native.home_memory_lookup("x"*81,room_id="family",group=True,question="")
+            cap.is_capability_enabled=lambda name:False
+            await native.home_memory_lookup("topic",room_id="family",group=True,question="")
+            self.assertEqual(hub.hub_search_context.await_count,2)
+
+    async def test_reject_callback_without_home_or_extra_identity(self):
+        import jasper_agent_client as native
+        lookup=AsyncMock(return_value="bad")
+        with tempfile.TemporaryDirectory() as d:
+            path=str(Path(d)/"sock")
+            async def handle(r,w):
+                await r.readline()
+                w.write(b'{"type":"memory_search","id":1,"query":"x","actor":"other"}\n')
+                await w.drain();w.close();await w.wait_closed()
+            server=await asyncio.start_unix_server(handle,path=path)
+            try:
+                with patch.object(native,"SOCKET",path):
+                    with self.assertRaises(native.NativeUnavailable):await native.request("chat",request_id="id",text="hello",lookup=lookup)
+                lookup.assert_not_awaited()
+            finally:server.close();await server.wait_closed()
