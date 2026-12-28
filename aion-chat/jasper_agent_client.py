@@ -3,7 +3,7 @@ import asyncio
 import json
 
 SOCKET="/run/jasper-agy-agent.sock"
-ALLOWED={"status","enable","disable","reset","turn"}
+ALLOWED={"status","enable","disable","reset","turn","chat"}
 MAX_REPLY=512*1024
 
 class NativeUnavailable(RuntimeError):
@@ -15,7 +15,7 @@ async def request(op, *, origin="home", request_id=None, text=None):
     data={"op":op}
     if op!="status":
         data.update(actor="jasper",scope="private",origin=origin,owner_verified=True)
-    if op=="turn":
+    if op in ("turn","chat"):
         data.update(request_id=request_id,text=text)
     writer=None
     async def once():
@@ -31,7 +31,7 @@ async def request(op, *, origin="home", request_id=None, text=None):
             raise ValueError()
         # Do not expose private runtime metadata to either surface.
         if result["ok"]:
-            if op=="turn":
+            if op in ("turn","chat"):
                 if not isinstance(result.get("text"),str) or not result["text"].strip() or result.get("stopReason")!="end_turn":
                     raise ValueError()
                 return {"ok":True,"text":result["text"],"stopReason":"end_turn"}
@@ -42,7 +42,7 @@ async def request(op, *, origin="home", request_id=None, text=None):
             "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed"
         } else "native_turn_unconfirmed"}
     try:
-        return await asyncio.wait_for(once(),95 if op=="turn" else 8)
+        return await asyncio.wait_for(once(),185 if op in ("turn","chat") else 8)
     except FileNotFoundError:
         if op=="status": return {"ok":True,"state":"offline","busy":False,"reset_required":False}
         raise NativeUnavailable("native_service_offline") from None
@@ -53,3 +53,4 @@ async def request(op, *, origin="home", request_id=None, text=None):
             writer.close()
             try: await asyncio.wait_for(writer.wait_closed(),1)
             except (OSError,asyncio.TimeoutError): pass
+
