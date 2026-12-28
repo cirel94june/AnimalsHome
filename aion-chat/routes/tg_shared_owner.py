@@ -156,3 +156,7 @@ async def write(request: Request):
     # A committed write and subsequent read are distinct operations. Return
     # only a receipt; the UI reloads independently and never retries a write.
     return JSONResponse({"ok":True,"live_execution":False},headers=HEADERS)
+
+# Native private workspace extends the existing owner gateway; no startup changes.
+from routes.jasper_agent import router as jasper_agent_router
+router.include_router(jasper_agent_router)
