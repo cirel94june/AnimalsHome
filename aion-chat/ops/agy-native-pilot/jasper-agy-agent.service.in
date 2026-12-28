@@ -1,0 +1,34 @@
+[Unit]
+Description=Jasper owner-only native Antigravity agent
+Requires=jasper-agy-agent.socket
+After=jasper-agy-agent.socket
+
+[Service]
+Type=simple
+User=jasper-agy
+Group=jasper-agy
+WorkingDirectory=/var/lib/jasper-agy/workspace
+ExecStart=/usr/bin/python3 -B -s /opt/jasper-agy/runtime/local_agent.py
+Environment=HOME=/var/lib/jasper-agy
+Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
+UnsetEnvironment=PYTHONPATH PYTHONHOME
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/jasper-agy
+InaccessiblePaths=/srv /var/lib/hub-fixed-release -/var/lib/aionshome -/var/lib/animalshome -/var/lib/memory-hub -/var/backups -/etc/aionshome.env -/etc/animalshome -/etc/animalshome-runtime.env -/etc/sentinelx -/var/lib/sentinelx -/opt/sentinelx-cloud-core -/var/lib/xhs-browser
+TemporaryFileSystem=/run:mode=0700
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressDeny=@HOST_IPS@
+MemoryMax=1536M
+TasksMax=128
+TimeoutStopSec=20
+KillMode=control-group
+Restart=no
