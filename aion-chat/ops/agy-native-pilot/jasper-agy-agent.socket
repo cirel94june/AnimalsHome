@@ -1,0 +1,14 @@
+[Unit]
+Description=Local Home-only socket for Jasper native agent
+
+[Socket]
+ListenStream=/run/jasper-agy-agent.sock
+SocketUser=root
+SocketGroup=aionshome
+SocketMode=0660
+RemoveOnStop=yes
+Accept=no
+Service=jasper-agy-agent.service
+
+[Install]
+WantedBy=sockets.target
