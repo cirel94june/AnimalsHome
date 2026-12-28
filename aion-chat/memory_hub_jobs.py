@@ -47,6 +47,9 @@ _status: dict[str, Any] = {"handoff": {}, "dream": {}}
 
 def own_model(actor: str) -> str:
     """该 AI 自己的模型键；不可用时返回空串（调用方必须跳过）。"""
+    import jasper_agent_client as native
+    if actor == "ai3" and native.home_selected():
+        return native.NATIVE_ROUTE
     try:
         import actors
         key = str((actors.get_actor(actor) or {}).get("model") or "").strip()
@@ -64,6 +67,11 @@ def background_model(actor: str, usual: str = "") -> str:
     """后台活动用的模型。名片里选了「后台用的线路」、而且和平时是同一个模型时用它（只是换一家中转站，
     比如聊天走按次、后台走按量）；否则照旧用平时的（usual，不传就是 TA 自己的模型）。"""
     from config import codex_forbidden, others_private_route, same_underlying_model
+    import jasper_agent_client as native
+    if actor == "ai3" and native.home_selected():
+        return native.NATIVE_ROUTE
+    if native.is_native_route(usual):
+        return ""
     base = usual or own_model(actor)
     if codex_forbidden(actor, base) or others_private_route(actor, base):
         base = ""  # 没有合法线路就是没有，调用方会提示去接线路，不回到 Codex、不借别人的专属线路
@@ -94,6 +102,9 @@ def still_own_model(actor: str, key: str) -> bool:
 
 
 def model_label(key: str) -> str:
+    import jasper_agent_client as native
+    if native.is_native_route(key):
+        return "AGY（订阅）"
     return str((MODELS.get(key) or {}).get("model") or key)[:60]
 
 

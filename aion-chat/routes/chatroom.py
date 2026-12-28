@@ -4880,45 +4880,15 @@ def _native_jasper_ready():
     return actor
 
 
-async def _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before, *, group=False, native_turn_id=None):
+def _native_home_turn_allowed(room_id, msgs, *, group=False, native_turn_id=None):
     import jasper_agent_client as native
-    actor_id = "ai3"
-    await _q.put({"type":"seat_start", "id":msg_id, "actor":actor_id})
-    try:
-        _native_jasper_ready()
-        if group and not native.valid_family_room(room_id):
-            raise native.NativeUnavailable("native_scope_denied")
-        pending = memory_hub_bridge.pending_user_turn(msgs, actor_id)
-        if native_turn_id is not None and (not pending or str(pending.get("id")) != str(native_turn_id)):
-            raise native.NativeUnavailable("这句已被其他消息更新或已经回复，未再次使用 AGY")
-        if pending and pending.get("attachments"):
-            raise native.NativeUnavailable("AGY 当前仅支持文字，未自动换粮")
-        try:
-            merged = await seat_chat.merged_messages(actor_id, context_limit, **({"group_room_id": room_id} if group else {}), **({"history_before":history_before} if history_before is not None else {}))
-        except Exception:
-            merged = []
-        messages = await seat_chat.build_context(actor_id, merged or msgs, context_limit=context_limit,
-            chat_id=room_id, group=group, query_text=seat_chat.hub_query_for(actor_id,msgs),
-            include_image_attachments=False,
-            **({"history_before":history_before} if history_before is not None else {}))
-        raw, receipts = await native.home_chat(messages, msg_id, family_room=room_id if group else None,
-                                               room_id=room_id, question=memory_hub_bridge.paired_user_message(msgs,actor_id))
-        clean = _visible_chatroom_text(raw).strip()
-        if not clean:
-            raise native.NativeUnavailable("empty_response")
-    except Exception as exc:
-        await _save_chatroom_reply_failure(room_id, actor_id, _q, str(exc) if isinstance(exc,native.NativeUnavailable) else "native_turn_unconfirmed", msg_id=msg_id)
-        return
-    # Do not route command followups through the original paid model. Save
-    # normal visible text and capture the usual turn for the existing Hub.
-    msg = await _save_msg(room_id, actor_id, clean, msg_id, auto_tts=False)
-    await _q.put({"type":"seat_chunk", "actor":actor_id, "content":clean})
-    await _q.put({"type":"seat_done", "actor":actor_id, "message":msg})
-    paired = memory_hub_bridge.paired_user_message(msgs,actor_id)
-    if paired:
-        memory_hub_bridge.schedule_chatroom_capture(actor_id, paired, clean, "group" if group else "private",room_id)
-    if receipts:
-        await memory_hub_bridge.acknowledge_model_delivery(receipts)
+    if group and not native.valid_family_room(room_id):
+        raise native.NativeUnavailable("native_scope_denied")
+    pending = memory_hub_bridge.pending_user_turn(msgs, "ai3")
+    if native_turn_id is not None and (not pending or str(pending.get("id")) != str(native_turn_id)):
+        raise native.NativeUnavailable("这句已被其他消息更新或已经回复，未再次使用 AGY")
+    if pending and pending.get("attachments"):
+        raise native.NativeUnavailable("AGY 当前仅支持文字，未自动换粮")
 
 
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
@@ -4939,8 +4909,11 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
         if actor_id != "ai3" or extra_prompt or hub_background or not capture_user_turn or (group and room.get("type") != "group"):
             await _save_chatroom_reply_failure(room_id, actor_id, _q, "native_scope_denied", msg_id=msg_id)
             return
-        await _generate_native_jasper_private(room_id, msgs, _q, context_limit, msg_id, history_before, group=group, native_turn_id=native_turn_id)
-        return
+        try:
+            _native_home_turn_allowed(room_id,msgs,group=group,native_turn_id=native_turn_id)
+        except Exception as exc:
+            await _save_chatroom_reply_failure(room_id, actor_id, _q, str(exc), msg_id=msg_id)
+            return
     try:
         _, model_key = seat_chat.check_ready(actor_id)
     except seat_chat.SeatNotReady as exc:
@@ -4948,6 +4921,12 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
         return
     from config import ensure_model_unchanged, model_snapshot
     pinned = model_snapshot(model_key)  # 取记忆要等几秒，期间线路被删/改就不生成，不换模型
+    import jasper_agent_client as native
+    selected_native=native.is_native_route(model_key)
+    if native_home and not selected_native:
+        await _save_chatroom_reply_failure(room_id,actor_id,_q,"口粮设置已改变，未自动换粮",msg_id=msg_id)
+        return
+    native_receipts=[]
     await _q.put({"type": "seat_start", "id": msg_id, "actor": actor_id})
     usage_meta: dict = {}
     from cache_request_trace import seed as seed_cache_trace
@@ -4969,7 +4948,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                 query_text=seat_chat.hub_query_for(actor_id, msgs, system_wake=bool(extra_prompt),
                                                    her_turn=capture_user_turn),
                 background=hub_background or bool(extra_prompt) or not capture_user_turn,
-                include_image_attachments=not bool(extra_prompt),
+                include_image_attachments=not bool(extra_prompt) and not selected_native,
                 **({"history_before": history_before} if history_before is not None else {}))
             add_rich_ui_prompt(messages)
             if extra_prompt:  # 系统叫 TA 来说话（比如闹铃到点），不是有人发了消息
@@ -4986,7 +4965,17 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
             if not _seat_still_ready(actor_id, model_key):  # 取记忆 / 上下文期间被停用、清空人设或改选了模型
                 raise RuntimeError("座位设置刚刚改动了（停用、人设或模型），这次没有回复，也没有换人")
             ensure_model_unchanged(model_key, pinned)  # 和下面发起调用之间没有 await
-            async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta), usage_meta, status_prefix=CLI_STATUS_PREFIX):
+            async def chosen_stream():
+                nonlocal native_receipts
+                if native_home:
+                    text,native_receipts=await native.home_chat(messages,msg_id,
+                        family_room=room_id if group else None,room_id=room_id,
+                        question=memory_hub_bridge.paired_user_message(msgs,actor_id),allow_commands=True)
+                    yield text
+                else:
+                    async for part in stream_ai(messages, model_key, usage_meta):
+                        yield part
+            async for chunk in isolate_model_stream(chosen_stream(), usage_meta, status_prefix=CLI_STATUS_PREFIX):
                 if not isinstance(chunk, str):
                     continue
                 if chunk.startswith(CLI_STATUS_PREFIX):
@@ -5042,6 +5031,11 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
     msg = await _save_msg(room_id, actor_id, clean_text, msg_id, attachments=music_atts or None, auto_tts=False,
                           usage_meta=usage_meta, reasoning_content=usage_meta.get("reasoning_content", "").strip())
     await _q.put({"type": "seat_done", "actor": actor_id, "message": msg})
+    if native_receipts:
+        try:
+            await memory_hub_bridge.acknowledge_model_delivery(native_receipts)
+        except Exception:
+            pass
     if group:
         await _turtle_soup(room_id, actor_id, clean_text, _q)
     _spawn_seat_followups(room_id, actor_id, model_key, triggered, pinned)
@@ -5281,7 +5275,8 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
         order = group_mentions.clean_order(load_chatroom_config().get("speak_order") or [], members)
     else:
         order = [first_responder, "connor" if first_responder == "aion" else "aion"] + seats
-    # One AGY turn only for a member in the original owner-triggered order.
+    # Direct owner turn uses the scoped MCP session. Subsequent dog responses
+    # follow the same selected AGY seat via the normal activity stream.
     native_initial = native_home and "ai3" in order
     native_used = False
     turn = group_mentions.Turn(order, members)
@@ -5304,9 +5299,7 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
                                          connor_model_key=connor_model_key, tts_enabled=tts_enabled,
                                          tts_voice=tts_connor_voice, digest_result=digest, whisper_mode=whisper_mode)
         else:  # 狗蛋等座位：能看到前面所有人的话
-            if actor == "ai3" and native_used:
-                continue
-            use_native = actor == "ai3" and native_initial
+            use_native = actor == "ai3" and native_initial and not native_used
             if use_native:
                 native_used = True
             await _generate_seat_reply(room_id, room_now, current, _q, context_limit, actor=actor, group=True,

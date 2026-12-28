@@ -2680,6 +2680,28 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
     meta = meta if meta is not None else {}
     meta.pop("_memory_hub_delivery_receipts", None)
     meta.pop("provider_error", None)
+    import jasper_agent_client as native
+    if native.is_native_route(model_key):
+        # A process-local marker is issued only by Jasper's trusted seat route.
+        # Raw API model-name input never reaches this native agent branch.
+        cancel_event=kwargs.get("cancel_event",args[2] if len(args)>2 else None)
+        max_tokens=kwargs.get("max_tokens",args[1] if len(args)>1 else None)
+        prepared=with_current_device_context(messages) if kwargs.get("include_device_context",True) else messages
+        try:
+            text, receipts=await native.activity_chat(prepared,cancel_event=cancel_event,max_tokens=max_tokens)
+            if not text.strip():
+                raise native.NativeUnavailable("AGY 没有返回有效内容")
+            yield text
+            if receipts:
+                try:
+                    import memory_hub_bridge
+                    await memory_hub_bridge.acknowledge_model_delivery(receipts)
+                except Exception:
+                    pass
+        except Exception as error:
+            meta["provider_error"]=str(error) if isinstance(error,native.NativeUnavailable) else "AGY 任务未确认"
+            raise
+        return
     resolved = resolve_model_key(model_key)
     counted = resolved in MODELS and not is_model_deprecated(resolved)
     # 发请求之前就定下这次算哪条线路；请求途中改绑 / 删掉模型也不影响这一笔

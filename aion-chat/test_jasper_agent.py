@@ -150,8 +150,9 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
         fn=g[node.name]
         with patch.object(group_mentions,"find_mentions",side_effect=mentions):
             await fn("family",room,msgs,"a","b",asyncio.Queue(),30,native_home=True,native_turn_id="m1")
-            self.assertEqual(seat.await_count,1);self.assertTrue(seat.await_args.kwargs["native_home"])
-            self.assertEqual(seat.await_args.kwargs["native_turn_id"],"m1")
+            self.assertGreaterEqual(seat.await_count,2)
+            owner_calls=[call for call in seat.await_args_list if call.kwargs["native_home"]]
+            self.assertEqual(len(owner_calls),1);self.assertEqual(owner_calls[0].kwargs["native_turn_id"],"m1")
             seat.reset_mock();msgs[0]["content"]="@fox"
             await fn("family",room,msgs,"a","b",asyncio.Queue(),30,native_home=True,native_turn_id="m1")
             self.assertTrue(seat.await_count>=1)
@@ -161,29 +162,47 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(not call.kwargs["native_home"] for call in seat.await_args_list))
 
     async def test_group_capture_and_superseded_turn(self):
-        import ast
+        import ast, re, time, httpx
         from unittest.mock import Mock
         import jasper_agent_client as native
         source=ast.parse((Path(__file__).parent/"routes/chatroom.py").read_text())
-        nodes=[n for n in source.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef)) and n.name in ("_native_jasper_ready","_generate_native_jasper_private")]
-        seat=Mock();seat.actors.get_actor.return_value={"enabled":True};seat.actors.persona_sections.return_value={"identity_core":"persona"}
+        names=("_native_home_turn_allowed","_generate_seat_reply")
+        nodes=[n for n in source.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef)) and n.name in names]
+        seat=Mock();seat.check_ready.return_value=({},native.NATIVE_ROUTE)
+        seat.SeatNotReady=RuntimeError
         seat.merged_messages=AsyncMock(return_value=[]);seat.build_context=AsyncMock(return_value=[{"role":"user","content":"group"}])
-        hub=Mock();hub.pending_user_turn.side_effect=lambda rows,actor: rows[-1] if rows else None
+        hub=Mock();hub.pending_user_turn.side_effect=lambda rows,actor:rows[-1] if rows else None
         hub.paired_user_message.return_value="user";hub.acknowledge_model_delivery=AsyncMock()
-        save=AsyncMock(return_value={"id":"reply"});fail=AsyncMock()
-        g=dict(seat_chat=seat,memory_hub_bridge=hub,_save_msg=save,_save_chatroom_reply_failure=fail,_visible_chatroom_text=lambda x:x)
+        save=AsyncMock(return_value={"id":"reply"});fail=AsyncMock();cmd=AsyncMock(return_value=("answer",{}))
+        cfg=types.ModuleType("config");cfg.model_snapshot=lambda key:{"native":True};cfg.ensure_model_unchanged=Mock()
+        trace=types.ModuleType("cache_request_trace");trace.seed=lambda *a,**k:None
+        class Filter:
+            def feed(self,x):return x
+        policy=Mock();policy.OUTING_CMD_PATTERN=re.compile("never-match")
+        g=dict(seat_chat=seat,memory_hub_bridge=hub,_save_msg=save,_save_chatroom_reply_failure=fail,
+               _save_chatroom_generation_failure=AsyncMock(),group_prompt_rows=lambda rows,room:rows,
+               asyncio=asyncio,time=time,httpx=httpx,add_rich_ui_prompt=lambda x:None,
+               append_group_turn_style=lambda *a:None,_group_reaction_context=lambda *a:"",
+               KnownCommandStreamFilter=Filter,_seat_still_ready=lambda *a:True,
+               isolate_model_stream=lambda gen,*a,**k:gen,CLI_STATUS_PREFIX="STATUS:",
+               _apply_group_likes=AsyncMock(return_value=("answer",False)),process_note_commands=AsyncMock(return_value="answer"),
+               mcp_policy=policy,_process_outing=AsyncMock(return_value="answer"),PRIVATE_WHISPER_CMD_PATTERN=re.compile("never-match"),
+               is_capability_enabled=lambda x:False,_process_seat_commands=cmd,_visible_chatroom_text=lambda x:x,
+               _music_attachments_from_triggered=lambda x:[],_spawn_seat_followups=Mock(),_turtle_soup=AsyncMock())
         exec(compile(ast.Module(body=nodes,type_ignores=[]),"reply","exec"),g)
-        fn=g["_generate_native_jasper_private"];msgs=[{"id":"m1","sender":"user","content":"hi","room_id":"family"}]
-        with patch.object(native,"home_chat",AsyncMock(return_value=("answer",[{"delivery_token":"sample"}]))) as call:
-            await fn("family",msgs,asyncio.Queue(),30,"r1",None,group=True,native_turn_id="m1")
+        fn=g["_generate_seat_reply"];msgs=[{"id":"m1","sender":"user","content":"hi","room_id":"family"}]
+        with patch.dict(sys.modules,{"config":cfg,"cache_request_trace":trace}),patch.object(native,"home_chat",AsyncMock(return_value=("answer",[{"delivery_token":"sample"}]))) as call:
+            await fn("family",{"type":"group"},msgs,asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="m1")
             self.assertEqual(seat.build_context.await_args.kwargs["group"],True)
             self.assertEqual(seat.merged_messages.await_args.kwargs["group_room_id"],"family")
             self.assertEqual(call.await_args.kwargs["family_room"],"family")
+            self.assertTrue(call.await_args.kwargs["allow_commands"])
+            self.assertEqual(cmd.await_count,1)
             self.assertEqual(hub.schedule_chatroom_capture.call_args.args[3],"group")
             self.assertEqual(hub.acknowledge_model_delivery.await_count,1)
-            await fn("family",msgs,asyncio.Queue(),30,"r2",None,group=True,native_turn_id="another")
+            await fn("family",{"type":"group"},msgs,asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="another")
             self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,1)
-            await fn("family",[dict(msgs[0],attachments=[{}])],asyncio.Queue(),30,"r3",None,group=True,native_turn_id="m1")
+            await fn("family",{"type":"group"},[dict(msgs[0],attachments=[{}])],asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="m1")
             self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,2)
 
 class NativeReadOnlyMemoryTest(unittest.IsolatedAsyncioTestCase):
@@ -223,3 +242,64 @@ class NativeReadOnlyMemoryTest(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(native.NativeUnavailable):await native.request("chat",request_id="id",text="hello",lookup=lookup)
                 lookup.assert_not_awaited()
             finally:server.close();await server.wait_closed()
+
+
+class OneRouteTest(unittest.IsolatedAsyncioTestCase):
+    async def test_typed_route_seat_background_and_cannot_forge(self):
+        import ast
+        from unittest.mock import Mock
+        import jasper_agent_client as native
+        base=Path(__file__).parent
+        def excerpt(file,names,scope):
+            tree=ast.parse((base/file).read_text())
+            nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names]
+            exec(compile(ast.Module(body=nodes,type_ignores=[]),file,"exec"),scope)
+        cfg=types.ModuleType("config");cfg.SETTINGS={native.HOME_ROUTE_KEY:True};cfg.save_settings=Mock()
+        cfg.codex_forbidden=lambda a,k:False;cfg.others_private_route=lambda a,k:False;cfg.same_underlying_model=lambda a,b:True
+        actors=types.ModuleType("actors");actors.get_actor=lambda a:{"model":"old","background_model":"old"}
+        models={"old":{"provider":"custom_openai"}}
+        class Changed(RuntimeError):pass
+        g={"MODELS":models,"is_model_deprecated":lambda k:False,"_clean_text":lambda x:str(x or ""),"default_model_key":lambda:"old","ModelChanged":Changed}
+        excerpt("config.py",{"model_snapshot","resolve_model_key","ensure_model_unchanged"},g)
+        excerpt("seat_chat.py",{"seat_model"},{**g,"actors":actors})
+        seat={**g,"actors":actors};excerpt("seat_chat.py",{"seat_model"},seat)
+        jobs={**g,"log":Mock()};excerpt("memory_hub_jobs.py",{"own_model","background_model"},jobs)
+        with patch.dict(sys.modules,{"config":cfg,"actors":actors}):
+            key=seat["seat_model"]("ai3")
+            self.assertIs(key,native.NATIVE_ROUTE);self.assertEqual(seat["seat_model"]("ai4"),"old")
+            self.assertIs(jobs["background_model"]("ai3","old"),key)
+            self.assertEqual(jobs["background_model"]("ai4","old"),"old")
+            self.assertIs(g["resolve_model_key"](key),key)
+            with self.assertRaises(Changed):g["resolve_model_key"](str(key))
+            pinned=g["model_snapshot"](key);g["ensure_model_unchanged"](key,pinned)
+            native.set_home_selected(False);self.assertEqual(seat["seat_model"]("ai3"),"old")
+            native.set_home_selected(True)
+            with self.assertRaises(Changed):g["ensure_model_unchanged"](key,pinned)
+
+    async def test_native_activity_stream_no_original_fallback(self):
+        import ast
+        from unittest.mock import Mock
+        import jasper_agent_client as native
+        tree=ast.parse((Path(__file__).parent/"ai_providers.py").read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="_stream_ai_counted")
+        scope={"with_current_device_context":lambda x:x,"resolve_model_key":Mock(side_effect=AssertionError("old route called")),
+               "_stream_ai":Mock(side_effect=AssertionError("old provider called"))}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"ai_providers","exec"),scope)
+        fn=scope[node.name];usage=types.ModuleType("usage_log")
+        with patch.dict(sys.modules,{"usage_log":usage}),patch.object(native,"activity_chat",AsyncMock(return_value=("reply",[]))) as call:
+            self.assertEqual([x async for x in fn("autonomy",[{"role":"user","content":"test"}],native.NATIVE_ROUTE,{})],["reply"])
+            self.assertEqual(call.await_count,1)
+            call.side_effect=native.NativeUnavailable("offline")
+            with self.assertRaises(native.NativeUnavailable):
+                [x async for x in fn("daily_diary",[],native.NATIVE_ROUTE,{})]
+            self.assertEqual(call.await_count,2);scope["resolve_model_key"].assert_not_called();scope["_stream_ai"].assert_not_called()
+
+    async def test_activity_wire_selected_and_no_attachments(self):
+        import jasper_agent_client as native
+        with patch.object(native,"home_selected",return_value=True),patch.object(native,"request",AsyncMock(return_value={"ok":True,"text":"done"})) as call:
+            result=await native.activity_chat([{"role":"user","content":"write diary"}])
+            self.assertEqual(result,("done",[]))
+            self.assertEqual(call.await_args.args,("activity",))
+            self.assertIs(call.await_args.kwargs["selected_mode"],True)
+            with self.assertRaises(native.NativeUnavailable):await native.activity_chat([{"role":"user","content":"picture","attachments":[{}]}])
+            self.assertEqual(call.await_count,1)

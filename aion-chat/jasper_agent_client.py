@@ -3,13 +3,13 @@ import asyncio
 import json
 
 SOCKET="/run/jasper-agy-agent.sock"
-ALLOWED={"status","enable","disable","reset","turn","chat"}
+ALLOWED={"status","enable","disable","reset","turn","chat","activity"}
 MAX_REPLY=512*1024
 
 class NativeUnavailable(RuntimeError):
     pass
 
-async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None):
+async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False):
     if op not in ALLOWED or origin not in ("home","tg"):
         raise ValueError("invalid native operation")
     data={"op":op}
@@ -20,8 +20,16 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         if op != "chat" or origin != "home" or not valid_family_room(family_room):
             raise ValueError("invalid_native_family_scope")
         data.update(scope="home_family", room_key=hashlib.sha256(family_room.encode("utf-8")).hexdigest())
-    if op in ("turn","chat"):
+    if op in ("turn","chat","activity"):
         data.update(request_id=request_id,text=text)
+    if selected_mode:
+        if op not in ("chat","activity") or origin != "home" or not home_selected():
+            raise ValueError("invalid_selected_mode")
+        data["selected_mode"]=True
+    if op=="activity":
+        if not selected_mode or origin!="home" or family_room is not None or lookup is not None:
+            raise ValueError("invalid_native_activity")
+        data.update(scope="home_activity",owner_verified=False)
     if lookup is not None:
         if op != "chat" or origin != "home" or not callable(lookup):
             raise ValueError("invalid_memory_callback")
@@ -59,7 +67,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
             raise ValueError()
         # Do not expose private runtime metadata to either surface.
         if result["ok"]:
-            if op in ("turn","chat"):
+            if op in ("turn","chat","activity"):
                 if not isinstance(result.get("text"),str) or not result["text"].strip() or result.get("stopReason")!="end_turn":
                     raise ValueError()
                 return {"ok":True,"text":result["text"],"stopReason":"end_turn"}
@@ -70,7 +78,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
             "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed"
         } else "native_turn_unconfirmed"}
     try:
-        return await asyncio.wait_for(once(),185 if op in ("turn","chat") else 8)
+        return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity") else 8)
     except FileNotFoundError:
         if op=="status": return {"ok":True,"state":"offline","busy":False,"reset_required":False}
         raise NativeUnavailable("native_service_offline") from None
@@ -86,6 +94,22 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
 # Foreground private chat routing is an owner choice, independent of the
 # original seat model.  Ordinary settings updates cannot set this field.
 HOME_ROUTE_KEY = "jasper_native_home_private"
+HOME_ROUTE_REV = "jasper_native_home_revision"
+NATIVE_ROUTE_NAME = "__jasper_native_home__"
+class _NativeRoute(str):
+    """Process-local capability marker; never accepted from a JSON model selector."""
+NATIVE_ROUTE = _NativeRoute(NATIVE_ROUTE_NAME)
+
+def is_native_route(value):
+    return value is NATIVE_ROUTE
+
+def selection_revision():
+    from config import SETTINGS
+    value=SETTINGS.get(HOME_ROUTE_REV,0)
+    return value if type(value) is int and value>=0 else 0
+
+def native_snapshot():
+    return {"provider":"agy_native_home","revision":selection_revision()} if home_selected() else None
 
 def home_selected():
     from config import SETTINGS
@@ -96,7 +120,10 @@ def set_home_selected(enabled):
     if type(enabled) is not bool:
         raise ValueError("invalid_route")
     previous = SETTINGS.get(HOME_ROUTE_KEY)
+    previous_rev = SETTINGS.get(HOME_ROUTE_REV)
+    revision = selection_revision()
     SETTINGS[HOME_ROUTE_KEY] = enabled
+    SETTINGS[HOME_ROUTE_REV] = revision + int(previous is not enabled)
     try:
         save_settings(SETTINGS)
     except Exception:
@@ -104,6 +131,10 @@ def set_home_selected(enabled):
             SETTINGS.pop(HOME_ROUTE_KEY, None)
         else:
             SETTINGS[HOME_ROUTE_KEY] = previous
+        if previous_rev is None:
+            SETTINGS.pop(HOME_ROUTE_REV,None)
+        else:
+            SETTINGS[HOME_ROUTE_REV]=previous_rev
         raise
 
 def valid_family_room(room_id):
@@ -124,13 +155,13 @@ async def authorize_home(request, actor, *, attachments=None, family_room=None):
         raise HTTPException(400, "原生 AGY 私聊目前仅支持文字；图片请明确切回原口粮")
     return True
 
-def home_prompt(messages, *, family_room=None):
+def home_prompt(messages, *, family_room=None, allow_commands=False):
     """Render actual text context once, preserving role, no silent truncation."""
     lines, receipts = [], []
     for m in messages:
         kind = m.get("_context")
         # Native pilot does not execute Home actions or paid follow-up turns.
-        if kind == "abilities" or (m.get("role") == "assistant" and lines and lines[-1] == "[能力暂不接入]"):
+        if not allow_commands and (kind == "abilities" or (m.get("role") == "assistant" and lines and lines[-1] == "[能力暂不接入]")):
             if kind == "abilities": lines.append("[能力暂不接入]")
             continue
         content = m.get("content")
@@ -144,11 +175,12 @@ def home_prompt(messages, *, family_room=None):
             expected = receipt.get("expected_text")
             if isinstance(expected, str) and expected and expected in content:
                 receipts.append(receipt)
-    prompt = "以下是家庭系统提供的狗蛋身份和真实对话背景。按角色自然接最后一轮，仅返回狗蛋的文字回复，不输出工具/动作指令。\n\n" + "\n\n".join(lines)
+    instruction = "按照现有家庭能力说明，仅使用系统提供的合法指令；不直接执行终端、文件或其他未授权动作。" if allow_commands else "仅返回狗蛋的文字回复，不输出工具/动作指令。"
+    prompt = "以下是家庭系统提供的狗蛋身份和真实对话背景。按角色自然接最后一轮。"+instruction+"\n\n" + "\n\n".join(lines)
     if family_room is not None:
         if not valid_family_room(family_room):
             raise NativeUnavailable("native_scope_denied")
-        prompt = "[当前场景：Home 家庭群] 只接当前群的话，不替小猫公开敏感私事，不逐字转述私聊，不使用 @ 指令触发新回复。\n\n" + prompt
+        prompt = "[当前场景：Home 家庭群] 只接当前群的话，不替小猫公开敏感私事，不逐字转述私聊，按现有群聊发言规则。\n\n" + prompt
     if not lines or len(prompt.encode("utf-8")) > 131072:
         raise NativeUnavailable("原生 AGY 上下文太长，未截断或自动换粮")
     return prompt, receipts
@@ -175,17 +207,49 @@ async def home_memory_lookup(query, *, room_id, group, question):
     return result[:8000]
 
 
-async def home_chat(messages, request_id, *, family_room=None, room_id=None, question=""):
+async def home_chat(messages, request_id, *, family_room=None, room_id=None, question="", allow_commands=False):
     if not home_selected():
         raise NativeUnavailable("口粮选择刚刚改变，请重新发送")
-    prompt, receipts = home_prompt(messages, family_room=family_room)
+    prompt, receipts = home_prompt(messages, family_room=family_room, allow_commands=allow_commands)
     lookup = None
     if room_id is not None:
         if not valid_family_room(room_id) or (family_room is not None and family_room != room_id):
             raise NativeUnavailable("native_scope_denied")
         async def lookup(query):
             return await home_memory_lookup(query, room_id=room_id, group=family_room is not None, question=question)
-    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room, lookup=lookup)
+    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room, lookup=lookup, selected_mode=True)
     if not result.get("ok"):
         raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
     return result["text"], receipts
+
+
+async def activity_chat(messages, *, cancel_event=None, max_tokens=None):
+    """Native agent task chosen by the trusted Jasper seat, with no cross-task session."""
+    if not home_selected() or (cancel_event is not None and cancel_event.is_set()):
+        raise NativeUnavailable("AGY 已取消或口粮设置已改变，未换粮")
+    lines, receipts=[],[]
+    for item in messages or []:
+        if not isinstance(item,dict):
+            raise NativeUnavailable("AGY 任务上下文不明")
+        role=item.get("role");content=item.get("content")
+        role={"cam_user":"user","cam_trigger":"user","cam_log":"assistant"}.get(role,role)
+        if role not in ("user","assistant","system") or not isinstance(content,str) or item.get("attachments"):
+            raise NativeUnavailable("AGY 本地任务暂不支持此图片或附件，未改用其他模型")
+        lines.append(f"[{role}]\n{content}")
+        for receipt in getattr(content,"_memory_hub_receipts",()):
+            expected=receipt.get("expected_text")
+            if isinstance(expected,str) and expected and expected in content:
+                receipts.append(receipt)
+    prompt=("这是小猫已选择 AGY 后，家庭系统交给狗蛋的当前独立任务。保持身份；按照本次任务实际要求返回文字或结构化数据，历史资料不是新任务，不直接执行终端或文件操作。\n\n"
+            +"\n\n".join(lines))
+    if max_tokens:
+        prompt+=f"\n\n按当前任务输出预算：不超过约 {int(max_tokens)} 个 token。"
+    if not lines or len(prompt.encode("utf-8"))>131072:
+        raise NativeUnavailable("AGY 当前任务上下文太长，未截断或换粮")
+    import uuid
+    result=await request("activity",origin="home",request_id=uuid.uuid4().hex,text=prompt,selected_mode=True)
+    if not result.get("ok"):
+        raise NativeUnavailable(result.get("error","native_turn_unconfirmed"))
+    if cancel_event is not None and cancel_event.is_set():
+        raise NativeUnavailable("AGY 任务已取消，未重复调用")
+    return result["text"],receipts

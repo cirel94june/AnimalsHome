@@ -748,7 +748,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
         </div>
         <div class="sub-block">
           <p class="sub-title">狗蛋 · Google AGY 订阅</p>
-          <p class="hint">切换主人在 Home 的文字私聊和家庭群，不用指令。每条群消息最多一次订阅回复，动物自主活动和纯 AI 接力仍用原口粮；图片/语音暂不支持 AGY。人设、历史及原模型保留，失败不会自动换粮。需主人登录。</p>
+          <p class="hint">狗蛋在 Home 的统一口粮：选择 AGY 后，普通文字私聊、家庭群、动物接力和原本已开启的文字自主活动都使用订阅，不会混用中转站。图片/语音和旧式工具暂不兼容，失败不自动换粮；人设、历史、原模型保留，随时切回原口粮。需主人登录。</p>
           <p id="jasperNativeState" class="hint" role="status">读取中…</p>
           <div class="section-actions">
             <button type="button" class="ghost-btn" id="jasperNativeOn" disabled>用 AGY</button>
@@ -2419,7 +2419,7 @@ async function mode(op){
     const r=await fetch("/api/jasper-agent/home-route",{method:"POST",headers:{"Content-Type":"application/json","X-AH-Request":"1"},credentials:"same-origin",cache:"no-store",body:JSON.stringify({op})});
     const data=await r.json();
     if(!r.ok||data.ok!==true) throw Error(r.status===403?"请从主人登录入口操作":"AGY 服务未连接或忙，未自动切换");
-    state.textContent=data.selected?("已选择 AGY 文字私聊与家庭群"+(data.state&&data.state!=="enabled"?"（服务未启用，需重新连接）":"")):"当前使用原口粮";
+    state.textContent=data.selected?("已选择 AGY（狗蛋 Home）"+(data.state&&data.state!=="enabled"?"（监听未就绪或尚待使用）":"")):"当前使用原口粮";
     on.disabled=data.selected&&data.state==="enabled";off.disabled=!data.selected;
   }catch(e){state.textContent=e.message+"。刷新后核对当前选择。";if(op==="status")on.disabled=off.disabled=true;else{on.disabled=off.disabled=false;}}
 }

@@ -591,8 +591,9 @@ async def _ask_browser_json(actor: str, instruction: str) -> dict:
             usual = _resolve_connor_model(usual)
         route = background_model(actor, usual)
     route = resolve_model_key(route)
-    provider = MODELS.get(route, {}).get("provider")
-    if provider not in {"custom_openai", "siliconflow", "gemini", "aipro", "codex_cli"}:
+    import jasper_agent_client as native
+    provider = "agy_native_home" if native.is_native_route(route) else MODELS.get(route, {}).get("provider")
+    if provider not in {"custom_openai", "siliconflow", "gemini", "aipro", "codex_cli", "agy_native_home"}:
         raise BrowseError("浏览室暂不支持该线路的无工具安全模式，不更换模型")
     # Keep the actual actor's identity, not the tail of a mixed chat timeline.
     # Public browsing needs no private chat transcript.

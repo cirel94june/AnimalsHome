@@ -639,6 +639,9 @@ class ModelChanged(RuntimeError):
 
 def model_snapshot(model_key: str) -> dict | None:
     """固定一条模型线路此刻的样子（地址、模型名、线路 id 等）；不存在或已停用返回 None。"""
+    import jasper_agent_client as native
+    if native.is_native_route(model_key):
+        return native.native_snapshot()
     key = _clean_text(model_key)
     if key not in MODELS or is_model_deprecated(key):
         return None
@@ -650,6 +653,11 @@ def ensure_model_unchanged(model_key: str, snapshot: dict | None) -> None:
 
     调用方要在这里和真正发起调用之间不 await，核对和调用才算同一时刻。
     """
+    import jasper_agent_client as native
+    if native.is_native_route(model_key):
+        if snapshot is None or snapshot != native.native_snapshot():
+            raise ModelChanged("狗蛋的 AGY 选择刚刚改变，本次未生成")
+        return
     key = _clean_text(model_key)
     if snapshot is None or MODELS.get(key) != snapshot or resolve_model_key(key) != key:
         raise ModelChanged(f"模型线路「{key}」刚刚被删除或改动了，这次不生成（不会换成别的模型）")
@@ -796,7 +804,14 @@ def aion_model_key(model_key: str | None) -> str:
 def resolve_model_key(model_key: str | None) -> str:
     """选过的模型还在就用它；空的、已不存在或已停用的（比如原作者写死的旧默认值）换成默认模型。
     还在、只是暂时用不了的不偷偷换（座位等「必须用自己的模型」的规矩靠这个）。"""
+    import jasper_agent_client as native
+    if native.is_native_route(model_key):
+        if not native.home_selected():
+            raise ModelChanged("狗蛋的 AGY 选择已改变，本次未换粮")
+        return model_key
     key = _clean_text(model_key)
+    if key == native.NATIVE_ROUTE_NAME:
+        raise ModelChanged("AGY 专用路线不可由普通模型参数指定")
     if key in MODELS and not is_model_deprecated(key):
         return key
     return default_model_key()

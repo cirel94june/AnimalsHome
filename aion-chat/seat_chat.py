@@ -34,6 +34,9 @@ class SeatNotReady(Exception):
 
 def seat_model(actor_id: str) -> str:
     """返回座位自己的模型键；没设、不存在或已停用时返回空串（调用方必须跳过，不能降级）。"""
+    import jasper_agent_client as native
+    if actor_id == "ai3" and native.home_selected():
+        return native.NATIVE_ROUTE
     actor = actors.get_actor(actor_id) or {}
     key = str(actor.get("model") or "").strip()
     if not key or key not in MODELS or is_model_deprecated(key):
