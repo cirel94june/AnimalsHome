@@ -7,8 +7,6 @@ from fastapi.responses import FileResponse, JSONResponse
 
 import jasper_agent_client as native
 from request_limits import read_body_limited
-from routes.tg_shared_owner import _owner
-from routes.tg_shared_bot import _bot, _check_scope
 
 router=APIRouter()
 PAGE=Path(__file__).resolve().parents[1]/"static"/"jasper-agent.html"
@@ -46,11 +44,13 @@ async def dispatch(op,origin,request_id=None,text=None):
 
 @router.get("/jasper-agent")
 async def page(request:Request):
+    from routes.tg_shared_owner import _owner
     await _owner(request,page=True)
     return FileResponse(PAGE,headers=HEADERS)
 
 @router.post("/api/jasper-agent")
 async def home(request:Request):
+    from routes.tg_shared_owner import _owner
     await _owner(request,write=True)
     d=await body(request)
     op=d["op"]
@@ -65,6 +65,7 @@ async def home(request:Request):
 
 @router.post("/api/outing/tg-jasper-agent")
 async def telegram(request:Request):
+    from routes.tg_shared_bot import _bot, _check_scope
     actor=await _bot(request)
     if actor!="jasper":
         raise HTTPException(403,"owner_private_jasper_only")
