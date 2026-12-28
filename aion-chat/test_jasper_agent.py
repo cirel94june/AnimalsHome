@@ -26,7 +26,6 @@ class RoutesTest(unittest.TestCase):
         self.modules.start()
         import importlib
         self.route=importlib.import_module("routes.jasper_agent")
-        self.route._owner=auth;self.route._bot=bot;self.route._check_scope=scope
         app=FastAPI();app.include_router(self.route.router)
         self.client=TestClient(app)
         self.native=AsyncMock(return_value={"ok":True,"state":"disabled"})
