@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Jasper · 原生 Agent</title>
+<link rel="stylesheet" href="/static/jasper-agent.css"></head>
+<body><main><header><a href="/family-studio">‹ 家庭工作室</a><a href="/tg-shared-library">普通口粮</a></header>
+<section class="intro"><p class="eyebrow">Jasper</p><h1>狗蛋的原生 Agent</h1><p>使用已登录的 Google 订阅。与 Telegram 主人私聊的 /agy 会话共用同一个独立 Agent。</p></section>
+<section class="mode"><div><strong id="state" role="status">正在检查状态…</strong><p id="detail">原来的聊天口粮不变。</p></div><div class="actions"><button id="enable" disabled>启用 Agent</button><button id="disable" disabled>关闭 Agent</button><button id="refresh" class="quiet">刷新</button></div></section>
+<section class="conversation" aria-label="原生会话"><div id="messages" role="log" aria-live="polite"><p class="empty">在这里发送一条明确的原生 Agent 请求。当前试点仅文字，不自动导入历史记忆，也不自动执行工具。</p></div>
+<form id="turn"><label for="text">给狗蛋留言</label><textarea id="text" rows="3" placeholder="输入你想和狗蛋聊的内容…" required disabled></textarea><div class="compose"><span id="feedback" role="status"></span><button id="send" disabled>发送</button></div></form></section>
+<footer><button id="reset" class="quiet" disabled>开启新的原生会话</button><span>失败不自动重发，不自动切换付费线路。</span></footer>
+</main><script src="/static/jasper-agent.js" defer></script></body></html>
