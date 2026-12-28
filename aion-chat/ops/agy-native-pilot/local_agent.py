@@ -1,0 +1,144 @@
+"""Local, socket-activated owner native agent; no HTTP or generic model API."""
+import asyncio
+import json
+import os
+import socket
+import struct
+from pathlib import Path
+
+from owner_session import Identity, Refused, SessionController, connect_native
+
+SOCKET = "/run/jasper-agy-agent.sock"
+HOME_UID = 999
+WORKSPACE = Path("/var/lib/jasper-agy/workspace")
+MAX_LINE = 32768
+PROTECTED = (
+    "/srv", "/var/lib/hub-fixed-release", "/opt/aionshome", "/opt/memory-hub",
+    "/var/lib/aionshome", "/var/lib/animalshome", "/var/lib/memory-hub",
+    "/var/backups", "/etc/aionshome.env", "/etc/animalshome",
+    "/etc/animalshome-runtime.env", "/etc/sentinelx", "/var/lib/sentinelx",
+    "/opt/sentinelx-cloud-core", "/var/lib/xhs-browser", "/run",
+)
+
+
+class LocalAgent:
+    def __init__(self, controller, peer_uid=HOME_UID):
+        self.controller = controller
+        self.peer_uid = peer_uid
+        self.active = False
+
+    async def dispatch(self, data):
+        if not isinstance(data, dict):
+            raise Refused("invalid_request")
+        op = data.get("op")
+        if op == "status" and set(data) == {"op"}:
+            return {"state": "enabled" if self.active else "disabled",
+                    "busy": self.controller.lock.locked(),
+                    "reset_required": self.controller.failed,
+                    "run_device": os.stat("/run").st_dev}
+        fields = {"op", "actor", "scope", "origin", "owner_verified"}
+        if set(data) != (fields | {"request_id", "text"} if op == "turn" else fields):
+            raise Refused("invalid_request")
+        identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"])
+        self.controller._auth(identity)
+        # This assertion is trusted only after kernel peer UID verification.
+        # Home must independently authenticate the actual owner for all commands.
+        if op == "enable":
+            if self.controller.lock.locked():
+                raise Refused("agent_busy")
+            self.active = True
+            return {"state": "enabled"}
+        if op == "disable":
+            if self.controller.lock.locked():
+                raise Refused("agent_busy")
+            self.active = False
+            return {"state": "disabled"}
+        if op == "reset":
+            if not self.active:
+                raise Refused("agent_disabled")
+            await self.controller.reset(identity)
+            return {"state": "enabled", "reset": True}
+        if op == "turn":
+            if not self.active:
+                raise Refused("agent_disabled")
+            return await self.controller.turn(identity, data["request_id"], data["text"])
+        raise Refused("invalid_request")
+
+    async def handle(self, reader, writer):
+        try:
+            peer = writer.get_extra_info("socket")
+            uid = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+            if uid != self.peer_uid:
+                raise Refused("peer_denied")
+            line = await asyncio.wait_for(reader.readline(), 5)
+            if not line.endswith(b"\n") or len(line)>MAX_LINE:
+                raise Refused("invalid_request")
+            try:
+                req = json.loads(line)
+            except (ValueError, UnicodeError):
+                raise Refused("invalid_request") from None
+            result = {"ok": True, **await self.dispatch(req)}
+        except Refused as e:
+            result = {"ok": False, "error": str(e)}
+        except (ValueError, asyncio.TimeoutError):
+            result = {"ok": False, "error": "request_unconfirmed"}
+        except Exception:
+            # Do not return raw agent errors, tokens, or stack traces.
+            result = {"ok": False, "error": "native_turn_unconfirmed"}
+        try:
+            writer.write((json.dumps(result,ensure_ascii=False)+"\n").encode())
+            await asyncio.wait_for(writer.drain(), 5)
+        except (OSError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+
+
+def verify_sandbox():
+    if os.geteuid()!=988 or os.getegid()!=980 or not set(os.getgroups()).issubset({980}):
+        raise RuntimeError("wrong_identity")
+    if Path.home()!=Path("/var/lib/jasper-agy") or WORKSPACE.resolve(strict=True)!=WORKSPACE:
+        raise RuntimeError("wrong_workspace")
+    for path in PROTECTED:
+        if os.access(path,os.R_OK) or os.access(path,os.W_OK):
+            raise RuntimeError("protected_path_accessible")
+    run=os.stat("/run")
+    if (run.st_uid,run.st_gid,run.st_mode & 0o777)!=(0,0,0o700):
+        raise RuntimeError("private_run_missing")
+    if os.access("/opt/jasper-agy/bin/agy",os.W_OK):
+        raise RuntimeError("writable_binary")
+    with open("/proc/self/status",encoding="ascii") as f:
+        state=dict(line.split(":",1) for line in f if ":" in line)
+    if int(state["CapEff"].strip(),16) or state["NoNewPrivs"].strip()!="1":
+        raise RuntimeError("missing_process_restrictions")
+
+
+async def serve():
+    verify_sandbox()
+    if os.environ.get("LISTEN_PID")!=str(os.getpid()) or os.environ.get("LISTEN_FDS")!="1":
+        raise RuntimeError("systemd_socket_required")
+    sock=socket.socket(fileno=3)
+    if sock.family!=socket.AF_UNIX or sock.type!=socket.SOCK_STREAM or sock.getsockname()!=SOCKET:
+        raise RuntimeError("wrong_socket")
+    os.set_inheritable(sock.fileno(),False)
+    async def connect(event):
+        return await connect_native(event,WORKSPACE)
+    ctl=SessionController(Path.home()/"native-claims.sqlite",connect,WORKSPACE)
+    api=LocalAgent(ctl)
+    server=await asyncio.start_unix_server(api.handle,sock=sock,limit=MAX_LINE)
+    try:
+        async with server:
+            await server.serve_forever()
+    finally:
+        await ctl.close()
+
+
+def main():
+    asyncio.run(serve())
+
+if __name__=="__main__":
+    main()
