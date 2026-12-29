@@ -232,7 +232,7 @@
         const directory = route.directory_evidence;
         let directoryHtml = '';
         if (directory && !otherGroup) {
-          const labels = {unchecked:'本 Key 的模型目录尚未核验',listed:'本 Key 请求的目录包含此模型 ID',not_listed:'本 Key 请求的目录未列出此模型 ID',unavailable:'本 Key 的模型目录暂不可读'};
+          const labels = {unchecked:'本 Key 的模型目录尚未核验',listed:'本 Key 目录列出，未实测可用',not_listed:'本 Key 当前目录未列出此模型 ID',stale:'目录已过期或刷新失败，不证明下架',unavailable:'本 Key 的模型目录暂不可读'};
           directoryHtml = '<div class="market-route-meta">' + esc(labels[directory.status] || labels.unchecked) + (directory.checked_at ? ' · ' + esc(date(directory.checked_at)) : '') + '（不证明分组、余额或实际调用权限）</div>';
           if (directory.ticket) {
             const index = state.directoryActions.push({provider_id:first.provider_id,route_id:route.route_id,model_key:route.model_key,model_name:first.model_name,ticket:directory.ticket,confirmed:true})-1;
@@ -356,7 +356,7 @@
     const dated=state.ownGeneratedAt>0 && number(r?.last_seen)>0 && Number.isFinite(age) && age>=0 && age<=172800;
     const ratio=total?c/total:0;
     const issue=route.ambiguous || model.group_status==="identity_changed" ||
-        ["not_listed","unavailable"].includes(model.directory_evidence?.status);
+        ["not_listed","unavailable","stale"].includes(model.directory_evidence?.status);
     const kind=issue || (dated && (f>0 || i>0) && ratio<0.9) ? "attention" :
         dated && total>=10 && ratio>=0.9 ? "observed" : "unknown";
     return {route,model,c,f,i,total,ratio,kind,dated,issue};
@@ -426,7 +426,7 @@
         const interrupted=recent && recent.interrupted ? ' · 中断 '+fmt(recent.interrupted) : '';
         const observed=recent?.last_seen ? ' · 最后结果 '+date(recent.last_seen) : '';
         const e=model.directory_evidence;
-        const labels={listed:'本 Key 目录列出',not_listed:'本 Key 目录未列出',unavailable:'目录读取失败',unchecked:'尚未核验本 Key 目录'};
+        const labels={listed:'本 Key 目录列出，未实测',not_listed:'本 Key 当前目录未列出',stale:'旧目录已过期或读取失败',unavailable:'目录读取失败',unchecked:'尚未核验本 Key 目录'};
         const publicText=model.public_directory==='listed'?'公开报价目录列出':model.public_directory==='not_listed'?'当前公开报价目录未列出':'公开报价目录未知';
         const q=model.group_quote;
         const obs=q?.monitor;
