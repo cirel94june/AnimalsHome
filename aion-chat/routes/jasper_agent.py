@@ -96,10 +96,30 @@ async def home_route(request: Request):
     if data == {"op":"status"}:
         try: status=await native.request("status")
         except native.NativeUnavailable: status={"state":"offline"}
-        return JSONResponse({"ok":True,"selected":native.home_selected(),"state":status.get("state","offline")},headers=HEADERS)
+        return JSONResponse({"ok":True,"selected":native.home_selected(),"state":status.get("state","offline"),
+                             "model":native.home_model_choice()},headers=HEADERS)
+    if data == {"op":"models"} or (isinstance(data,dict) and set(data)=={"op","model"} and data.get("op")=="model"):
+        choosing=data.get("op")=="model"
+        model=data.get("model")
+        if choosing and model is not None and not native.valid_model_choice(model):
+            raise HTTPException(400,"invalid_model_choice")
+        if choosing and model is None:
+            native.set_home_model(None)
+            return JSONResponse({"ok":True,"model":None},headers=HEADERS)
+        try:
+            directory=await native.request("models")
+        except native.NativeUnavailable:
+            raise HTTPException(503,"native_models_unavailable") from None
+        if not directory.get("ok"):
+            raise HTTPException(409,directory.get("error","native_models_unavailable"))
+        if choosing:
+            if model not in {row["id"] for row in directory["models"]}:
+                raise HTTPException(409,"native_model_unavailable")
+            native.set_home_model(model)
+        return JSONResponse({**directory,"model":native.home_model_choice()},headers=HEADERS)
     if data == {"op":"original"}:
         native.set_home_selected(False)
-        return JSONResponse({"ok":True,"selected":False},headers=HEADERS)
+        return JSONResponse({"ok":True,"selected":False,"model":native.home_model_choice()},headers=HEADERS)
     if data != {"op":"native"}:
         raise HTTPException(400, "invalid_payload")
     try:
@@ -111,4 +131,4 @@ async def home_route(request: Request):
     if not status.get("ok") or status.get("state")!="enabled":
         raise HTTPException(409,"native_service_offline")
     native.set_home_selected(True)
-    return JSONResponse({"ok":True,"selected":True,"state":"enabled"},headers=HEADERS)
+    return JSONResponse({"ok":True,"selected":True,"state":"enabled","model":native.home_model_choice()},headers=HEADERS)
