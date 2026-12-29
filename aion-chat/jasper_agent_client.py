@@ -6,6 +6,8 @@ import re
 SOCKET="/run/jasper-agy-agent.sock"
 ALLOWED={"status","enable","disable","reset","turn","chat","activity","models"}
 MAX_REPLY=512*1024
+MAX_IMAGE_DATA=8*1024*1024  # total base64 payload, protected local socket
+MAX_IMAGES=12
 
 def _validated_turn_usage(usage):
     """Accept only explicit, internally consistent native ACP turn counters."""
@@ -46,7 +48,7 @@ def _record_turn_usage(meta, usage):
 class NativeUnavailable(RuntimeError):
     pass
 
-async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False):
+async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False, images=None):
     if op not in ALLOWED or origin not in ("home","tg") or (op=="models" and origin!="home"):
         raise ValueError("invalid native operation")
     data={"op":op}
@@ -59,6 +61,12 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         data.update(scope="home_family", room_key=hashlib.sha256(family_room.encode("utf-8")).hexdigest())
     if op in ("turn","chat","activity"):
         data.update(request_id=request_id,text=text)
+    if images:
+        if op != "chat" or origin != "home" or not selected_mode:
+            raise ValueError("invalid_native_images")
+        if len(images)>MAX_IMAGES or sum(len(i["data"]) for i in images)>MAX_IMAGE_DATA:
+            raise NativeUnavailable("AGY 本轮图片过多或太大，请分次发送")
+        data["images"]=images
     if selected_mode:
         if op not in ("chat","activity") or origin != "home" or not home_selected():
             raise ValueError("invalid_selected_mode")
@@ -134,7 +142,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
                 raise ValueError()
             return {"ok":True,"state":result["state"],"busy":bool(result.get("busy")),"reset_required":bool(result.get("reset_required"))}
         return {"ok":False,"error":result.get("error") if isinstance(result.get("error"),str) and result.get("error") in {
-            "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed","native_models_unavailable","native_model_unavailable","native_model_unconfirmed"
+            "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed","native_models_unavailable","native_model_unavailable","native_model_unconfirmed","native_image_unsupported","invalid_native_images"
         } else "native_turn_unconfirmed"}
     try:
         return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity") else (32 if op=="models" else 8))
@@ -245,11 +253,81 @@ async def authorize_home(request, actor, *, attachments=None, family_room=None):
     if request is None:
         raise HTTPException(403, "请从主人登录的家庭网页发起原生聊天")
     await _owner(request, write=True)
-    if attachments and family_room is None:
-        raise HTTPException(400, "原生 AGY 私聊目前仅支持文字；图片请明确切回原口粮")
+    try:
+        validate_native_attachments(attachments)
+    except NativeUnavailable as exc:
+        raise HTTPException(400, str(exc)) from None
     return True
 
-def home_prompt(messages, *, family_room=None, allow_commands=False):
+def _image_ref(att):
+    """Only existing local Home upload references; never URLs or arbitrary paths."""
+    from pathlib import PurePosixPath
+    if isinstance(att,dict):
+        kind=str(att.get("type") or "").lower()
+        if kind and kind!="image" and not kind.startswith("image/"):
+            return None
+        att=att.get("url")
+    if not isinstance(att,str) or not att.startswith(("/cr-uploads/","/uploads/","/screenshots/")):
+        return None
+    if any(c in att for c in ("?","#","\\","%","\x00")) or any(part in (".","..") for part in att.split("/")):
+        return None
+    if PurePosixPath(att).suffix.lower() not in (".jpg",".jpeg",".png",".webp",".gif",".bmp",".tif",".tiff"):
+        return None
+    return att
+
+
+def validate_native_attachments(attachments):
+    """Reject unsupported foreground uploads before any allowance is spent."""
+    if not attachments:
+        return
+    if not isinstance(attachments,list):
+        raise NativeUnavailable("AGY 附件格式不受支持")
+    for att in attachments:
+        if isinstance(att,dict) and att.get("type") in ("link_preview",):
+            continue
+        if _image_ref(att) is None:
+            raise NativeUnavailable("AGY 目前支持文字和图片，其他附件请另行发送")
+
+
+def _inline_image(att):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    import ai_providers as media
+    ref=_image_ref(att)
+    if ref is None:
+        raise NativeUnavailable("AGY 图片引用不可用")
+    root=(media.CODEX_UPLOADS_DIR if ref.startswith("/cr-uploads/") else
+          media.ALBUM_IMAGES_DIR if ref.startswith("/uploads/album/") else
+          media.UPLOADS_DIR if ref.startswith("/uploads/") else media.SCREENSHOTS_DIR)
+    try:
+        path=media._resolve_attachment_path(ref).resolve(strict=True)
+        if not path.is_relative_to(root.resolve(strict=True)) or not path.is_file() or path.stat().st_size>20*1024*1024:
+            raise ValueError("unsafe image path or size")
+        with Image.open(path) as source:
+            if source.width*source.height>40_000_000:
+                raise ValueError("image too large")
+            image=ImageOps.exif_transpose(source)
+            image.thumbnail((2048,2048))
+            image=image.convert("RGBA")
+            output=Image.new("RGB",image.size,"white")
+            output.paste(image,mask=image.getchannel("A"))
+            buffer=BytesIO()
+            output.save(buffer,format="JPEG",quality=90)
+            raw=buffer.getvalue()
+            if len(raw)>2*1024*1024:
+                output.thumbnail((1280,1280))
+                buffer=BytesIO()
+                output.save(buffer,format="JPEG",quality=85)
+                raw=buffer.getvalue()
+        if not raw or len(raw)>2*1024*1024:
+            raise ValueError("image too large")
+        return {"mimeType":"image/jpeg","data":base64.b64encode(raw).decode("ascii")}
+    except Exception:
+        raise NativeUnavailable("AGY 图片读取失败或过大，本轮没有发出图片；请检查原图") from None
+
+
+def home_prompt(messages, *, family_room=None, allow_commands=False, images=None):
     """Render actual text context once, preserving role, no silent truncation."""
     lines, receipts = [], []
     for m in messages:
@@ -259,12 +337,24 @@ def home_prompt(messages, *, family_room=None, allow_commands=False):
             if kind == "abilities": lines.append("[能力暂不接入]")
             continue
         content = m.get("content")
-        if not isinstance(content, str) or m.get("attachments"):
-            raise NativeUnavailable("原生 AGY 目前仅支持文字上下文，未自动换粮")
+        if not isinstance(content, str):
+            raise NativeUnavailable("原生 AGY 上下文格式不受支持，未自动换粮")
+        attachments=m.get("attachments") or []
+        if attachments and (images is None or m.get("role")!="user"):
+            raise NativeUnavailable("原生 AGY 附件上下文不受支持，未自动换粮")
         role = m.get("role")
         if role not in ("user", "assistant", "system"):
             raise NativeUnavailable("原生 AGY 上下文角色不明")
-        lines.append(f"[{role}]\n{content}")
+        line=f"[{role}]\n{content}"
+        for att in attachments:
+            if len(images)>=MAX_IMAGES:
+                raise NativeUnavailable("AGY 本轮图片过多，请分次发送")
+            block=_inline_image(att)
+            if sum(len(i["data"]) for i in images)+len(block["data"])>MAX_IMAGE_DATA:
+                raise NativeUnavailable("AGY 本轮图片太大，请分次发送")
+            images.append(block)
+            line+=f"\n[附图 {len(images)}，对应本条消息]"
+        lines.append(line)
         for receipt in getattr(content, "_memory_hub_receipts", ()):
             expected = receipt.get("expected_text")
             if isinstance(expected, str) and expected and expected in content:
@@ -304,15 +394,18 @@ async def home_memory_lookup(query, *, room_id, group, question):
 async def home_chat(messages, request_id, *, family_room=None, room_id=None, question="", allow_commands=False, usage_meta=None):
     if not home_selected():
         raise NativeUnavailable("口粮选择刚刚改变，请重新发送")
-    prompt, receipts = home_prompt(messages, family_room=family_room, allow_commands=allow_commands)
+    images=[]
+    prompt, receipts = home_prompt(messages, family_room=family_room, allow_commands=allow_commands, images=images)
     lookup = None
     if room_id is not None:
         if not valid_family_room(room_id) or (family_room is not None and family_room != room_id):
             raise NativeUnavailable("native_scope_denied")
         async def lookup(query):
             return await home_memory_lookup(query, room_id=room_id, group=family_room is not None, question=question)
-    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room, lookup=lookup, selected_mode=True)
+    result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room, lookup=lookup, selected_mode=True, **({"images":images} if images else {}))
     if not result.get("ok"):
+        if result.get("error")=="native_image_unsupported":
+            raise NativeUnavailable("当前 AGY 原生会话不支持图片，未自动换粮或重发")
         raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
     if usage_meta is not None:
         _record_turn_usage(usage_meta, result.get("usage"))
