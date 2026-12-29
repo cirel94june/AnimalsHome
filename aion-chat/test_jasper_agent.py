@@ -191,7 +191,9 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
                is_capability_enabled=lambda x:False,_process_seat_commands=cmd,_visible_chatroom_text=lambda x:x,
                _music_attachments_from_triggered=lambda x:[],_spawn_seat_followups=Mock(),_turtle_soup=AsyncMock())
         exec(compile(ast.Module(body=nodes,type_ignores=[]),"reply","exec"),g)
-        fn=g["_generate_seat_reply"];msgs=[{"id":"m1","sender":"user","content":"hi","room_id":"family"}]
+        fn=g["_generate_seat_reply"];msgs=[{"id":"m1","sender":"user","content":"hi","room_id":"family",
+            "attachments":[{"type":"group_reactions","items":[{"actor":"connor","emoji":"❤️"}]},
+                           {"type":"group_likes","actors":["aion"]}]}]
         with patch.dict(sys.modules,{"config":cfg,"cache_request_trace":trace}),patch.object(native,"home_chat",AsyncMock(return_value=("answer",[{"delivery_token":"sample"}]))) as call:
             await fn("family",{"type":"group"},msgs,asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="m1")
             self.assertEqual(seat.build_context.await_args.kwargs["group"],True)
@@ -204,7 +206,7 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(hub.acknowledge_model_delivery.await_count,1)
             await fn("family",{"type":"group"},msgs,asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="another")
             self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,1)
-            await fn("family",{"type":"group"},[dict(msgs[0],attachments=[{}])],asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="m1")
+            await fn("family",{"type":"group"},[dict(msgs[0],attachments=msgs[0]["attachments"]+[{"type":"audio","url":"/uploads/voice.mp3"}])],asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="m1")
             self.assertEqual(call.await_count,1);self.assertEqual(fail.await_count,2)
 
 class NativeReadOnlyMemoryTest(unittest.IsolatedAsyncioTestCase):
