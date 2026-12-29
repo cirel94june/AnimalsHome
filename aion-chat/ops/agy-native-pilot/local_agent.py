@@ -11,7 +11,7 @@ from owner_session import Identity, Refused, SessionController, connect_native
 SOCKET = "/run/jasper-agy-agent.sock"
 HOME_UID = 999
 WORKSPACE = Path("/var/lib/jasper-agy/workspace")
-MAX_LINE = 1024 * 1024
+MAX_LINE = 9 * 1024 * 1024  # trusted Home peer, bounded inline photos
 PROTECTED = (
     "/srv", "/var/lib/hub-fixed-release", "/opt/aionshome", "/opt/memory-hub",
     "/var/lib/aionshome", "/var/lib/animalshome", "/var/lib/memory-hub",
@@ -63,6 +63,10 @@ class LocalAgent:
             if not selected or op not in ("chat","activity") or not valid_model_id(model_choice):
                 raise Refused("invalid_request")
             fields.add("model_choice")
+        if "images" in data:
+            if not selected or op!="chat" or data.get("origin")!="home" or data.get("owner_verified") is not True or data.get("scope") not in ("private","home_family"):
+                raise Refused("invalid_native_images")
+            fields.add("images")
         if set(data) != fields:
             raise Refused("invalid_request")
         identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"], data.get("room_key"), selected)
@@ -96,7 +100,8 @@ class LocalAgent:
                 raise Refused("agent_disabled")
             return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity"),
                 **({"memory_callback":memory_callback} if wants_memory else {}),
-                **({"model_choice":model_choice} if model_choice is not None else {}))
+                **({"model_choice":model_choice} if model_choice is not None else {}),
+                **({"images":data["images"]} if "images" in data else {}))
         raise Refused("invalid_request")
 
     async def handle(self, reader, writer):
