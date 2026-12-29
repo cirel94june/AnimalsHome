@@ -1,6 +1,6 @@
 """Owner-only, stateful native AGY session controller for the existing Home/TG clients.
 
-No HTTP/model API, no credentials, no model selector, no tools auto-approved.
+No HTTP/model API, no credentials, no tools auto-approved.
 This module is not a production route: caller must authenticate the owner before
 constructing an Identity. The future local Unix socket must enforce SO_PEERCRED.
 """
@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from pilot import ACPError, NativeAgent, MemoryRelay
+from pilot import ACPError, NativeAgent, MemoryRelay, valid_model_id
 
 
 class Refused(RuntimeError):
@@ -91,8 +91,39 @@ class SessionController:
             await self._close()
             self.failed=False
 
-    async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None):
+    async def model_catalog(self, identity):
+        if self._auth(identity)!=("private",) or identity.origin!="home":
+            raise Refused("owner_private_jasper_only")
+        if self.lock.locked():
+            raise Refused("agent_busy")
+        async with self.lock:
+            if self.agent is not None:
+                # Do not close a live native conversation merely to list models.
+                try:
+                    return {"source":"session",**self.agent.models()}
+                except ACPError:
+                    raise Refused("native_models_unavailable") from None
+            agent=None
+            try:
+                agent=await asyncio.wait_for(self.connect(lambda event:None),8)
+                await asyncio.wait_for(agent.open(self.workspace),18)
+                return {"source":"native",**agent.models()}
+            except (ACPError,asyncio.TimeoutError):
+                raise Refused("native_models_unavailable") from None
+            finally:
+                if agent is not None and agent.proc.returncode is None:
+                    agent.proc.terminate()
+                    try: await asyncio.wait_for(agent.proc.wait(),3)
+                    except asyncio.TimeoutError:
+                        agent.proc.kill()
+                        await agent.proc.wait()
+
+    async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None, model_choice=None):
         scope = self._auth(identity)
+        if model_choice is not None and (identity.origin!="home" or identity.selected_mode is not True or not valid_model_id(model_choice)):
+            raise Refused("invalid_request")
+        if identity.selected_mode:
+            scope=(*scope,"model",model_choice)
         if memory_callback is not None and (not contextual or identity.origin!="home" or identity.owner_verified is not True or not callable(memory_callback)):
             raise Refused("owner_private_jasper_only")
         scope = (*scope, "home_memory" if memory_callback is not None else "no_memory")
@@ -130,6 +161,13 @@ class SessionController:
                     else:
                         await self.agent.open(self.workspace)
                     self.session_scope=scope
+                # Native ACP must confirm the selected model on this exact
+                # session before any prompt. Unlisted/unknown is never fallback.
+                if model_choice is not None:
+                    try:
+                        await self.agent.select_model(model_choice)
+                    except ACPError:
+                        raise Refused("native_model_unavailable") from None
                 if self.memory is not None:
                     self.memory.activate(memory_callback)
                 try:
@@ -137,12 +175,22 @@ class SessionController:
                 finally:
                     if self.memory is not None:
                         await self.memory.deactivate()
+                if model_choice is not None and self.agent.models()["current"]!=model_choice:
+                    raise Refused("native_model_unconfirmed")
                 if result.get("stopReason")!="end_turn":
                     raise ACPError("native_turn_incomplete")
                 answer="".join(self.chunks).strip()
                 if not answer:
                     raise ACPError("native_reply_empty")
                 return {"text":answer,"stopReason":"end_turn"}
+            except Refused as error:
+                # No prompt was sent for a refused model choice. Close the
+                # temporary/current session but permit the owner to choose a
+                # different listed model for a NEW request.
+                if str(error)!="native_model_unavailable":
+                    self.failed=True
+                await self._close()
+                raise
             except (Exception,asyncio.CancelledError):
                 self.failed=True
                 await self._close()
