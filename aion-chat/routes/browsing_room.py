@@ -3,7 +3,7 @@ import asyncio
 import re
 from urllib.parse import urlsplit, urljoin
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict
 
 import browsing_room as room
@@ -121,7 +121,14 @@ class GroupShare(BaseModel):
     model_config=ConfigDict(extra='forbid')
     material_id: str=Field(min_length=1,max_length=64)
     group_id: str=Field(min_length=1,max_length=128)
-    note: str=Field(default='',max_length=500)
+    note: str=Field(default='',max_length=2000)
+
+
+@router.get('/shared-history')
+async def shared_history(offset: int=Query(0,ge=0,le=100000),limit: int=Query(50,ge=1,le=100)):
+    # History needs no capability gate or model call; it only reads existing records.
+    from config import DB_PATH
+    return await room.Store(DB_PATH).share_history(offset=offset,limit=limit)
 
 
 @router.get('/groups')
