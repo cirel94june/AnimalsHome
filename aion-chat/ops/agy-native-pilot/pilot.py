@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import socket
@@ -17,11 +18,53 @@ class ACPError(RuntimeError):
     pass
 
 
+def valid_model_id(value):
+    return isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,159}",value) is not None
+
+
+def model_catalog(config_options):
+    """Only the native model select option; no account, tool or mode metadata."""
+    if not isinstance(config_options,list):
+        raise ACPError("native_models_unavailable")
+    rows=[item for item in config_options if isinstance(item,dict) and item.get("id")=="model"]
+    if len(rows)!=1 or rows[0].get("type")!="select":
+        raise ACPError("native_models_unavailable")
+    option=rows[0]
+    raw=option.get("options")
+    current=option.get("currentValue")
+    if not isinstance(raw,list) or not valid_model_id(current):
+        raise ACPError("native_models_unavailable")
+    models=[]
+    for item in raw:
+        if not isinstance(item,dict):
+            raise ACPError("native_models_unavailable")
+        # ACP select groups contain options; only model values are returned.
+        items=item.get("options") if "group" in item else [item]
+        if not isinstance(items,list):
+            raise ACPError("native_models_unavailable")
+        for row in items:
+            if not isinstance(row,dict) or not valid_model_id(row.get("value")):
+                raise ACPError("native_models_unavailable")
+            value=row["value"]
+            name=row.get("name",value)
+            if not isinstance(name,str) or len(name)>200 or not name.strip() or any(ord(ch)<32 for ch in name):
+                raise ACPError("native_models_unavailable")
+            if any(old["id"]==value for old in models):
+                raise ACPError("native_models_unavailable")
+            models.append({"id":value,"name":name})
+            if len(models)>200:
+                raise ACPError("native_models_unavailable")
+    if not models:
+        raise ACPError("native_models_unavailable")
+    return {"models":models,"current":current}
+
+
 class NativeAgent:
     def __init__(self, proc, event, timeout=120):
         self.proc, self.event, self.timeout = proc, event, timeout
         self.seq = 0
         self.session = None
+        self.config_options = None
         self.failed = False
         self.busy = asyncio.Lock()
 
@@ -53,7 +96,10 @@ class NativeAgent:
                     elif msg['method'] == 'session/update':
                         payload = msg.get('params', {})
                         if self.session and payload.get('sessionId') == self.session:
-                            self.event(payload.get('update', {}))
+                            update=payload.get('update', {})
+                            if isinstance(update,dict) and update.get("sessionUpdate")=="config_option_update":
+                                self.config_options=update.get("configOptions")
+                            self.event(update)
                     continue
                 if msg.get('id') != request_id:
                     raise ACPError('Unexpected ACP response ID')
@@ -79,7 +125,24 @@ class NativeAgent:
             if not self.session:
                 self.failed = True
                 raise ACPError('No native session ID')
+            self.config_options=new.get('configOptions')
             self.event({'sessionUpdate': 'native_session', 'configOptions': new.get('configOptions', [])})
+
+    def models(self):
+        return model_catalog(self.config_options)
+
+    async def select_model(self, value):
+        async with self.busy:
+            info=self.models()
+            if not valid_model_id(value) or value not in {m["id"] for m in info["models"]}:
+                raise ACPError("native_model_unavailable")
+            if info["current"]!=value:
+                result=await self._request("session/set_config_option",
+                    {"sessionId":self.session,"configId":"model","value":value})
+                self.config_options=result.get("configOptions")
+                if self.models()["current"]!=value:
+                    raise ACPError("native_model_unconfirmed")
+            return value
 
     async def prompt(self, text):
         async with self.busy:
