@@ -4888,7 +4888,13 @@ def _native_home_turn_allowed(room_id, msgs, *, group=False, native_turn_id=None
     if native_turn_id is not None and (not pending or str(pending.get("id")) != str(native_turn_id)):
         raise native.NativeUnavailable("这句已被其他消息更新或已经回复，未再次使用 AGY")
     if pending:
-        native.validate_native_attachments(pending.get("attachments"))
+        attachments = pending.get("attachments")
+        # Persisted group reactions are UI metadata, not uploads. Other animals
+        # may add them while Jasper waits for his turn in the family group.
+        if group and isinstance(attachments, list):
+            attachments = [a for a in attachments if not (isinstance(a, dict)
+                           and a.get("type") in ("group_reactions", "group_likes"))]
+        native.validate_native_attachments(attachments)
 
 
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
