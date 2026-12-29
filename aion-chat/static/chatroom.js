@@ -2321,7 +2321,12 @@ function renderModelOptions(selected, { withoutCodex = false } = {}) {
   // Codex 是 GPT，只给 Lucien：小克的下拉框里不列（服务器也不会让小克用）
   const usable = withoutCodex ? chatroomModels.filter(m => m.provider !== 'codex_cli') : chatroomModels;
   const keys = chatroomModels.length ? usable.map(m => m.key) : (withoutCodex ? [] : [chatroomModel || 'Codex', 'Codex']);
-  const options = [...new Set(keys.filter(Boolean))].map(k => `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${esc(k)}</option>`);
+  const labels = {listed:"目录列出，未实测",stale:"目录已过期/失败",cached:"旧缓存，未核验",unknown:"目录未核验"};
+  const options = [...new Set(keys.filter(Boolean))].map(k => {
+    const model=usable.find(m=>m.key===k);
+    const suffix=model&&["codex_cli","custom_openai"].includes(model.provider)?" · "+(labels[model.catalog_evidence?.status]||"目录未核验"):"";
+    return `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${esc(k+suffix)}</option>`;
+  });
   const keepMissing = selected && !keys.includes(selected) && !(withoutCodex && (/^Codex(?:[- ]|$)/.test(selected) || chatroomModels.some(m => m.key === selected && m.provider === 'codex_cli')));
   if (keepMissing) options.unshift(`<option value="${esc(selected)}" selected>${esc(selected)}（当前可选列表未返回，保留原选择）</option>`);
   if (withoutCodex && !options.length) return '<option value="">还没有线路（去设置 → 🧭 模型线路 接中转站）</option>';
