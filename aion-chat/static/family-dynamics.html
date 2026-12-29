@@ -131,7 +131,7 @@ function renderTimelineEvent(item,idx){
 let timelineRequestId=0;
 let timelineLoading=false;
 async function loadTimeline(options={}){if(options.quiet&&timelineLoading)return;const requestId=++timelineRequestId;timelineLoading=true;const el=$('timelineList');if(!options.quiet)el.innerHTML='<div class="empty">加载中...</div>';try{const d=await api('GET',`/api/timeline?hours=${$('timelineHours').value}&limit=500`);if(requestId!==timelineRequestId)return;const scrollTop=$('timelinePane').scrollTop;timelineItems=(d.items||[]).slice().reverse();el.innerHTML=timelineItems.length?timelineItems.map(renderTimelineEvent).join(''):'<div class="empty">暂无家庭动态</div>';if(options.quiet)$('timelinePane').scrollTop=scrollTop;else el.scrollTop=el.scrollHeight;}catch(e){if(requestId!==timelineRequestId||options.quiet)return;timelineItems=[];el.innerHTML='<div class="empty">加载失败</div>';}finally{if(requestId===timelineRequestId)timelineLoading=false;}}
-function showTimelineDetail(idx,anchor){const item=timelineItems[idx];if(!item)return;currentNicheCard=null;showDetail(item.timestamp,item.title||'家庭动态',item.detail||'暂无详情',item.attachments||[],[]);}
+function showTimelineDetail(idx,anchor){const item=timelineItems[idx];if(!item)return;currentNicheCard=null;const sources=(Array.isArray(item.sources)?item.sources:[]).filter(s=>s&&typeof s.url==='string'&&(/^\/browsing-room\?material=[0-9a-f]{32}$/.test(s.url)||s.url==='/xhs-lite-logs'));showDetail(item.timestamp,item.title||'家庭动态',item.detail||'暂无详情',item.attachments||[],sources);$('nicheSourceLinks').querySelectorAll('a').forEach(link=>{link.target='_self';link.onclick=e=>{if(window.parent!==window&&typeof window.parent.openSubPage==='function'){e.preventDefault();hideTimelineDetail();window.parent.openSubPage(link.getAttribute('href'));}}});}
 function showDetail(timestamp,title,text,images,sources,isNiche=false){
   $('timelineDetailTime').textContent=fmtTime(timestamp);
   $('timelineDetailTitle').textContent=title;
@@ -140,7 +140,7 @@ function showDetail(timestamp,title,text,images,sources,isNiche=false){
   $('timelineDetailImages').classList.toggle('album-preview',safeImages.some(url=>url.startsWith('/uploads/album/')));
   $('timelineDetailImages').innerHTML=safeImages.map(url=>`<img src="${escHtml(url)}" alt="壁龛照片" loading="lazy">`).join('');
   const safeSources=Array.isArray(sources)?sources:[];
-  $('nicheSources').classList.toggle('show',safeSources.length>0);$('nicheSources').open=false;
+  $('nicheSources').classList.toggle('show',safeSources.length>0);$('nicheSources').open=false;$('nicheSources').querySelector('summary').textContent=isNiche?'旅行线索 · 背面的小纸条':'打开已有浏览记录';
   $('nicheSourceLinks').innerHTML=safeSources.map(source=>`<a href="${escHtml(source.url||'')}" target="_blank" rel="noopener">${escHtml(source.title||'旅行线索')}</a>`).join('');
   $('postcardMenu').classList.toggle('show',Boolean(isNiche));$('postcardMenu').classList.remove('open');
   $('timelineDetail').classList.add('show');
@@ -199,7 +199,7 @@ async function toggleActor(actor,input){const role=autonomyData.roles.find(r=>r.
 async function saveActor(actor){const card=document.querySelector(`[data-actor="${actor}"]`);const actions={};card.querySelectorAll('[data-action]').forEach(x=>actions[x.dataset.action]=x.checked);try{await api('PUT',`/api/idle-autonomy/${actor}/config`,{min_interval_minutes:Number($(`min_${actor}`).value),max_interval_minutes:Number($(`max_${actor}`).value),actions});showToast('设置已保存');await loadAutonomy();}catch(e){showToast('保存失败');}}
 async function testWake(actor){try{const r=await api('POST',`/api/idle-autonomy/${actor}/run-once`);showToast(r.ok?'测试唤醒完成':(r.skipped||r.error||'无法唤醒'));await Promise.all([loadAutonomy(),loadTimeline()]);}catch(e){showToast('测试唤醒失败');}}
 connectRetainedPageWS(msg=>{
-  if(msg.type==='idle_event'||msg.type==='family_event')loadTimeline({quiet:true});
+  if(msg.type==='idle_event'||msg.type==='family_event'||(msg.type==='chatroom_msg_created'&&String(msg.data?.id||'').startsWith('browse_')))loadTimeline({quiet:true});
   if(msg.type==='idle_event'&&msg.data?.result_type==='niche_card'&&msg.data.actor===activeNicheActor)loadNicheCards(activeNicheActor,{quiet:true});
   if(msg.type==='autonomy_state_changed')loadAutonomy({quiet:true});
 }, {reconcile:()=>Promise.all([loadTimeline({quiet:true}),loadAutonomy({quiet:true}),activeNicheActor?loadNicheCards(activeNicheActor,{quiet:true}):Promise.resolve()])});
