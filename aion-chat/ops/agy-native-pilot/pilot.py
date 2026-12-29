@@ -65,6 +65,7 @@ class NativeAgent:
         self.seq = 0
         self.session = None
         self.config_options = None
+        self.supports_images = False
         self.failed = False
         self.busy = asyncio.Lock()
 
@@ -120,6 +121,8 @@ class NativeAgent:
             if result.get('protocolVersion') != 1:
                 self.failed = True
                 raise ACPError('Unsupported ACP version')
+            caps=result.get('agentCapabilities') or {}
+            self.supports_images=(caps.get('promptCapabilities') or {}).get('image') is True
             new = await self._request('session/new', {'cwd': str(workspace), 'mcpServers': list(mcp_servers or [])})
             self.session = new.get('sessionId')
             if not self.session:
@@ -144,11 +147,16 @@ class NativeAgent:
                     raise ACPError("native_model_unconfirmed")
             return value
 
-    async def prompt(self, text):
+    async def prompt(self, text, *, images=None):
         async with self.busy:
             if not self.session:
                 raise ACPError('No session')
-            result = await self._request('session/prompt', {'sessionId': self.session, 'prompt': [{'type': 'text', 'text': text}]})
+            if images and not self.supports_images:
+                raise ACPError('native_image_unsupported')
+            blocks=[{'type':'text','text':text}]
+            if images:
+                blocks += [{'type':'image',**img} for img in images]
+            result = await self._request('session/prompt', {'sessionId': self.session, 'prompt': blocks})
             # Keep native stop reasons visible. No retry, no fallback, no duplicate send.
             self.event({'sessionUpdate': 'native_stop', 'stopReason': result.get('stopReason')})
             return result
