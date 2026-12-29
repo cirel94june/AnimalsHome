@@ -385,8 +385,14 @@ async def context_block(actor: str, message: str, chat_id: str = "", chat_type: 
     if chat_id and chat_id != "moments" and chat_type in CHAT_TYPES:
         from taobao_context import own_wishlist_context
         activity = await own_wishlist_context(actor)
-        if activity:
-            return with_delivery_receipts("\n\n".join(b for b in (result, activity) if b), result)
+        reading = ""
+        try:
+            from browsing_room import own_recent_reading_context
+            reading = await own_recent_reading_context(actor)
+        except Exception:
+            pass  # Browsing history cannot block the existing chat/Hub path.
+        if activity or reading:
+            return with_delivery_receipts("\n\n".join(b for b in (result, activity, reading) if b), result)
     return result
 
 
