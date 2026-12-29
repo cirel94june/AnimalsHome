@@ -57,12 +57,22 @@ class LocalAgent:
             if op != "chat" or data.get("origin")!="home" or memory_callback is None or data.get("owner_verified") is not True:
                 raise Refused("invalid_request")
             fields.add("memory_tools")
+        model_choice=data.get("model_choice")
+        if "model_choice" in data:
+            from pilot import valid_model_id
+            if not selected or op not in ("chat","activity") or not valid_model_id(model_choice):
+                raise Refused("invalid_request")
+            fields.add("model_choice")
         if set(data) != fields:
             raise Refused("invalid_request")
         identity = Identity(data["actor"], data["scope"], data["origin"], data["owner_verified"], data.get("room_key"), selected)
         self.controller._auth(identity)
         # This assertion is trusted only after kernel peer UID verification.
         # Home must independently authenticate the actual owner for all commands.
+        if op=="models":
+            if identity.origin!="home" or identity.scope!="private" or identity.owner_verified is not True:
+                raise Refused("owner_private_jasper_only")
+            return await self.controller.model_catalog(identity)
         if op == "enable":
             if self.controller.lock.locked():
                 raise Refused("agent_busy")
@@ -85,7 +95,8 @@ class LocalAgent:
             if not self.active:
                 raise Refused("agent_disabled")
             return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity"),
-                **({"memory_callback":memory_callback} if wants_memory else {}))
+                **({"memory_callback":memory_callback} if wants_memory else {}),
+                **({"model_choice":model_choice} if model_choice is not None else {}))
         raise Refused("invalid_request")
 
     async def handle(self, reader, writer):
