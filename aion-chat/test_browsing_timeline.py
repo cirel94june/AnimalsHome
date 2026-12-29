@@ -23,14 +23,16 @@ class ReadingTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.db = await aiosqlite.connect(self.path / "fixture.sqlite")
         self.db.row_factory = aiosqlite.Row
         await self.db.executescript("""
-        CREATE TABLE browsing_materials(id TEXT PRIMARY KEY,title TEXT,status TEXT);
+        CREATE TABLE browsing_materials(id TEXT PRIMARY KEY,title TEXT,status TEXT,url TEXT DEFAULT '');
+        CREATE TABLE chatroom_rooms(id TEXT,type TEXT,title TEXT);
+        CREATE TABLE chatroom_messages(id TEXT,room_id TEXT,sender TEXT,content TEXT,attachments TEXT,created_at REAL);
         CREATE TABLE browsing_events(id INTEGER PRIMARY KEY,session_id TEXT,actor TEXT,kind TEXT,status TEXT,detail TEXT,created_at REAL);
         CREATE TABLE browsing_sessions(id TEXT,actor TEXT,started_at REAL,ended_at REAL,status TEXT);
         CREATE TABLE browsing_favorites(actor TEXT,material_id TEXT,reflection TEXT,saved_at REAL);
         CREATE TABLE browsing_shares(id TEXT,actor TEXT,material_id TEXT,note TEXT,created_at REAL);
         CREATE TABLE idle_events(actor TEXT,action TEXT,target_type TEXT,target_id TEXT,result_type TEXT,created_at REAL);
         """)
-        await self.db.executemany("INSERT INTO browsing_materials VALUES(?,?,?)",
+        await self.db.executemany("INSERT INTO browsing_materials(id,title,status) VALUES(?,?,?)",
                                   [(MID,"真实阅读材料","success"),(OTHER,"失败材料","failed")])
         await self.db.executemany("INSERT INTO browsing_sessions VALUES(?,?,?,?,?)",
                                   [("s1","aion",900,1003,"finished"),("s2","connor",900,1004,"finished")])
@@ -130,6 +132,41 @@ class ReadingTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await covered_idle_event(self.db,row("aion","wake_summary",1006),xhs,tables,idx))
         self.assertTrue(await covered_idle_event(self.db,row("ai3","xhs_roam",1005,"x1"),{"status":"browsed"},tables,idx))
         self.assertFalse(await covered_idle_event(self.db,row("ai3","xhs_roam",1005,"x3"),{"status":"drafted"},tables,idx))
+
+    async def test_exact_archive_interface_when_combined(self):
+        from browsing_room import Store
+        store=Store(self.path/"fixture.sqlite")
+        if not hasattr(store, "share_history"):
+            self.skipTest("group history helper supplied by combined share repair")
+        import hashlib
+        def msg_id(actor,room):
+            return "browse_"+hashlib.sha256(json.dumps([actor,MID,room],ensure_ascii=False).encode()).hexdigest()
+        def atts(note,modern=False):
+            data={"type":"link_preview","browsing_material_id":MID,"description":note}
+            if modern:
+                data["browsing_note_in_content"]=True
+            return json.dumps([data],ensure_ascii=False)
+        await self.db.execute("UPDATE browsing_materials SET url='https://example.com/source' WHERE id=?",(MID,))
+        await self.db.executemany("INSERT INTO chatroom_rooms VALUES(?,?,?)",[("g1","group","家群"),("g2","group","家群2"),("p1","private","私聊"),("billiards_1","group","台球")])
+        await self.db.executemany("INSERT INTO chatroom_messages VALUES(?,?,?,?,?,?)",[
+            (msg_id("aion","g1"),"g1","aion","分享了一份浏览室材料。",atts("旧摘要"),1007),
+            (msg_id("ai3","g2"),"g2","ai3","完整新感言",atts("截断摘要",True),1007),
+            (msg_id("ai3","p1"),"p1","ai3","不公开私聊",atts("私聊"),1007),
+            (msg_id("ai3","billiards_1"),"billiards_1","ai3","不公开台球",atts("台球"),1007),
+            ("browse_"+"c"*64,"g1","aion","伪造消息",atts("不算"),1007),
+        ])
+        await self.db.commit()
+        before=self.db.total_changes
+        rows,_=await browsing_items(self.db,cutoff=999,limit=10,share_history=store.share_history)
+        group=sorted((x for x in rows if x["kind"]==GROUP_KIND),key=lambda r:r["source_id"],reverse=True)
+        self.assertEqual(len(group),2)
+        self.assertTrue("旧摘要" in str(group) and "完整新感言" in str(group))
+        self.assertNotIn("私聊",str(group))
+        self.assertNotIn("伪造消息",str(group))
+        first=group[0]
+        rows,_=await browsing_items(self.db,cutoff=999,limit=10,cursor=(first["timestamp"],first["kind"],first["source_id"]),share_history=store.share_history)
+        self.assertEqual([x["source_id"] for x in rows if x["kind"]==GROUP_KIND],[group[1]["source_id"]])
+        self.assertEqual(self.db.total_changes,before)
 
     async def test_empty_storage_no_schema_creation(self):
         async with aiosqlite.connect(self.path/"empty.sqlite") as db:
