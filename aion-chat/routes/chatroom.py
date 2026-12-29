@@ -4869,7 +4869,7 @@ async def _native_home_authorize(request, room_id, *, target=None, attachments=N
     if row[0] == "seat_1v1" and row[1] == "ai3":
         return await native.authorize_home(request, "ai3", attachments=attachments)
     if row[0] == "group" and native.valid_family_room(room_id):
-        return await native.authorize_home(request, "ai3", family_room=room_id)
+        return await native.authorize_home(request, "ai3", family_room=room_id, attachments=attachments)
     return False
 
 
@@ -4887,8 +4887,8 @@ def _native_home_turn_allowed(room_id, msgs, *, group=False, native_turn_id=None
     pending = memory_hub_bridge.pending_user_turn(msgs, "ai3")
     if native_turn_id is not None and (not pending or str(pending.get("id")) != str(native_turn_id)):
         raise native.NativeUnavailable("这句已被其他消息更新或已经回复，未再次使用 AGY")
-    if pending and pending.get("attachments"):
-        raise native.NativeUnavailable("AGY 当前仅支持文字，未自动换粮")
+    if pending:
+        native.validate_native_attachments(pending.get("attachments"))
 
 
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
@@ -4948,7 +4948,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                 query_text=seat_chat.hub_query_for(actor_id, msgs, system_wake=bool(extra_prompt),
                                                    her_turn=capture_user_turn),
                 background=hub_background or bool(extra_prompt) or not capture_user_turn,
-                include_image_attachments=not bool(extra_prompt) and not selected_native,
+                include_image_attachments=not bool(extra_prompt) and (not selected_native or native_home),
                 **({"history_before": history_before} if history_before is not None else {}))
             add_rich_ui_prompt(messages)
             if extra_prompt:  # 系统叫 TA 来说话（比如闹铃到点），不是有人发了消息
