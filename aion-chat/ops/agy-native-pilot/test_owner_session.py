@@ -106,3 +106,54 @@ class Test(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.agents[0].calls,["real","missing","bad"])
 
 if __name__=="__main__": unittest.main()
+
+
+class NativeImageTest(unittest.IsolatedAsyncioTestCase):
+    async def test_capability_and_exact_acp_blocks(self):
+        from unittest.mock import AsyncMock
+        from pilot import NativeAgent, ACPError
+        import base64
+        a=NativeAgent(Proc(),lambda update:None)
+        a._request=AsyncMock(side_effect=[{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":True}}},{"sessionId":"s"},{"stopReason":"end_turn"}])
+        await a.open(Path("/tmp"))
+        images=[{"mimeType":"image/jpeg","data":base64.b64encode(b"\xff\xd8\xffsample\xff\xd9").decode()}]
+        await a.prompt("看看",images=images)
+        self.assertEqual(a._request.await_args.args,("session/prompt",{"sessionId":"s","prompt":[{"type":"text","text":"看看"},{"type":"image",**images[0]}]}))
+        a.supports_images=False
+        before=a._request.await_count
+        with self.assertRaisesRegex(ACPError,"native_image_unsupported"):
+            await a.prompt("看看",images=images)
+        self.assertEqual(a._request.await_count,before)
+
+    async def test_selected_owner_chat_only_and_no_retry(self):
+        from local_agent import LocalAgent
+        import base64
+        class VisionFake(Fake):
+            supports_images=True
+            async def prompt(self,text,*,images=None):
+                self.images=images
+                return await super().prompt(text)
+        images=[{"mimeType":"image/jpeg","data":base64.b64encode(b"\xff\xd8\xffsample\xff\xd9").decode()}]
+        seen=[]
+        async def connect(event):
+            fake=VisionFake(event);seen.append(fake);return fake
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)
+            ctl=SessionController(path/"claims.sqlite",connect,path)
+            api=LocalAgent(ctl)
+            req={"op":"chat","actor":"jasper","scope":"private","origin":"home","owner_verified":True,"selected_mode":True,"request_id":"photo","text":"看看","images":images}
+            try:
+                for change in ({"origin":"tg"},{"owner_verified":False},{"op":"activity","scope":"home_activity"},{"images":[{"mimeType":"image/jpeg","data":"bad"}]}):
+                    with self.assertRaises(Refused): await api.dispatch(dict(req,**change))
+                self.assertEqual(seen,[])
+                ans=await api.dispatch(req)
+                self.assertEqual(ans["text"],"ok")
+                self.assertEqual(seen[0].images,images)
+                with self.assertRaisesRegex(Refused,"already_claimed"):await api.dispatch(req)
+                self.assertEqual(seen[0].calls,["看看"])
+                seen[0].supports_images=False
+                with self.assertRaisesRegex(Refused,"native_image_unsupported"):await api.dispatch(dict(req,request_id="no-vision"))
+                self.assertFalse(ctl.failed)
+                self.assertEqual(seen[0].calls,["看看"])
+            finally:
+                await ctl.close()
