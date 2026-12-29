@@ -81,6 +81,7 @@ class _Protocol:
         self.events=0
         self.pending=[]
         self.error_class="none"
+        self.bound_thread=None
 
     async def write(self, payload):
         raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode("utf-8")
@@ -124,6 +125,34 @@ class _Protocol:
             return True
         return method in ("account/rateLimits/updated","account/updated")
 
+    def late_thread_metadata(self,msg):
+        """The native CLI may send thread/started after thread/start returned.
+        Accept only the previously verified thread and one known warning that
+        explicitly means disabled code mode; never enable tools or another model.
+        """
+        method=msg.get("method")
+        if method not in ("thread/started","warning") or self.bound_thread is None:
+            return False
+        tid,model=self.bound_thread
+        params=msg.get("params")
+        if not isinstance(params,dict):
+            raise Refused("event_scope_mismatch")
+        if method=="thread/started":
+            thread=params.get("thread")
+            if (not isinstance(thread,dict) or thread.get("id")!=tid
+                    or thread.get("model",model) not in (None,model)
+                    or thread.get("modelProvider","openai") not in (None,"openai")):
+                raise Refused("event_scope_mismatch")
+            return True
+        # Codex 0.177.1 emits this on a text-only turn when its optional code
+        # mode host is absent. It states that code mode stays fail-closed.
+        known=("Code Mode is unavailable because failed to spawn code-mode host "
+               "/opt/animalshome-tg-codex/bin/codex-code-mode-host: host executable was not found. "
+               "Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.")
+        if params.get("threadId")!=tid or params.get("message")!=known:
+            raise Refused("configuration_warning")
+        return True
+
     async def request(self, rid, method, params):
         await self.write({"id":rid,"method":method,"params":params})
         while True:
@@ -135,7 +164,7 @@ class _Protocol:
                 if not isinstance(msg.get("result"),dict):
                     raise Refused("invalid_response")
                 return msg["result"]
-            if self.metadata(msg):
+            if self.metadata(msg) or self.late_thread_metadata(msg):
                 continue
             name=msg.get("method")
             if name=="error":
@@ -204,6 +233,7 @@ async def execute(plan, *, model, cwd, isolated_process, check_runtime, authoriz
                 tid=thread.get("id") if isinstance(thread,dict) else None
                 if not _ident(tid) or (plan.resume_thread_id and tid!=plan.resume_thread_id):
                     raise Refused("thread_mismatch")
+                rpc.bound_thread=(tid,model)
                 # The actual trusted runtime must also enforce the selected
                 # model/provider and output budget. Do not equate this with
                 # upstream token-cap support.
@@ -227,7 +257,7 @@ async def execute(plan, *, model, cwd, isolated_process, check_runtime, authoriz
                     method=msg.get("method");p=msg.get("params")
                     if method=="error":
                         rpc.error_class=_error_class(p.get("error") if isinstance(p,dict) else None)
-                    if rpc.metadata(msg):
+                    if rpc.metadata(msg) or rpc.late_thread_metadata(msg):
                         continue
                     # Completion may carry the turn ID in the nested turn
                     # object; no other event may omit its explicit turn ID.
