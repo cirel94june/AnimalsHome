@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass, field
 
 import tg_codex_session as sessions
@@ -22,6 +23,30 @@ USAGE_KEYS = ("inputTokens","outputTokens","cachedInputTokens","reasoningOutputT
 
 class Refused(ValueError):
     pass
+
+
+_log = logging.getLogger(__name__)
+_SAFE_FAILURE_REASONS = frozenset(["invalid_usage","request_too_large","event_limit","response_limit","invalid_response","server_request_refused","remote_control_not_disabled","configuration_warning","rpc_failed","unexpected_setup_event","invalid_plan","model_mismatch","runtime_not_ready","runtime_admission_refused","thread_configuration_mismatch","thread_not_ephemeral","thread_mismatch","admission_refused","turn_mismatch","unexpected_rpc","event_scope_mismatch","invalid_text","reply_too_large","tool_or_unknown_item","reply_mismatch","turn_failed","empty_reply","unexpected_event","timeout","transport_failed"])
+
+
+def _error_class(value):
+    """Return only a fixed category, never native error text or payload."""
+    if not isinstance(value,dict) or not isinstance(value.get("message"),str):
+        return "unknown"
+    message=value["message"][:2048].lower()
+    if any(s in message for s in ("unauthorized","authentication","token expired","invalid token","401","403","sign in","login")):
+        return "auth"
+    if any(s in message for s in ("rate limit","quota","usage limit","429","capacity")):
+        return "quota"
+    if "model" in message and any(s in message for s in ("not found","not supported","unavailable","invalid","unknown","does not exist")):
+        return "model_unavailable"
+    if any(s in message for s in ("connection","network","dns","timed out","timeout","tls","failed to connect","stream disconnected")):
+        return "network"
+    if any(s in message for s in ("invalid param","invalid request","unsupported","deserialize")):
+        return "protocol"
+    if any(s in message for s in ("sandbox","permission","approval")):
+        return "permission"
+    return "unknown"
 
 
 @dataclass(frozen=True)
@@ -55,6 +80,7 @@ class _Protocol:
         self.process=process
         self.events=0
         self.pending=[]
+        self.error_class="none"
 
     async def write(self, payload):
         raw=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode("utf-8")
@@ -104,6 +130,7 @@ class _Protocol:
             msg=await self.read()
             if "id" in msg:
                 if type(msg["id"]) is not int or msg["id"]!=rid or msg.get("error"):
+                    self.error_class=_error_class(msg.get("error"))
                     raise Refused("rpc_failed")
                 if not isinstance(msg.get("result"),dict):
                     raise Refused("invalid_response")
@@ -111,6 +138,9 @@ class _Protocol:
             if self.metadata(msg):
                 continue
             name=msg.get("method")
+            if name=="error":
+                params=msg.get("params")
+                self.error_class=_error_class(params.get("error") if isinstance(params,dict) else None)
             if name in ("thread/started","thread/status/changed") and method in ("thread/start","thread/resume"):
                 continue
             # Real app-server may emit turn notifications before its RPC
@@ -145,14 +175,18 @@ async def execute(plan, *, model, cwd, isolated_process, check_runtime, authoriz
         raise Refused("runtime_not_ready")
     if check_runtime() is not True:
         raise Refused("runtime_admission_refused")
+    phase="runner_start"
+    rpc=None
     try:
         async with asyncio.timeout(TIMEOUT):
             async with isolated_process() as process:
                 rpc=_Protocol(process)
+                phase="initialize"
                 await rpc.request(1,"initialize",{"clientInfo":{"name":"animalshome_tg_private","version":"1.0"}})
                 await rpc.write({"method":"initialized","params":{}})
                 if check_runtime() is not True:
                     raise Refused("runtime_admission_refused")
+                phase="thread_setup"
                 params={"model":model,"cwd":cwd,"approvalPolicy":"never","sandbox":"read-only"}
                 if plan.resume_thread_id:
                     result=await rpc.request(2,"thread/resume",{**params,"threadId":plan.resume_thread_id,"excludeTurns":True})
@@ -173,21 +207,26 @@ async def execute(plan, *, model, cwd, isolated_process, check_runtime, authoriz
                 # The actual trusted runtime must also enforce the selected
                 # model/provider and output budget. Do not equate this with
                 # upstream token-cap support.
+                phase="admission"
                 if authorize_turn() is not True:
                     raise Refused("admission_refused")
                 # Any early events remain untrusted until the returned
                 # authoritative thread and turn IDs have been checked.
+                phase="turn_start"
                 result=await rpc.request(3,"turn/start",{"threadId":tid,"input":[{"type":"text","text":plan.prompt}],"summary":"none"})
                 turn=result.get("turn")
                 turn_id=turn.get("id") if isinstance(turn,dict) else None
                 if not _ident(turn_id):
                     raise Refused("turn_mismatch")
+                phase="turn_events"
                 chunks=[];size=0;total=None;final=None;item_id=None
                 while True:
                     msg=rpc.pending.pop(0) if rpc.pending else await rpc.read()
                     if "id" in msg:
                         raise Refused("unexpected_rpc")
                     method=msg.get("method");p=msg.get("params")
+                    if method=="error":
+                        rpc.error_class=_error_class(p.get("error") if isinstance(p,dict) else None)
                     if rpc.metadata(msg):
                         continue
                     # Completion may carry the turn ID in the nested turn
@@ -233,15 +272,23 @@ async def execute(plan, *, model, cwd, isolated_process, check_runtime, authoriz
                     elif method=="turn/completed":
                         turn=p.get("turn")
                         if not isinstance(turn,dict) or turn.get("id")!=turn_id or turn.get("status")!="completed":
+                            rpc.error_class=_error_class(turn.get("error") if isinstance(turn,dict) else None)
                             raise Refused("turn_failed")
                         if not isinstance(final,str) or not final.strip():
                             raise Refused("empty_reply")
+                        phase="cleanup"
                         return Result(final,tid,total)
                     else:
                         raise Refused("unexpected_event")
     except TimeoutError:
+        _log.warning("TG_CODEX_FAILURE phase=%s reason=timeout native=%s",phase,rpc.error_class if rpc else "none")
         raise Refused("timeout") from None
     except (OSError,ValueError,UnicodeError) as error:
+        # Local Refused messages are fixed literals; never print foreign errors.
+        reason=str(error) if isinstance(error,Refused) else "transport_failed"
+        if reason not in _SAFE_FAILURE_REASONS:
+            reason="transport_failed"
+        _log.warning("TG_CODEX_FAILURE phase=%s reason=%s native=%s",phase,reason,rpc.error_class if rpc else "none")
         if isinstance(error,Refused):
             raise
         raise Refused("transport_failed") from None
