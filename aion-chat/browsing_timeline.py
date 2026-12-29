@@ -125,7 +125,7 @@ async def browsing_items(db, *, cutoff, limit, who="", cursor=None, share_histor
             "s.actor", cutoff, limit, who, cursor)
         out.extend(_item(row, SHELF_KIND, "放入了共读书架", note=(
             "共读留言：" + _text(row.get("note"), 2000) if _text(row.get("note")) else "")) for row in rows)
-    if share_history is not None:
+    if share_history is not None and {"browsing_shares","chatroom_messages","chatroom_rooms"} <= tables:
         # The archive helper only returns actual persisted deterministic group
         # deliveries. This avoids searching arbitrary conversation messages.
         before = None
