@@ -230,10 +230,17 @@ def cancellable(surface, save_partial):
     """Register before prompt preparation, without changing direct Python callers."""
     def decorate(function):
         signature = inspect.signature(function)
+        # FastAPI injects only one Request parameter per endpoint. Routes
+        # that already need Request for owner authentication must receive
+        # that same object; adding a second synthetic Request discards it.
+        existing_request = next((param.name for param in signature.parameters.values()
+                                 if param.annotation is Request), None)
 
         @functools.wraps(function)
         async def wrapped(*args, **kwargs):
             request = kwargs.pop('_generation_request', None)
+            if existing_request is not None and request is None:
+                request = kwargs.get(existing_request)
             if request is None:
                 return await function(*args, **kwargs)
             target = (request.path_params.get('conv_id') or request.path_params.get('room_id')
@@ -264,7 +271,8 @@ def cancellable(surface, save_partial):
                     raise
                 return StreamingResponse(iter(['data: {"type":"stopped"}\n\n']), media_type='text/event-stream')
 
-        wrapped.__signature__ = signature.replace(parameters=[*signature.parameters.values(),
+        wrapped.__signature__ = signature if existing_request is not None else signature.replace(
+            parameters=[*signature.parameters.values(),
             inspect.Parameter('_generation_request', inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Request)])
         return wrapped
     return decorate
