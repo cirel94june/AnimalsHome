@@ -85,4 +85,24 @@ class Test(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Refused,"owner_private_jasper_only"):
             await self.b.turn(Identity("jasper","home_family","home",True,"a"*64),"1","text")
         self.assertEqual([],self.agents)
+
+    async def test_turn_usage_allowlist_and_no_stale_receipt(self):
+        values={"inputTokens":14962,"outputTokens":28,"cachedReadTokens":10650,
+                "cachedWriteTokens":0,"thoughtTokens":0,"totalTokens":25640}
+        from unittest.mock import patch
+        original=Fake.prompt
+        async def prompt(agent,text):
+            reply=await original(agent,text)
+            if text=="real":
+                reply["usage"]={**values,"private":"must not escape"}
+            elif text=="bad":
+                reply["usage"]={**values,"cachedReadTokens":True}
+            return reply
+        with patch.object(Fake,"prompt",prompt):
+            reply=await self.b.turn(HOME,"r1","real")
+            self.assertEqual(reply,{"text":"ok","stopReason":"end_turn","usage":values})
+            self.assertNotIn("usage",await self.b.turn(HOME,"r2","missing"))
+            self.assertNotIn("usage",await self.b.turn(HOME,"r3","bad"))
+            self.assertEqual(self.agents[0].calls,["real","missing","bad"])
+
 if __name__=="__main__": unittest.main()

@@ -13,6 +13,26 @@ from pathlib import Path
 from pilot import ACPError, NativeAgent, MemoryRelay, valid_model_id
 
 
+def _validated_turn_usage(usage):
+    """Accept only explicit, internally consistent native ACP turn counters."""
+    if not isinstance(usage, dict):
+        return None
+    keys = ("inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "totalTokens")
+    limit = 9007199254740991
+    if any(type(usage.get(k)) is not int or not 0 <= usage[k] <= limit for k in keys):
+        return None
+    clean = {k: usage[k] for k in keys}
+    # AGY's turn total partitions fresh input, cache read/write, and output.
+    if clean["totalTokens"] != sum(clean[k] for k in keys[:-1]):
+        return None
+    if "thoughtTokens" in usage:
+        thought = usage["thoughtTokens"]
+        if type(thought) is not int or not 0 <= thought <= clean["outputTokens"]:
+            return None
+        clean["thoughtTokens"] = thought
+    return clean
+
+
 class Refused(RuntimeError):
     pass
 
@@ -182,7 +202,11 @@ class SessionController:
                 answer="".join(self.chunks).strip()
                 if not answer:
                     raise ACPError("native_reply_empty")
-                return {"text":answer,"stopReason":"end_turn"}
+                response = {"text": answer, "stopReason": "end_turn"}
+                usage = _validated_turn_usage(result.get("usage"))
+                if usage is not None:
+                    response["usage"] = usage
+                return response
             except Refused as error:
                 # No prompt was sent for a refused model choice. Close the
                 # temporary/current session but permit the owner to choose a
