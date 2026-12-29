@@ -26,6 +26,7 @@ from chatroom import load_chatroom_config
 from location import load_location_status
 from autonomy_state import wake_summary_timeline_title
 from memory_compression import list_compression_events
+from browsing_timeline import browsing_items, xhs_items, covered_idle_event
 from family_events import (
     build_user_timeline_items,
     list_grouped_user_events,
@@ -411,6 +412,23 @@ async def get_timeline(hours: int = 24, limit: int = 300, who: str = "", before:
                 _clip(r["message"]), r["id"], atts, actor_id=r["sender"] or "aion",
             ))
 
+        # Independent manual and automatic visits have existing receipts.
+        # Read them without creating browsing tables, changing counters or invoking models.
+        from config import DB_PATH, DATA_DIR
+        from browsing_room import Store
+        history = getattr(Store(DB_PATH), "share_history", None)
+        browser_rows, browse_tables = await browsing_items(
+            db, cutoff=cutoff, limit=fetch_limit, who=who, cursor=cursor, share_history=history)
+        xhs_rows, xhs_index = await xhs_items(
+            DATA_DIR / "xhs_lite_runs.jsonl", cutoff=cutoff, limit=fetch_limit, who=who, cursor=cursor)
+        for entry in browser_rows + xhs_rows:
+            actor = _actor_name(entry["actor_id"], names)
+            item = _timeline_item(entry["timestamp"], entry["kind"], actor,
+                                  actor + entry["title_tail"], entry["detail"], entry["source_id"],
+                                  actor_id=entry["actor_id"])
+            item["sources"] = entry["sources"]
+            items.append(item)
+
         # 自主活动里有不少不上时间线的（内部步骤、已经单独显示的日记 / 朋友圈），
         # 跳过的不算数：一批批往前读，直到凑够 limit+1 条能显示的或读完（最多 10 批）
         idle_shown = 0
@@ -429,6 +447,10 @@ async def get_timeline(hours: int = 24, limit: int = 300, who: str = "", before:
                     meta = json.loads(r["metadata"] or "{}")
                 except (ValueError, TypeError):
                     meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
+                if await covered_idle_event(db, r, meta, browse_tables, xhs_index):
+                    continue
                 album_photos = meta.get("album_photos", []) if meta.get("selected_action") == "album_browse" else []
                 photo_urls = [p["url"] for p in album_photos[:2]
                               if isinstance(p, dict) and str(p.get("url", "")).startswith("/uploads/album/")]
