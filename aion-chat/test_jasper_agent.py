@@ -106,6 +106,7 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await authorize(object(),"family",target="ai4"))
             row=("seat_1v1","ai3")
             self.assertTrue(await authorize(object(),"private"))
+            self.assertTrue(await authorize(object(),"private",attachments=["/uploads/photo.png"]))
             with self.assertRaises(HTTPException):await authorize(object(),"private",attachments=[{}])
             row=("seat_1v1","ai4");self.assertFalse(await authorize(object(),"other"))
             cfg.SETTINGS[native.HOME_ROUTE_KEY]=False;self.assertFalse(await authorize(None,"family"))
@@ -194,6 +195,7 @@ class HomeNativeFamilyTest(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules,{"config":cfg,"cache_request_trace":trace}),patch.object(native,"home_chat",AsyncMock(return_value=("answer",[{"delivery_token":"sample"}]))) as call:
             await fn("family",{"type":"group"},msgs,asyncio.Queue(),30,actor="ai3",group=True,native_home=True,native_turn_id="m1")
             self.assertEqual(seat.build_context.await_args.kwargs["group"],True)
+            self.assertTrue(seat.build_context.await_args.kwargs["include_image_attachments"])
             self.assertEqual(seat.merged_messages.await_args.kwargs["group_room_id"],"family")
             self.assertEqual(call.await_args.kwargs["family_room"],"family")
             self.assertTrue(call.await_args.kwargs["allow_commands"])
@@ -343,5 +345,50 @@ class NativeUsageReceiptTest(unittest.IsolatedAsyncioTestCase):
                 with patch.object(native,"SOCKET",path):
                     result=await native.request("turn",request_id="id",text="hi")
                 self.assertEqual(result["usage"],usage)
+            finally:
+                server.close();await server.wait_closed()
+
+
+class NativeImageTest(unittest.IsolatedAsyncioTestCase):
+    async def test_image_file_to_native_wire_and_scope(self):
+        import base64
+        from PIL import Image
+        import jasper_agent_client as native
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            photo=root/"photo.png"
+            Image.new("RGB",(32,24),"red").save(photo)
+            media=types.ModuleType("ai_providers")
+            for key in ("UPLOADS_DIR","CODEX_UPLOADS_DIR","ALBUM_IMAGES_DIR","SCREENSHOTS_DIR"):
+                setattr(media,key,root)
+            media._resolve_attachment_path=lambda ref: root/Path(ref).name
+            path=str(root/"sock")
+            received=[]
+            async def handle(r,w):
+                received.append(json.loads(await r.readline()))
+                w.write(b'{"ok":true,"text":"ok","stopReason":"end_turn"}\n')
+                await w.drain();w.close();await w.wait_closed()
+            server=await asyncio.start_unix_server(handle,path=path)
+            try:
+                with patch.dict(sys.modules,{"ai_providers":media}),patch.object(native,"SOCKET",path),patch.object(native,"home_selected",return_value=True),patch.object(native,"home_model_choice",return_value=None):
+                    msg={"role":"user","content":"看看","attachments":["/uploads/photo.png"]}
+                    for scope in (None,"family"):
+                        result,_=await native.home_chat([msg],"id-"+str(scope),family_room=scope)
+                        self.assertEqual(result,"ok")
+                        self.assertEqual(received[-1]["scope"],"private" if scope is None else "home_family")
+                        self.assertIn("附图 1",received[-1]["text"])
+                        img=received[-1]["images"][0]
+                        self.assertEqual(img["mimeType"],"image/jpeg")
+                        from io import BytesIO
+                        with Image.open(BytesIO(base64.b64decode(img["data"]))) as decoded:
+                            self.assertEqual(decoded.size,(32,24))
+                            self.assertGreater(decoded.getpixel((5,5))[0],240)
+                    for ref in ("https://example.org/image.jpg","/uploads/../private.jpg","/uploads/a.wav","/uploads/%2e%2e/a.jpg"):
+                        with self.assertRaises(native.NativeUnavailable): native.validate_native_attachments([ref])
+                    with tempfile.TemporaryDirectory() as outside:
+                        other=Path(outside)/"private.png";Image.new("RGB",(4,4)).save(other)
+                        (root/"symlink.png").symlink_to(other)
+                        with self.assertRaises(native.NativeUnavailable): native._inline_image("/uploads/symlink.png")
+                    self.assertEqual(len(received),2)
             finally:
                 server.close();await server.wait_closed()
