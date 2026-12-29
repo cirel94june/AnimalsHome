@@ -1,16 +1,17 @@
 """Local native Agent client for Home. No fallback or automatic retries."""
 import asyncio
 import json
+import re
 
 SOCKET="/run/jasper-agy-agent.sock"
-ALLOWED={"status","enable","disable","reset","turn","chat","activity"}
+ALLOWED={"status","enable","disable","reset","turn","chat","activity","models"}
 MAX_REPLY=512*1024
 
 class NativeUnavailable(RuntimeError):
     pass
 
 async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False):
-    if op not in ALLOWED or origin not in ("home","tg"):
+    if op not in ALLOWED or origin not in ("home","tg") or (op=="models" and origin!="home"):
         raise ValueError("invalid native operation")
     data={"op":op}
     if op!="status":
@@ -26,6 +27,9 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         if op not in ("chat","activity") or origin != "home" or not home_selected():
             raise ValueError("invalid_selected_mode")
         data["selected_mode"]=True
+        chosen=home_model_choice()
+        if chosen is not None:
+            data["model_choice"]=chosen
     if op=="activity":
         if not selected_mode or origin!="home" or family_room is not None or lookup is not None:
             raise ValueError("invalid_native_activity")
@@ -67,6 +71,21 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
             raise ValueError()
         # Do not expose private runtime metadata to either surface.
         if result["ok"]:
+            if op=="models":
+                models=result.get("models")
+                current=result.get("current")
+                source=result.get("source")
+                if (not isinstance(models,list) or not 1<=len(models)<=200 or not valid_model_choice(current)
+                        or source not in ("session","native")):
+                    raise ValueError()
+                clean=[]
+                for row in models:
+                    if (not isinstance(row,dict) or set(row)!={"id","name"} or not valid_model_choice(row["id"])
+                            or not isinstance(row["name"],str) or not row["name"].strip() or len(row["name"])>200
+                            or any(ord(ch)<32 for ch in row["name"]) or any(m["id"]==row["id"] for m in clean)):
+                        raise ValueError()
+                    clean.append(row)
+                return {"ok":True,"models":clean,"current":current,"source":source}
             if op in ("turn","chat","activity"):
                 if not isinstance(result.get("text"),str) or not result["text"].strip() or result.get("stopReason")!="end_turn":
                     raise ValueError()
@@ -75,10 +94,10 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
                 raise ValueError()
             return {"ok":True,"state":result["state"],"busy":bool(result.get("busy")),"reset_required":bool(result.get("reset_required"))}
         return {"ok":False,"error":result.get("error") if isinstance(result.get("error"),str) and result.get("error") in {
-            "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed"
+            "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed","native_models_unavailable","native_model_unavailable","native_model_unconfirmed"
         } else "native_turn_unconfirmed"}
     try:
-        return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity") else 8)
+        return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity") else (32 if op=="models" else 8))
     except FileNotFoundError:
         if op=="status": return {"ok":True,"state":"offline","busy":False,"reset_required":False}
         raise NativeUnavailable("native_service_offline") from None
@@ -95,6 +114,41 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
 # original seat model.  Ordinary settings updates cannot set this field.
 HOME_ROUTE_KEY = "jasper_native_home_private"
 HOME_ROUTE_REV = "jasper_native_home_revision"
+HOME_MODEL_KEY = "jasper_native_home_model"
+
+def valid_model_choice(value):
+    return isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,159}",value) is not None
+
+def home_model_choice():
+    from config import SETTINGS
+    value=SETTINGS.get(HOME_MODEL_KEY)
+    if value is not None and not valid_model_choice(value):
+        raise NativeUnavailable("native_model_unavailable")
+    return value
+
+def set_home_model(value):
+    from config import SETTINGS, save_settings
+    if value is not None and not valid_model_choice(value):
+        raise ValueError("invalid_model_choice")
+    previous=SETTINGS.get(HOME_MODEL_KEY)
+    if previous==value:
+        return
+    previous_rev=SETTINGS.get(HOME_ROUTE_REV)
+    SETTINGS[HOME_MODEL_KEY]=value
+    SETTINGS[HOME_ROUTE_REV]=selection_revision()+1
+    try:
+        save_settings(SETTINGS)
+    except Exception:
+        if previous is None:
+            SETTINGS.pop(HOME_MODEL_KEY,None)
+        else:
+            SETTINGS[HOME_MODEL_KEY]=previous
+        if previous_rev is None:
+            SETTINGS.pop(HOME_ROUTE_REV,None)
+        else:
+            SETTINGS[HOME_ROUTE_REV]=previous_rev
+        raise
+
 NATIVE_ROUTE_NAME = "__jasper_native_home__"
 class _NativeRoute(str):
     """Process-local capability marker; never accepted from a JSON model selector."""
