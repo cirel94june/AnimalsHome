@@ -43,12 +43,68 @@ class BrowsingGroupShareTest(unittest.IsolatedAsyncioTestCase):
         rows=await self.messages()
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]["sender"],"user")
+        self.assertEqual(rows[0]["content"],"小猫的推荐")
         card=json.loads(rows[0]["attachments"])[0]
         self.assertEqual(card["browsing_material_id"],self.mid)
         self.assertEqual(card["description"],"小猫的推荐")
         self.assertEqual(card["title"],"Article <test>")
         self.assertNotIn("Cached body",json.dumps(card))
         self.assertEqual(before,(await self.store.snapshot())["budget"])
+
+    async def test_full_reflection_and_archive_are_non_generating(self):
+        note="第一行\n"+"完整感想"*200+"\n最后一句 <script> [心里嘀咕：原话]"
+        with patch.object(room,"BrowserTools",side_effect=AssertionError("must not fetch")):
+            msg=await self.store.send_to_group("aion",self.mid,"family",note)
+            duplicate=await self.store.send_to_group("aion",self.mid,"family","不会覆盖")
+            self.assertTrue(duplicate["duplicate"])
+            stored=(await self.messages())[0]
+            card=json.loads(stored["attachments"])[0]
+            self.assertEqual(stored["content"],note)
+            self.assertEqual(card["description"],note[:500])
+            self.assertTrue(card["browsing_note_in_content"])
+            await self.store.share("aion",self.mid,"共读留言")
+            await self.store.share("user",self.other,"小猫的共读")
+            before=await self.messages()
+            history=await self.store.share_history()
+            self.assertEqual(await self.messages(),before)
+            self.assertEqual(len(history["items"]),2)
+            group=next(x for x in history["items"] if x["source"]=="group")
+            self.assertEqual(group["note"],note)
+            self.assertFalse(group["legacy"])
+            self.assertEqual(group["group_title"],"家庭群")
+            first=await self.store.share_history(limit=1)
+            self.assertEqual(first["next_offset"],1)
+            second=await self.store.share_history(limit=1,offset=1)
+            self.assertIsNone(second["next_offset"])
+            self.assertNotEqual(first["items"][0]["id"],second["items"][0]["id"])
+            cursor=(first["items"][0]["created_at"],first["items"][0]["id"])
+            self.assertEqual((await self.store.share_history(before=cursor))["items"],second["items"])
+            self.assertEqual(len((await self.store.share_history(source="group",actor="aion"))["items"]),1)
+            self.assertEqual((await self.store.share_history(actor="connor"))["items"],[])
+
+    async def test_archive_legacy_scope_and_forgery(self):
+        msg=await self.store.send_to_group("connor",self.mid,"family","旧卡片中保留的感想")
+        card=msg["attachments"][0]
+        card.pop("browsing_note_in_content")
+        async with self.store.db() as db:
+            raw=json.dumps([card],ensure_ascii=False)
+            await db.execute("UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?",
+                             (room.SHARE_MESSAGE,raw,msg["id"]))
+            # Same attachment, but unrelated/malformed ID or non-family scope
+            # must not be promoted to proven delivery history.
+            await db.execute("INSERT INTO chatroom_messages VALUES(?,?,?,?,?,?)",
+                             ("browse_"+"a"*64,"family","aion","forged",raw,2))
+            await db.execute("INSERT INTO chatroom_messages VALUES(?,?,?,?,?,?)",
+                             ("browse_"+"b"*64,"private","aion","private",raw,3))
+            await db.execute("INSERT INTO chatroom_messages VALUES(?,?,?,?,?,?)",
+                             ("browse_"+"c"*64,"billiards_test","aion","game",raw,4))
+            await db.execute("INSERT INTO chatroom_messages VALUES(?,?,?,?,?,?)",
+                             ("ordinary","family","aion","ordinary",raw,5))
+            await db.commit()
+        rows=(await self.store.share_history())["items"]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["note"],"旧卡片中保留的感想")
+        self.assertTrue(rows[0]["legacy"])
 
     async def test_group_and_material_boundaries(self):
         self.assertEqual([x["id"] for x in await self.store.groups()],["family"])
