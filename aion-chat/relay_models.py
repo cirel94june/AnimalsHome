@@ -18,6 +18,10 @@ import ipaddress
 import json
 import os
 import socket
+import hashlib
+import hmac
+import secrets
+import time
 
 import httpx
 
@@ -27,6 +31,78 @@ TOTAL_SECONDS = 20.0
 MAX_CONCURRENT = 2
 
 _active = 0
+
+# Short-lived, credential-bound directory observations shared across settings,
+# cards and market. Never send credentials or a digest to the browser.
+_DIRECTORY_KEY = secrets.token_bytes(32)
+_DIRECTORY_OBSERVATIONS = {}
+DIRECTORY_TTL = 3600
+
+
+def _identity(url, api_key):
+    payload = json.dumps([str(url), api_key.strip()], ensure_ascii=False, separators=(",",":")).encode()
+    return hmac.new(_DIRECTORY_KEY, payload, hashlib.sha256).hexdigest()
+
+
+def _observe(url, api_key, ids):
+    identity = _identity(url, api_key)
+    now = int(time.time())
+    old = _DIRECTORY_OBSERVATIONS.get(identity,{})
+    if len(_DIRECTORY_OBSERVATIONS) >= 128 and identity not in _DIRECTORY_OBSERVATIONS:
+        oldest = min(_DIRECTORY_OBSERVATIONS, key=lambda k:_DIRECTORY_OBSERVATIONS[k]["attempted_at"])
+        _DIRECTORY_OBSERVATIONS.pop(oldest,None)
+    _DIRECTORY_OBSERVATIONS[identity] = {
+        "ids": frozenset(ids) if ids is not None else old.get("ids"),
+        "checked_at": now if ids is not None else old.get("checked_at"),
+        "attempted_at": now, "failed":ids is None,
+    }
+
+
+def catalog_state(base_url, api_key=""):
+    try:
+        value = _DIRECTORY_OBSERVATIONS.get(_identity(models_url(base_url),api_key))
+    except (RelayModelsError, TypeError, ValueError):
+        value = None
+    if not value:
+        return {"source":"unknown","status":"unknown","checked_at":None,"refresh_failed":False}
+    checked = value["checked_at"]
+    valid = not value["failed"] and checked is not None and 0 <= time.time()-checked <= DIRECTORY_TTL
+    return {"source":"relay_directory","status":"current" if valid else "stale" if checked is not None else "unknown",
+            "checked_at":checked,"refresh_failed":value["failed"]}
+
+
+def catalog_evidence(base_url, api_key, model):
+    state = catalog_state(base_url,api_key)
+    if state["status"] == "current":
+        ids = _DIRECTORY_OBSERVATIONS[_identity(models_url(base_url),api_key)]["ids"]
+        name = model.strip().removeprefix("models/")
+        state["status"] = "listed" if name in ids else "not_listed"
+    return state
+
+
+def _complete_directory(payload):
+    # Only a fully understood, complete list can support an absence claim.
+    # A permissive picker parser remains usable for partial/legacy payloads.
+    items = payload
+    if isinstance(payload,dict):
+        if (payload.get("success") is False or payload.get("error") or
+                payload.get("has_more") or payload.get("next") or payload.get("next_page")
+                or payload.get("nextCursor") or payload.get("nextPageToken")):
+            return None
+        items = payload.get("data")
+        if not isinstance(items,list):
+            items = payload.get("models")
+    if not isinstance(items,list) or len(items)>MAX_ITEMS:
+        return None
+    ids = set()
+    for item in items:
+        name = (item.get("id") or item.get("name")) if isinstance(item,dict) else item
+        if not isinstance(name,str) or not name.strip() or len(name.strip())>200:
+            return None
+        ids.add(name.strip().removeprefix("models/"))
+    if "" in ids:
+        return None
+    return ids
 
 
 class RelayModelsError(Exception):
@@ -132,7 +208,11 @@ async def fetch(base_url: str, api_key: str = "", *, protocol: str = 'openai') -
         async with asyncio.timeout(TOTAL_SECONDS):
             return await _fetch(url, api_key, gemini=True) if protocol == 'gemini' else await _fetch(url, api_key)
     except TimeoutError:
+        if protocol != "gemini": _observe(url,api_key,None)
         raise RelayModelsError("中转站 20 秒内没有给完回应")
+    except RelayModelsError:
+        if protocol != "gemini": _observe(url,api_key,None)
+        raise
     finally:
         _active -= 1
 
@@ -162,8 +242,11 @@ async def _fetch(url: httpx.URL, api_key: str, *, gemini: bool = False) -> list[
     except ValueError:
         raise RelayModelsError("中转站返回的不是模型列表，请手动添加模型")
     ids = model_ids(payload)
-    if not ids:
-        raise RelayModelsError("中转站没有返回任何模型，请手动添加模型")
+    complete = _complete_directory(payload)
+    if not ids and complete is None:
+        raise RelayModelsError("中转站没有返回可核实的模型，请手动添加模型")
+    if not gemini:
+        _observe(url,api_key,complete)
     return ids
 
 
@@ -217,9 +300,15 @@ async def fetch_market_list(base_url: str, api_key: str) -> frozenset[str]:
                     raw = await _read_limited(response)
                 finally:
                     await response.aclose()
-            return _exact_market_ids(json.loads(raw))
+            ids = _exact_market_ids(json.loads(raw))
+            _observe(url,api_key,ids)
+            return ids
     except (TimeoutError,httpx.HTTPError,ValueError,TypeError):
+        _observe(url,api_key,None)
         raise RelayModelsError("暂时无法读取目录") from None
+    except RelayModelsError:
+        _observe(url,api_key,None)
+        raise
     finally:
         _active -= 1
 
