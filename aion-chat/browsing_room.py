@@ -7,12 +7,16 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import ipaddress
 import json
+import re
 import socket
 import time
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import aiosqlite
+
+SHARE_MESSAGE = "分享了一份浏览室材料。"
+SHARE_PREVIEW = "来自公共浏览室 · 已读材料"
 
 LIMITS = {"sessions_per_actor_day": 2, "searches": 2, "reads": 3,
           "rounds": 4, "seconds": 300, "session_credits": 5,
@@ -331,17 +335,96 @@ class Store:
             msg_id="browse_"+key
             if await (await db.execute("SELECT 1 FROM chatroom_messages WHERE id=?",(msg_id,))).fetchone():
                 return {"id":msg_id,"duplicate":True}
+            # The reflection belongs to the same committed message, not a
+            # second send or generation. Keep the bounded preview for older clients.
+            reflection=clean_note(note)
             preview=link_preview_fallback(material["url"])
-            preview.update(title=material["title"],description=clean_note(note,500) or "来自公共浏览室 · 已读材料",
-                           browsing_material_id=mid)
+            preview.update(title=material["title"],description=reflection[:500] or SHARE_PREVIEW,
+                           browsing_material_id=mid,browsing_note_in_content=bool(reflection))
             now=time.time()
-            msg={"id":msg_id,"room_id":group_id,"sender":actor,"content":"分享了一份浏览室材料。",
+            msg={"id":msg_id,"room_id":group_id,"sender":actor,"content":reflection or SHARE_MESSAGE,
                  "attachments":[preview],"created_at":now}
             await db.execute("INSERT INTO chatroom_messages(id,room_id,sender,content,attachments,created_at) VALUES(?,?,?,?,?,?)",
                              (msg_id,group_id,actor,msg["content"],json.dumps(msg["attachments"],ensure_ascii=False),now))
             await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?",(now,group_id))
             await db.commit()
         return msg
+
+    async def share_history(self, *, since=0, limit=100, offset=0, actor=None, before=None, source=None):
+        """Read-only projection of actual animal deliveries and current shared shelf.
+
+        Group records must have the exact deterministic browse message identity
+        and a successful cached material. Never inspect private chat or ordinary
+        group messages, and never infer a delivery from a favorite or a session.
+        Historical preview-only notes are returned as stored, not reconstructed.
+        """
+        if source not in (None,"group","shelf"):
+            raise ValueError("invalid share source")
+        limit=max(1,min(int(limit),1000))
+        offset=max(0,int(offset))
+        args=[float(since),actor,actor,source,source]
+        condition=""
+        if before is not None:
+            if isinstance(before,tuple):
+                ts,record_id=before
+                condition=" AND (created_at<? OR (created_at=? AND id<?))"
+                args.extend([float(ts),float(ts),str(record_id)])
+            else:
+                condition=" AND created_at<=?"
+                args.append(float(before))
+        args.extend([limit+1,offset])
+        async with self.db() as db:
+            rows=await (await db.execute("""
+                SELECT * FROM (
+                  SELECT 'shelf' AS source,s.id,s.actor,s.material_id,s.note,s.created_at,
+                         m.title,m.url,'' AS attachments,'' AS room_id,'' AS group_title
+                    FROM browsing_shares s JOIN browsing_materials m ON m.id=s.material_id
+                   WHERE m.status='success'
+                  UNION ALL
+                  SELECT 'group',c.id,c.sender,'',c.content,c.created_at,
+                         '','',c.attachments,c.room_id,r.title
+                    FROM chatroom_messages c JOIN chatroom_rooms r ON r.id=c.room_id
+                   WHERE r.type='group' AND r.id NOT GLOB 'billiards_*'
+                     AND c.id GLOB 'browse_*' AND length(c.id)=71
+                )
+                WHERE created_at>=? AND actor NOT IN ('user','system','')
+                  AND (? IS NULL OR actor=?) AND (? IS NULL OR source=?)
+                """+condition+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",args)).fetchall()
+            items=[]
+            for raw in rows[:limit]:
+                row=dict(raw)
+                kind=row["source"]
+                item={k:row[k] for k in ("id","actor","material_id","title","url","note","created_at")}
+                item.update(source=kind,kind=kind)
+                if kind=="group":
+                    try:
+                        attachments=json.loads(row["attachments"] or "[]")
+                    except (ValueError,TypeError):
+                        continue
+                    if not isinstance(attachments,list):
+                        continue
+                    card=next((a for a in attachments if isinstance(a,dict) and a.get("type")=="link_preview"
+                               and isinstance(a.get("browsing_material_id"),str)
+                               and re.fullmatch(r"[a-f0-9]{32}",a["browsing_material_id"])),None)
+                    if card is None:
+                        continue
+                    mid=card["browsing_material_id"]
+                    expected="browse_"+hashlib.sha256(json.dumps([row["actor"],mid,row["room_id"]],ensure_ascii=False).encode()).hexdigest()
+                    if row["id"]!=expected:
+                        continue
+                    material=await (await db.execute("SELECT title,url FROM browsing_materials WHERE id=? AND status='success'",(mid,))).fetchone()
+                    if material is None:
+                        continue
+                    note=clean_note(row["note"])
+                    legacy=card.get("browsing_note_in_content") is not True
+                    if legacy and note==SHARE_MESSAGE:
+                        note=clean_note(card.get("description"))
+                        if note==SHARE_PREVIEW:
+                            note=""
+                    item.update(material_id=mid,title=material["title"],url=material["url"],
+                                note=note,legacy=legacy,group_title=row["group_title"])
+                items.append(item)
+        return {"items":items,"next_offset":offset+limit if len(rows)>limit else None}
 
     async def snapshot(self):
         async with self.db() as db:
@@ -370,7 +453,7 @@ async def get_store():
 async def publish_group_card(store,actor,mid,group_id,note=""):
     msg=await store.send_to_group(actor,mid,group_id,note)
     if not msg.get("duplicate"):
-        # Fixed message text and inert attachment; no regular send/reply path.
+        # Plain reflection and inert attachment; no regular send/reply path.
         # A notification failure cannot turn a committed message into a retry.
         try:
             from sync_events import broadcast_synced
@@ -524,7 +607,7 @@ async def run_session(actor, ask, *, store=None, tools=None, is_enabled=enabled)
                     '{"action":"read","url":"公开来源网址"} 或 {"action":"read","material_id":"家庭材料ID"}；'
                     '{"action":"save","material_id":"成功读取ID","reflection":"可空"}；'
                     '{"action":"share","material_id":"成功读取ID","note":"可空"}；'
-                    '{"action":"group_share","material_id":"本次已读或近期自己收藏的ID","group_id":"家庭群ID","note":"自己的简短推荐理由，可空"}；'
+                    '{"action":"group_share","material_id":"本次已读或近期自己收藏的ID","group_id":"家庭群ID","note":"自己的分享感想，可空，最多2000字"}；'
                     '{"action":"recommend","material_id":"本次已读或自己的近期收藏ID","recipient":"另一位动物ID","note":"简短推荐语，可空"}（每次最多一次，仅放书桌，不唤醒）；'
                     '{"action":"annotate","material_id":"本次读过的ID","quote":"原文中唯一的完整片段","body":"自己的感想，可空","parent_id":"回复已有批注时填ID，否则空"}（每次至多一次，自愿划线或回复，不唤醒）；'
                     '{"action":"end","reason":"可空"}。read 可同时带 save:true 与 reflection，save 可同时带 share:true。'
