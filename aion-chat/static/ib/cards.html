@@ -242,6 +242,16 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       return (supplier === host ? host : supplier + '（' + host + '）') + ' · ' + name;
     }
     function routeOf(m) { return m.route_id || '__builtin'; }
+    function catalogSuffix(m){
+      if(!m || !["codex_cli","custom_openai"].includes(m.provider))return "";
+      var e=m.catalog_evidence||{};
+      return " · "+({listed:"目录列出，未实测",not_listed:"本次目录未返回",stale:"目录已过期/失败",cached:"旧缓存，未核验",unknown:"目录未核验"}[e.status]||"目录未核验");
+    }
+    function catalogOption(sel,m,current,label){
+      var o=opt(sel,m.key,(label||m.key)+catalogSuffix(m));
+      if(m.selectable===false&&m.key!==current)o.disabled=true;
+      return o;
+    }
     function routes() {
       var seen = Object.create(null), list = [];
       models.forEach(function (m) {
@@ -260,7 +270,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       list.forEach(function (m) {
         var g = m.route_id || (m.route_name ? '__current_missing' : '__builtin'), grp = groups[g];
         if (!grp) { grp = groups[g] = document.createElement('optgroup'); grp.label = m.route_id ? routeLabel(m) : (m.route_name || '内置'); sel.appendChild(grp); }
-        opt(grp, m.key, m.key);
+        catalogOption(grp,m,current);
       });
       sel.value = current || '';
     }
@@ -272,7 +282,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       if (routeId === '__new') { $('#f-route-hint').textContent = '填好地址和 Key，拉取模型后点一个，就会存成一个新的中转站。'; return; }
       opt(sel, '', '（未选）');
       models.filter(function (m) { return routeOf(m) === routeId; }).forEach(function (m) {
-        opt(sel, m.key, m.model && m.model !== m.key ? m.key + '（' + m.model + '）' : m.key);
+        catalogOption(sel,m,current,m.model && m.model !== m.key ? m.key + '（' + m.model + '）' : m.key);
       });
       if (current && !models.some(function (m) { return m.key === current; })) opt(sel, current, current + '（当前可选列表未返回）');
       if (routeId !== '__builtin') opt(sel, '__more', '＋ 从这个中转站拉取更多模型…');
@@ -290,7 +300,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       fillModels(routeId, selectModel);
     }
     function reload(selectRoute, selectModel) {
-      return fetch('/api/models', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (list) {
+      return fetch('/api/models?include_unlisted=true', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (list) {
         models = list;
         fillRoutes(selectRoute, selectModel);
         fillBackground($('#f-bg').value || a.background_model);
@@ -301,7 +311,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       ids.forEach(function (item) {
         var b = document.createElement('button');
         b.type = 'button'; b.className = 'pick-item' + (item.added ? ' added' : '');
-        b.textContent = item.id + (item.added ? '（已添加）' : '');
+        b.textContent = item.id + (item.added ? '（已添加）' : '')+' · 目录列出，未实测';
         b.setAttribute('data-q', item.id.toLowerCase());
         b.onclick = function () { onPick(item.id, b); };
         box.appendChild(b);
@@ -322,13 +332,14 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
       post('/api/custom-routes/' + encodeURIComponent(routeId) + '/models').then(function (res) {
         if (!stillHere()) return;
         var ids = Array.isArray(res.models) ? res.models.filter(function(m){return m && typeof m.id==='string' && m.id.trim();}) : [];
-        if (!ids.length) {
-          $('#f-route-hint').textContent='没有可比对的模型，不能据此判断下架。原设置保留。';
-          return;
-        }
+        var current=res.catalog&&res.catalog.status==='current';
         var returned = new Set(ids.map(function(m){return savedRouteId(m.id);}));
-        var missing = Array.from(new Set(models.filter(function(m){return routeOf(m)===routeId && m.model;}).map(function(m){return savedRouteId(m.model);}))).filter(function(id){return id && !returned.has(id);});
-        $('#f-route-hint').textContent = (missing.length ? '已配置但本次未返回：'+missing.slice(0,12).join('、')+(missing.length>12?' 等 '+missing.length+' 个':'')+'。原设置保留。' : '此分组已配置的模型都在本次返回的目录中。')+' 点下方的模型才会切换。';
+        var missing = Array.from(new Set(models.filter(function(m){return routeOf(m)===routeId && m.model;}).map(function(m){return savedRouteId(m.model);}))).filter(function(id){return current && id && !returned.has(id);});
+        // Update the visible options immediately; never make another model choice for the owner.
+        models.filter(function(m){return routeOf(m)===routeId;}).forEach(function(m){m.catalog_evidence={...(res.catalog||{}),status:current?(returned.has(savedRouteId(m.model))?'listed':'not_listed'):(res.catalog||{}).status||'unknown'};m.selectable=m.catalog_evidence.status!=='not_listed';});
+        fillModels(routeId,originalModel?originalModel.key:'');
+        fillBackground($('#f-bg').value||a.background_model);
+        $('#f-route-hint').textContent = (missing.length ? '已配置但本次未返回：'+missing.slice(0,12).join('、')+(missing.length>12?' 等 '+missing.length+' 个':'')+'。原设置保留。' : current?'本次目录返回 '+ids.length+' 个模型；列出不等于实测可用。':'目录不完整或无法核验，不能判断下架。')+' 点下方的模型才会切换。';
         $('#f-more').style.display = '';
         showPickList($('#f-more-list'), ids, function (id, btn) {
           if (!stillHere()) return;
@@ -337,7 +348,7 @@ body { font-family: var(--ib-sys, system-ui, sans-serif); color: var(--ib-tx, #0
             .then(function (r) { return reload(routeId, r.key); })
             .catch(function (e) { btn.disabled = false; alert('没加上：' + e.message); });
         });
-      }).catch(function () { if (stillHere()) $('#f-route-hint').textContent = '刷新失败，无法判断是否下架。原设置保留。'; });
+      }).catch(function () { if (stillHere()) {models.filter(function(m){return routeOf(m)===routeId;}).forEach(function(m){m.catalog_evidence={status:'stale'};m.selectable=true;});fillModels(routeId,originalModel?originalModel.key:'');$('#f-route-hint').textContent = '刷新失败，无法判断是否下架。原设置保留。';} });
     };
     $('#f-more-q').oninput = function () {
       var q = this.value.trim().toLowerCase();
