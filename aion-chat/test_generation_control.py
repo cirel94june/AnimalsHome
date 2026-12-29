@@ -6,12 +6,33 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, HTTPException
 
 from generation_control import Generation, GenerationQueue, cancellable, cancel_generation, current_generation, generation_status, spawn_generation_task
 
 
 class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_request_reaches_owner_guard_and_generation(self):
+        app = FastAPI()
+
+        @app.post('/rooms/{room_id}/send')
+        @cancellable('chatroom', None)
+        async def send(room_id: str, request: Request = None):
+            if request is None:
+                raise HTTPException(403, 'owner request missing')
+            if request.headers.get('x-ah-request') != '1':
+                raise HTTPException(403, 'fixture owner denied')
+            scope = current_generation()
+            return {'target': scope.target, 'id': scope.id}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
+            response = await client.post('/rooms/owner-fixture/send',
+                                         headers={'X-AH-Request':'1','X-Generation-Id':'owner-request'})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'target':'owner-fixture','id':'owner-request'})
+            denied = await client.post('/rooms/owner-fixture/send', headers={'X-Generation-Id':'owner-denied'})
+            self.assertEqual(denied.status_code, 403)
+
     async def test_stop_interrupts_waiting_provider_and_followup(self):
         scope = Generation('chatroom', 'room', 'waiting')
         started = asyncio.Event()
