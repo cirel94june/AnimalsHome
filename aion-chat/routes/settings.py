@@ -42,7 +42,7 @@ def _model_route_host(cfg: dict) -> str:
     return ""
 
 @router.get("/api/models")
-async def list_models():
+async def list_models(include_unlisted: bool = False):
     try:
         catalog = await antigravity_cli.discover_models()
         replace_antigravity_models({
@@ -58,6 +58,19 @@ async def list_models():
     codex_models.sync_models()
     from config import aion_own_model
     aion_own = aion_own_model()
+    def evidence(cfg):
+        if cfg.get("provider") == "codex_cli":
+            return codex_models.catalog_evidence(str(cfg.get("model") or ""))
+        if cfg.get("provider") == "custom_openai":
+            return relay_models.catalog_evidence(cfg.get("base_url", ""), cfg.get("api_key", ""), cfg.get("model", ""))
+        return {"status":"unknown","source":"unknown","checked_at":None,"refresh_failed":False}
+    selectable = dict(iter_selectable_models())
+    # Include missing rows only for a picker that can show them as disabled or retain an existing choice.
+    candidate = dict(selectable)
+    if include_unlisted:
+        for key,cfg in iter_visible_models():
+            if cfg.get("provider") == "codex_cli" and evidence(cfg)["status"] == "not_listed":
+                candidate[key] = cfg
     rows = [
         {
             "key": k,
@@ -72,9 +85,14 @@ async def list_models():
             "model": v.get("model", "") if v.get("provider") == "custom_openai" else "",
             "transport_mode": resolve_model_transport_mode(k),
             "supports_safe_live": model_supports_safe_live(k),
+            "catalog_evidence": evidence(v),
         }
-        for k, v in iter_selectable_models()
+        for k, v in candidate.items()
     ]
+    for row in rows:
+        row["selectable"] = row["key"] in selectable and row["catalog_evidence"]["status"] != "not_listed"
+    if not include_unlisted:
+        rows = [row for row in rows if row["selectable"]]
     return sorted(rows, key=lambda item: 1 if item["provider"] in RELAY_MODEL_PROVIDERS else 0)
 
 # ── 从中转站拉取模型列表 ────────────────────────────
@@ -87,7 +105,8 @@ class RouteModelsQuery(BaseModel):
 async def fetch_route_models(body: RouteModelsQuery):
     """问中转站有哪些模型，给设置页勾选用。只读，不保存；安全限制见 relay_models。"""
     try:
-        return {"models": await relay_models.fetch(body.base_url, body.api_key)}
+        models = await relay_models.fetch(body.base_url, body.api_key)
+        return {"models": models, "catalog": relay_models.catalog_state(body.base_url, body.api_key)}
     except relay_models.RelayModelsError as error:
         raise HTTPException(400, str(error))
 
@@ -244,7 +263,8 @@ async def fetch_saved_route_models(route_id: str):
     except relay_models.RelayModelsError as error:
         raise HTTPException(400, str(error))
     have = {str(m.get("model") if isinstance(m, dict) else m) for m in route.get("models") or []}
-    return {"models": [{"id": i, "added": i in have} for i in ids]}
+    return {"models": [{"id": i, "added": i in have} for i in ids],
+            "catalog":relay_models.catalog_state(route.get("base_url", ""),route.get("api_key", ""))}
 
 
 @router.post("/api/custom-routes/{route_id}/add-model")
@@ -1049,7 +1069,9 @@ def list_codex_models() -> list[dict]:
 
 @router.get("/api/settings/codex-models")
 async def get_codex_models():
-    return {"models": list_codex_models(), "current": normalize_sentinel_codex_model(SETTINGS.get("sentinel_codex_model"))}
+    import codex_models
+    return {"models": list_codex_models(), "current": normalize_sentinel_codex_model(SETTINGS.get("sentinel_codex_model")),
+            "catalog":codex_models.catalog_state()}
 
 
 @router.post("/api/settings/codex-models/refresh")
@@ -1060,4 +1082,5 @@ async def refresh_codex_models():
         models = await codex_models.refresh()
     except (RuntimeError, OSError, TimeoutError, ValueError) as error:
         raise HTTPException(400, f"没能刷新：{error}")
-    return {"models": models}
+    return {"models": models, "catalog":codex_models.catalog_state(),
+            "current":normalize_sentinel_codex_model(SETTINGS.get("sentinel_codex_model"))}
