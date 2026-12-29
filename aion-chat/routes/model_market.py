@@ -318,6 +318,14 @@ def _directory_evidence(provider: dict, route: dict, model: dict, model_name: st
         ids = cached["ids"]
         result = {"status":"unavailable" if ids is None else "listed" if model_name in ids else "not_listed",
                   "checked_at":cached["checked_at"]}
+    # Ordinary Settings / card pulls and the explicit market check share the
+    # same bounded, credential-bound observation. No upstream call here.
+    shared = relay_models.catalog_evidence(route.get("base_url",""),route.get("api_key",""),model_name)
+    if shared["source"] == "relay_directory":
+        label = shared["status"]
+        result = {"status":"unavailable" if label=="unknown" and shared["refresh_failed"] else
+                  "unchecked" if label=="unknown" else label,
+                  "checked_at":shared["checked_at"],"refresh_failed":shared["refresh_failed"]}
     if fresh:
         result["ticket"] = market_identity.directory_ticket(route,model,provider["id"])
     return result
