@@ -14,11 +14,18 @@ import asyncio
 import json
 import os
 import signal
+import time
 from pathlib import Path
 
 # 本模块补进 MODELS 的条目：名字 → 补进去的那个 dict 对象（只认对象本身，同名的别的线路不动）
 _OWNED: dict[str, dict] = {}
 _TRUSTED: list[dict] | None = None  # 上一份读到的可信目录（可能是空列表）
+_LIST_META: dict | None = None
+_LAST_FAILURE = False
+_CACHE_AT = 0
+CATALOG_TTL = 86400
+MAX_CATALOG_ITEMS = 2000
+MAX_CATALOG_PAGES = 20
 
 
 def _cache_paths() -> list[Path]:
@@ -61,30 +68,54 @@ def _parse(data) -> list[dict] | None:
 
 def _read_cache() -> list[dict] | None:
     """读 Codex 的缓存：读到了返回列表（可能是空的），没有或坏了返回 None。"""
+    global _CACHE_AT
     files = [path for path in _cache_paths() if path.is_file()]
     if not files:
         return None
     newest = max(files, key=lambda path: path.stat().st_mtime_ns)
     try:
-        return _parse(json.loads(newest.read_text(encoding="utf-8")))
+        parsed = _parse(json.loads(newest.read_text(encoding="utf-8")))
+        if parsed is not None:
+            _CACHE_AT = int(newest.stat().st_mtime)
+        return parsed
     except (OSError, ValueError):
         return None
 
 
+def _save_copy(models, *, meta=None):
+    try:
+        path = _trusted_copy_path()
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"models": models, **(meta or {})}, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        pass
+
+
 def current_catalog() -> list[dict] | None:
-    """现在可信的目录：缓存读得到就用它（并记下来）；读不到就用上一份可信的；都没有返回 None。"""
-    global _TRUSTED
+    """A successful explicit model/list snapshot takes precedence over startup/cache copies."""
+    global _TRUSTED, _LIST_META, _LAST_FAILURE
+    if _TRUSTED is None:
+        _LIST_META = None
+        try:
+            saved_doc = json.loads(_trusted_copy_path().read_text(encoding="utf-8"))
+            saved = _parse(saved_doc)
+            if saved is not None and saved_doc.get("source") == "model_list":
+                checked = saved_doc.get("checked_at")
+                if type(checked) is int and checked > 0:
+                    _LIST_META = {"source":"model_list", "checked_at":checked}
+                    _LAST_FAILURE = saved_doc.get("refresh_failed") is True
+                    _TRUSTED = saved
+                    return _TRUSTED
+        except (OSError, ValueError, TypeError):
+            pass
+    if _LIST_META is not None and _TRUSTED is not None:
+        return _TRUSTED
     fresh = _read_cache()
     if fresh is not None:
         if fresh != _TRUSTED:
             _TRUSTED = fresh
-            try:
-                path = _trusted_copy_path()
-                temporary = path.with_suffix(".tmp")
-                temporary.write_text(json.dumps({"models": fresh}, ensure_ascii=False), encoding="utf-8")
-                temporary.replace(path)
-            except OSError:
-                pass
+            _save_copy(fresh)
         return fresh
     if _TRUSTED is not None:
         return _TRUSTED
@@ -95,6 +126,59 @@ def current_catalog() -> list[dict] | None:
     if saved is not None:
         _TRUSTED = saved
     return saved
+
+
+def _mark_refresh_failure():
+    global _LAST_FAILURE
+    _LAST_FAILURE = True
+    if _LIST_META is not None and _TRUSTED is not None:
+        _save_copy(_TRUSTED, meta={**_LIST_META,"refresh_failed":True})
+
+
+def catalog_state():
+    rows = current_catalog()
+    if _LIST_META is not None:
+        checked = _LIST_META["checked_at"]
+        fresh = not _LAST_FAILURE and 0 <= time.time()-checked <= CATALOG_TTL
+        return {"source":"model_list", "status":"current" if fresh else "stale",
+                "checked_at":checked, "refresh_failed":_LAST_FAILURE}
+    return {"source":"cache" if rows is not None else "unknown",
+            "status":"cached" if rows is not None else "unknown",
+            "checked_at":_CACHE_AT or None, "refresh_failed":_LAST_FAILURE}
+
+
+def catalog_evidence(model):
+    state = catalog_state()
+    rows = current_catalog()
+    if state["status"] == "current":
+        label = "listed" if model in {m["id"] for m in rows or []} else "not_listed"
+    else:
+        label = state["status"]
+    return {**state,"status":label}
+
+
+def _parse_page(value):
+    # Native App Server ModelListResponse. Use the model slug, not option id.
+    if not isinstance(value, dict) or not isinstance(value.get("data"), list):
+        raise RuntimeError("Codex 模型目录格式不完整")
+    cursor = value.get("nextCursor")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor or len(cursor)>4096):
+        raise RuntimeError("Codex 模型目录分页无效")
+    rows = []
+    for item in value["data"]:
+        if not isinstance(item,dict):
+            raise RuntimeError("Codex 模型目录条目无效")
+        slug = item.get("model")
+        name = item.get("displayName")
+        hidden = item.get("hidden")
+        modes = item.get("inputModalities", [])
+        if (not isinstance(slug,str) or not slug or slug != slug.strip() or len(slug)>200
+                or not isinstance(name,str) or type(hidden) is not bool
+                or not isinstance(modes,list) or not all(isinstance(m,str) for m in modes)):
+            raise RuntimeError("Codex 模型目录条目无效")
+        if not hidden:
+            rows.append({"id":slug,"name":name or slug,"vision":"image" in modes})
+    return rows, cursor, len(value["data"])
 
 
 def list_codex_models() -> list[dict]:
@@ -197,49 +281,89 @@ def _reap_late(spawn: asyncio.Future) -> None:
 async def refresh(timeout: float = 40.0) -> list[dict]:
     """启动一次 codex app-server，只问模型列表，让 Codex 更新它的缓存，再同步进 MODELS。
     整个过程（含清理）最多约 timeout + 3×CLEANUP_SECONDS 秒。"""
+    global _TRUSTED, _LIST_META, _LAST_FAILURE
+    current_catalog()
     import shutil
     import ai_providers
     if not ai_providers._CODEX_SCRIPT:
+        _mark_refresh_failure()
         raise RuntimeError("服务器上没有装 Codex")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout  # 准备、启动、问答共用这一个时限；清理另有自己的上限
     # 只问模型列表不需要准备陪聊用的模型目录（那一步会同步跑子进程、卡住主循环）；这里只剩复制登录文件
-    env = ai_providers._build_codex_chat_environment(prepare_catalog=False)
+    try:
+        env = ai_providers._build_codex_chat_environment(prepare_catalog=False)
+    except (OSError, RuntimeError, ValueError):
+        _mark_refresh_failure()
+        raise
     extra = {} if os.name == "nt" else {"start_new_session": True}  # 独立进程组，清理时整组结束
     spawn = asyncio.ensure_future(asyncio.create_subprocess_exec(
         shutil.which("node") or "node", ai_providers._CODEX_SCRIPT, "app-server", "--stdio",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        env=env, **extra,
+        env=env, limit=2*1024*1024, **extra,
     ))
     try:  # 启动也算在同一个时限里
         process = await asyncio.wait_for(asyncio.shield(spawn), timeout=max(0.0, deadline - loop.time()))
     except BaseException:
         _reap_late(spawn)  # 超时 / 被取消：之后才启动起来的进程也要收掉，不留孤儿
+        _mark_refresh_failure()
         raise
 
     async def send(payload: dict) -> None:
         process.stdin.write((json.dumps(payload) + "\n").encode())
         await process.stdin.drain()
 
-    async def ask() -> None:
+    async def ask() -> list[dict]:
         await send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                     "params": {"clientInfo": {"name": "aionshome-models", "version": "1"}}})
+        request_id = 1
+        seen = set()
+        result = {}
+        total = 0
+        pages = 0
         while True:
             line = await process.stdout.readline()
             if not line:
                 raise RuntimeError("Codex 没有回应")
             message = json.loads(line)
-            if message.get("id") == 1:
+            if not isinstance(message,dict) or message.get("id") != request_id:
+                continue
+            if message.get("error"):
+                raise RuntimeError("Codex 没能列出模型（可能需要重新登录）")
+            if request_id == 1:
                 await send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-                await send({"jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {}})
-            elif message.get("id") == 2:
-                if "error" in message:
-                    raise RuntimeError("Codex 没能列出模型（可能需要重新登录）")
-                return
+                cursor = None
+            else:
+                rows,cursor,count = _parse_page(message.get("result"))
+                total += count
+                pages += 1
+                if total > MAX_CATALOG_ITEMS or pages > MAX_CATALOG_PAGES:
+                    raise RuntimeError("Codex 模型目录超过核验上限")
+                for row in rows:
+                    if row["id"] in result and result[row["id"]] != row:
+                        raise RuntimeError("Codex 模型目录条目冲突")
+                    result[row["id"]] = row
+                if cursor is None:
+                    return list(result.values())
+                if cursor in seen or pages >= MAX_CATALOG_PAGES:
+                    raise RuntimeError("Codex 模型目录分页未完成")
+                seen.add(cursor)
+            request_id += 1
+            params = {"includeHidden":False, "limit":200}
+            if cursor is not None:
+                params["cursor"] = cursor
+            await send({"jsonrpc": "2.0", "id": request_id, "method": "model/list", "params": params})
 
     try:
-        await asyncio.wait_for(ask(), timeout=max(0.0, deadline - loop.time()))
+        rows = await asyncio.wait_for(ask(), timeout=max(0.0, deadline - loop.time()))
+    except (RuntimeError, OSError, TimeoutError, ValueError):
+        _mark_refresh_failure()
+        raise
     finally:
         await _stop(process)
+    _TRUSTED = rows
+    _LIST_META = {"source":"model_list", "checked_at":int(time.time())}
+    _LAST_FAILURE = False
+    _save_copy(rows, meta=_LIST_META)
     sync_models()
     return list_codex_models()
