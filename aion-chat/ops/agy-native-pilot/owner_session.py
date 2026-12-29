@@ -5,6 +5,7 @@ This module is not a production route: caller must authenticate the owner before
 constructing an Identity. The future local Unix socket must enforce SO_PEERCRED.
 """
 import asyncio
+import base64
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -35,6 +36,27 @@ def _validated_turn_usage(usage):
 
 class Refused(RuntimeError):
     pass
+
+
+def validate_images(images):
+    if images is None:
+        return []
+    if not isinstance(images,list) or not 1<=len(images)<=12:
+        raise Refused("invalid_native_images")
+    total=0
+    for img in images:
+        if not isinstance(img,dict) or set(img)!={"mimeType","data"} or img["mimeType"]!="image/jpeg" or not isinstance(img["data"],str):
+            raise Refused("invalid_native_images")
+        total+=len(img["data"])
+        if total>8*1024*1024 or len(img["data"])>2796204:
+            raise Refused("invalid_native_images")
+        try:
+            raw=base64.b64decode(img["data"],validate=True)
+        except (ValueError,TypeError):
+            raise Refused("invalid_native_images") from None
+        if not raw.startswith(b"\xff\xd8\xff") or not raw.endswith(b"\xff\xd9") or len(raw)>2*1024*1024:
+            raise Refused("invalid_native_images")
+    return images
 
 
 @dataclass(frozen=True)
@@ -138,8 +160,11 @@ class SessionController:
                         agent.proc.kill()
                         await agent.proc.wait()
 
-    async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None, model_choice=None):
+    async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None, model_choice=None, images=None):
         scope = self._auth(identity)
+        images=validate_images(images)
+        if images and (not contextual or identity.origin!="home" or identity.owner_verified is not True or identity.selected_mode is not True or identity.scope not in ("private","home_family")):
+            raise Refused("owner_private_jasper_only")
         if model_choice is not None and (identity.origin!="home" or identity.selected_mode is not True or not valid_model_id(model_choice)):
             raise Refused("invalid_request")
         if identity.selected_mode:
@@ -188,10 +213,12 @@ class SessionController:
                         await self.agent.select_model(model_choice)
                     except ACPError:
                         raise Refused("native_model_unavailable") from None
+                if images and not self.agent.supports_images:
+                    raise Refused("native_image_unsupported")
                 if self.memory is not None:
                     self.memory.activate(memory_callback)
                 try:
-                    result=await self.agent.prompt(text)
+                    result=await self.agent.prompt(text, **({"images":images} if images else {}))
                 finally:
                     if self.memory is not None:
                         await self.memory.deactivate()
@@ -211,7 +238,7 @@ class SessionController:
                 # No prompt was sent for a refused model choice. Close the
                 # temporary/current session but permit the owner to choose a
                 # different listed model for a NEW request.
-                if str(error)!="native_model_unavailable":
+                if str(error) not in ("native_model_unavailable","native_image_unsupported"):
                     self.failed=True
                 await self._close()
                 raise
