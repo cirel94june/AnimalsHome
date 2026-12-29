@@ -1879,8 +1879,12 @@ function renderModelSelect() {
       && !(String(m.route_id || '').startsWith('seat_') && m.route_id !== 'seat_aion'))
     .sort((a, b) => (b.aion_own ? 2 : b.is_default ? 1 : 0) - (a.aion_own ? 2 : a.is_default ? 1 : 0));  // 小克自己的模型排第一
   const select = $("modelSelect");
-  select.replaceChildren(...visibleModels.map(m => new Option(m.key, m.key)));
-  if (!visibleModels.length) select.append(new Option('还没有线路（去设置 → 🧭 模型线路 接中转站）', ''));
+  const current = conversations.find(c => c.id === currentConvId)?.model || select.value;
+  const labels = {listed:"目录列出，未实测",stale:"目录已过期/失败",cached:"旧缓存，未核验",unknown:"目录未核验"};
+  select.replaceChildren(...visibleModels.map(m => new Option(m.key+(m.provider==="custom_openai"?" · "+(labels[m.catalog_evidence?.status]||"目录未核验"):""),m.key)));
+  if(current && !visibleModels.some(m=>m.key===current) && !/^Codex(?:[- ]|$)/.test(current)){
+    select.prepend(new Option(current+"（当前可选目录未返回，保留原设置）",current));select.value=current;
+  }else if (!visibleModels.length) select.append(new Option('还没有线路（去设置 → 🧭 模型线路 接中转站）', ''));
 }
 
 function showWhoseChat() {
