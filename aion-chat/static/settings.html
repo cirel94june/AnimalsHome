@@ -754,6 +754,13 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             <button type="button" class="ghost-btn" id="jasperNativeOn" disabled>用 AGY</button>
             <button type="button" class="ghost-btn" id="jasperNativeOff" disabled>切回原口粮</button>
           </div>
+          <label for="jasperNativeModel">AGY 订阅模型</label>
+          <select id="jasperNativeModel" class="form-input" disabled><option value="">跟随 AGY 自身默认</option></select>
+          <div class="section-actions">
+            <button type="button" class="ghost-btn" id="jasperNativeModelsRefresh" disabled>读取 AGY 模型列表</button>
+            <button type="button" class="ghost-btn" id="jasperNativeModelSave" disabled>保存模型</button>
+          </div>
+          <p id="jasperNativeModelHint" class="hint" role="status">列表来自当前 AGY 账号，不发送聊天请求；未列出的已选模型不会自动换成其他模型。</p>
         </div>
         <p class="sub-title">中转站</p>
         <p class="hint">先选站点，再选分组。相同 API 地址只填写一次，每组独立 Key 和模型；同站不同接口地址分开显示。修改仅在保存设置后生效，已有线路及模型名不会自动改动。</p>
@@ -2422,16 +2429,50 @@ window.addEventListener('focus', refreshFloatingChatStatus);
 <script>
 (()=>{
 const state=document.getElementById("jasperNativeState"), on=document.getElementById("jasperNativeOn"), off=document.getElementById("jasperNativeOff");
-async function mode(op){
-  on.disabled=off.disabled=true;
-  try{
-    const r=await fetch("/api/jasper-agent/home-route",{method:"POST",headers:{"Content-Type":"application/json","X-AH-Request":"1"},credentials:"same-origin",cache:"no-store",body:JSON.stringify({op})});
-    const data=await r.json();
-    if(!r.ok||data.ok!==true) throw Error(r.status===403?"请从主人登录入口操作":"AGY 服务未连接或忙，未自动切换");
-    state.textContent=data.selected?("已选择 AGY（狗蛋 Home）"+(data.state&&data.state!=="enabled"?"（监听未就绪或尚待使用）":"")):"当前使用原口粮";
-    on.disabled=data.selected&&data.state==="enabled";off.disabled=!data.selected;
-  }catch(e){state.textContent=e.message+"。刷新后核对当前选择。";if(op==="status")on.disabled=off.disabled=true;else{on.disabled=off.disabled=false;}}
+const picker=document.getElementById("jasperNativeModel"), refresh=document.getElementById("jasperNativeModelsRefresh"), save=document.getElementById("jasperNativeModelSave"), hint=document.getElementById("jasperNativeModelHint");
+let selectedModel=null, listed=[], nativeCurrent=null, catalogRead=false, routeState={selected:false,state:"offline"}, pending=false;
+async function api(body){
+  const r=await fetch("/api/jasper-agent/home-route",{method:"POST",headers:{"Content-Type":"application/json","X-AH-Request":"1"},credentials:"same-origin",cache:"no-store",body:JSON.stringify(body)});
+  const data=await r.json();
+  if(!r.ok||data.ok!==true) throw Error(r.status===403?"请从主人登录入口操作":data.detail==="agent_busy"?"狗蛋正在回复，等会儿再试":data.detail==="native_model_unavailable"?"当前 AGY 目录未列出这个模型，未改原选择":"AGY 服务不可用或目录未确认，未改原选择");
+  return data;
 }
+function drawModels(){
+  const values=[["","跟随 AGY 自身默认"+(nativeCurrent?"（当前 "+nativeCurrent+"）":"")],...listed.map(m=>[m.id,m.name+"（"+m.id+"）"])];
+  if(selectedModel&&!listed.some(m=>m.id===selectedModel)) values.push([selectedModel,selectedModel+(catalogRead?"（当前目录未列出，保留原选择）":"（已选择，目录未核实）")]);
+  picker.replaceChildren(...values.map(([id,label])=>{const opt=document.createElement("option");opt.value=id;opt.textContent=label;return opt;}));
+  picker.value=selectedModel||"";
+}
+function buttons(known=true){
+  on.disabled=pending||!known||(routeState.selected&&routeState.state==="enabled");
+  off.disabled=pending||!known||!routeState.selected;
+  refresh.disabled=pending||!known;picker.disabled=pending||!known;
+  save.disabled=pending||!known||picker.value===(selectedModel||"")||(picker.value!==""&&!listed.some(m=>m.id===picker.value));
+}
+async function mode(op){
+  pending=true;buttons();
+  try{
+    const data=await api({op});
+    routeState={selected:data.selected,state:data.state||"offline"};
+    selectedModel=data.model||null;drawModels();
+    state.textContent=data.selected?("已选择 AGY（狗蛋 Home）"+(data.state&&data.state!=="enabled"?"（监听未就绪或尚待使用）":"")):"当前使用原口粮";
+    pending=false;buttons();
+  }catch(e){state.textContent=e.message+"。刷新后核对当前选择。";pending=false;buttons(op!=="status");}
+}
+async function models(choosing){
+  const requested=picker.value||null;
+  pending=true;buttons();hint.textContent=choosing?"正在验证并保存模型…":"正在读取 AGY 的模型目录（不发送聊天）…";
+  try{
+    const data=await api(choosing?{op:"model",model:requested}:{op:"models"});
+    if(Array.isArray(data.models)){listed=data.models;nativeCurrent=data.current;catalogRead=true;}
+    selectedModel=data.model||null;
+    drawModels();
+    hint.textContent=choosing?"模型选择已保存。后续每次 AGY 对话由原生会话确认；不可用时不会换粮。":("已读取 "+listed.length+" 个模型，"+(data.source==="session"?"来自当前原生会话。":"来自新打开的原生会话，未发送聊天。"));
+  }catch(e){hint.textContent=e.message+"。";}
+  pending=false;buttons();
+}
+picker.addEventListener("change",()=>buttons());
+refresh.addEventListener("click",()=>models(false));save.addEventListener("click",()=>models(true));
 on.addEventListener("click",()=>mode("native"));off.addEventListener("click",()=>mode("original"));mode("status");
 })();
 </script>
