@@ -3343,6 +3343,21 @@ window.AionRichUI?.configure('room', {
   }
 });
 
+// Cached browsing group deliveries are plain, inert text. The old version
+// stored only a preview description; display that verbatim without inventing
+// the part that was never saved. Never parse commands or Markdown in this path.
+function crBrowsingShareMessage(m) {
+  if (!/^browse_[a-f0-9]{64}$/.test(m?.id || '') || !Array.isArray(m.attachments)) return null;
+  const card=m.attachments.find(a => a?.type==='link_preview' && /^[a-f0-9]{32}$/.test(a.browsing_material_id || ''));
+  if (!card) return null;
+  let note=String(m.content || '');
+  if (card.browsing_note_in_content !== true && note==='分享了一份浏览室材料。') {
+    const saved=String(card.description || '');
+    if (saved && saved!=='来自公共浏览室 · 已读材料') note=saved;
+  }
+  return {note,attachments:m.attachments.map(a => a===card?{...a,description:''}:a)};
+}
+
 function msgHTML(m, nextMessage = null) {
   const sender = m.sender || 'user';
   const pat = window.AionPat?.isPat(m);
@@ -3387,6 +3402,16 @@ function msgHTML(m, nextMessage = null) {
   const name = crName(sender);
   const avatar = crAvatar(sender);
   const isUser = sender === 'user';
+  const browsingShare=crBrowsingShareMessage(m);
+  if (browsingShare) {
+    const msgId=m.id;
+    const bubble=crBubbleUnitHtml({sender,name,avatar,msgId,msg:m,
+      html:'<div style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text">'+esc(browsingShare.note)+'</div>',
+      showHeader:true,includeActions:true,deleteOnly:true});
+    const cards=renderAttachments(browsingShare.attachments,{actorName:name});
+    const reactions=currentRoom?.type==='group'?crReactionHtml(m.attachments):'';
+    return `<div class="message-row ${sender}${crIsSeat(sender)?' seat':''}" data-msg-id="${esc(msgId)}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)"><div class="msg-body"><div class="msg-content"><div class="message-stack">${bubble}</div>${cards}${reactions}</div></div></div>`;
+  }
   const richUI = !isUser ? window.AionRichUI?.prepare(m, 'room') : null;
   const workMessage = richUI ? {...m, content: richUI.content} : m;
   const chatWork = !isUser ? window.ChatWorks?.prepare(workMessage, 'room') : null;
