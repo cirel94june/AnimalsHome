@@ -303,3 +303,45 @@ class OneRouteTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(call.await_args.kwargs["selected_mode"],True)
             with self.assertRaises(native.NativeUnavailable):await native.activity_chat([{"role":"user","content":"picture","attachments":[{}]}])
             self.assertEqual(call.await_count,1)
+
+
+class NativeUsageReceiptTest(unittest.IsolatedAsyncioTestCase):
+    async def test_native_usage_complete_missing_invalid_and_zero(self):
+        import jasper_agent_client as native
+        import reply_usage
+        usage={"inputTokens":14962,"outputTokens":28,"cachedReadTokens":10650,
+               "cachedWriteTokens":0,"thoughtTokens":0,"totalTokens":25640}
+        cases=[(usage,25612,10650,1), ({**usage,"cachedReadTokens":False},0,0,0),
+               ({**usage,"totalTokens":14990},0,0,0), (None,0,0,0),
+               ({"inputTokens":100,"outputTokens":5,"cachedReadTokens":0,
+                 "cachedWriteTokens":10,"thoughtTokens":1,"totalTokens":115},110,0,1)]
+        for payload,total,read,reported in cases:
+            with self.subTest(payload=payload):
+                meta={}
+                response={"ok":True,"text":"ok","stopReason":"end_turn","usage":payload}
+                with patch.object(native,"home_selected",return_value=True),patch.object(native,"request",AsyncMock(return_value=response)) as request:
+                    answer,receipts=await native.home_chat([{"role":"user","content":"hi"}],"id",usage_meta=meta)
+                    self.assertEqual((answer,receipts),("ok",[]))
+                    request.assert_awaited_once()
+                item=reply_usage.attachments(meta)[0]
+                self.assertEqual((item["calls"],item["reported_calls"],item["cache_reported_calls"],
+                                  item["input_tokens"],item["cache_read_tokens"]),(1,reported,reported,total,read))
+                self.assertNotIn("raw",item)
+    async def test_wire_only_exposes_numeric_usage(self):
+        import jasper_agent_client as native
+        usage={"inputTokens":10,"outputTokens":5,"cachedReadTokens":20,
+               "cachedWriteTokens":1,"totalTokens":36}
+        with tempfile.TemporaryDirectory() as d:
+            path=str(Path(d)/"sock")
+            async def handle(r,w):
+                await r.readline()
+                w.write((json.dumps({"ok":True,"text":"ok","stopReason":"end_turn",
+                                     "usage":{**usage,"not_usage":"PRIVATE"}})+"\n").encode())
+                await w.drain();w.close();await w.wait_closed()
+            server=await asyncio.start_unix_server(handle,path=path)
+            try:
+                with patch.object(native,"SOCKET",path):
+                    result=await native.request("turn",request_id="id",text="hi")
+                self.assertEqual(result["usage"],usage)
+            finally:
+                server.close();await server.wait_closed()

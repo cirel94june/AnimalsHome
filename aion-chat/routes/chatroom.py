@@ -4970,7 +4970,7 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                 if native_home:
                     text,native_receipts=await native.home_chat(messages,msg_id,
                         family_room=room_id if group else None,room_id=room_id,
-                        question=memory_hub_bridge.paired_user_message(msgs,actor_id),allow_commands=True)
+                        question=memory_hub_bridge.paired_user_message(msgs,actor_id),allow_commands=True,usage_meta=usage_meta)
                     yield text
                 else:
                     async for part in stream_ai(messages, model_key, usage_meta):

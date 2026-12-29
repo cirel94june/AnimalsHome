@@ -7,6 +7,42 @@ SOCKET="/run/jasper-agy-agent.sock"
 ALLOWED={"status","enable","disable","reset","turn","chat","activity","models"}
 MAX_REPLY=512*1024
 
+def _validated_turn_usage(usage):
+    """Accept only explicit, internally consistent native ACP turn counters."""
+    if not isinstance(usage, dict):
+        return None
+    keys = ("inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "totalTokens")
+    limit = 9007199254740991
+    if any(type(usage.get(k)) is not int or not 0 <= usage[k] <= limit for k in keys):
+        return None
+    clean = {k: usage[k] for k in keys}
+    # AGY's turn total partitions fresh input, cache read/write, and output.
+    if clean["totalTokens"] != sum(clean[k] for k in keys[:-1]):
+        return None
+    if "thoughtTokens" in usage:
+        thought = usage["thoughtTokens"]
+        if type(thought) is not int or not 0 <= thought <= clean["outputTokens"]:
+            return None
+        clean["thoughtTokens"] = thought
+    return clean
+
+
+def _record_turn_usage(meta, usage):
+    """Use existing per-reply display only; never charge the API usage ledger."""
+    import reply_usage
+    clean = _validated_turn_usage(usage)
+    observed = {}
+    if clean is not None:
+        observed.update(prompt_tokens=clean["inputTokens"], completion_tokens=clean["outputTokens"],
+                        raw={"input_tokens": clean["inputTokens"],
+                             "cache_read_input_tokens": clean["cachedReadTokens"],
+                             "cache_creation_input_tokens": clean["cachedWriteTokens"]})
+        if "thoughtTokens" in clean:
+            observed["raw"]["completion_tokens_details"] = {"reasoning_tokens": clean["thoughtTokens"]}
+    reply_usage.observe(observed, clean is not None)
+    meta["_reply_usage"] = observed["_reply_usage"]
+
+
 class NativeUnavailable(RuntimeError):
     pass
 
@@ -89,7 +125,11 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
             if op in ("turn","chat","activity"):
                 if not isinstance(result.get("text"),str) or not result["text"].strip() or result.get("stopReason")!="end_turn":
                     raise ValueError()
-                return {"ok":True,"text":result["text"],"stopReason":"end_turn"}
+                response = {"ok": True, "text": result["text"], "stopReason": "end_turn"}
+                usage = _validated_turn_usage(result.get("usage"))
+                if usage is not None:
+                    response["usage"] = usage
+                return response
             if result.get("state") not in ("enabled","disabled"):
                 raise ValueError()
             return {"ok":True,"state":result["state"],"busy":bool(result.get("busy")),"reset_required":bool(result.get("reset_required"))}
@@ -261,7 +301,7 @@ async def home_memory_lookup(query, *, room_id, group, question):
     return result[:8000]
 
 
-async def home_chat(messages, request_id, *, family_room=None, room_id=None, question="", allow_commands=False):
+async def home_chat(messages, request_id, *, family_room=None, room_id=None, question="", allow_commands=False, usage_meta=None):
     if not home_selected():
         raise NativeUnavailable("口粮选择刚刚改变，请重新发送")
     prompt, receipts = home_prompt(messages, family_room=family_room, allow_commands=allow_commands)
@@ -274,6 +314,8 @@ async def home_chat(messages, request_id, *, family_room=None, room_id=None, que
     result = await request("chat", origin="home", request_id=request_id, text=prompt, family_room=family_room, lookup=lookup, selected_mode=True)
     if not result.get("ok"):
         raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
+    if usage_meta is not None:
+        _record_turn_usage(usage_meta, result.get("usage"))
     return result["text"], receipts
 
 
