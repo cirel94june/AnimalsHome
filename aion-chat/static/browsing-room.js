@@ -92,6 +92,52 @@ function renderShared(){
  for(const row of state.data.shares){const item=material(row.material_id,row);const card=article(box,item,{actor:row.actor,kind:'共读材料',text:row.note,time:row.created_at,share:false,shareId:row.id});card.querySelector('.card-actions').append(button('邀请一起读',()=>openSurf(item.id,item.title)));}
  if(!state.data.shares.length)empty(box,'共读书架还是空的。分享一篇你想一起读的文章就好。');
 }
+// Keep each proven delivery, but combine multiple share sources for one article.
+function mergedShareHistory(rows){
+ const map=new Map();
+ for(const row of rows){
+  const key=row.actor+':'+row.material_id;
+  if(!map.has(key))map.set(key,{actor:row.actor,material_id:row.material_id,title:row.title,url:row.url,time:0,records:[]});
+  const item=map.get(key);
+  if(!item.records.some(x=>x.source===row.source&&x.id===row.id))item.records.push(row);
+  item.time=Math.max(item.time,row.created_at);
+ }
+ return [...map.values()].sort((a,b)=>b.time-a.time);
+}
+let archiveRows=[], archiveOffset=0, archiveLoading=false, archiveError='', archiveGeneration=0;
+function renderArchive(){
+ const box=$('archive-content');clear(box);
+ for(const entry of mergedShareHistory(archiveRows)){
+  const card=article(box,material(entry.material_id,entry),{actor:entry.actor,kind:'已分享',time:entry.time});
+  const body=card.querySelector('.body'),actions=card.querySelector('.card-actions');
+  const notes=el('div');
+  for(const row of entry.records){
+   notes.append(el('div',(row.source==='group'?'家庭群 · '+(row.group_title||'家庭群'):'共读书架')+' · '+stamp(row.created_at),'meta'));
+   if(row.note)notes.append(el('p',row.note,'reflection'));
+   if(row.legacy&&row.note)notes.append(el('p','旧分享仅显示当时保留的文字。','meta'));
+  }
+  body.insertBefore(notes,actions);
+ }
+ if(archiveError)empty(box,archiveError);
+ else if(!archiveRows.length)empty(box,archiveLoading?'正在读取已分享的帖子…':'还没有动物分享过的帖子。');
+ $('refresh-history').disabled=archiveLoading;
+ $('more-history').hidden=archiveOffset===null;
+ $('more-history').disabled=archiveLoading;
+}
+async function loadArchive(reset=false){
+ if(archiveLoading&&!reset)return;
+ if(reset){archiveRows=[];archiveOffset=0;}
+ if(archiveOffset===null)return;
+ const generation=++archiveGeneration;
+ archiveLoading=true;archiveError='';renderArchive();
+ try{
+  const data=await api('/api/browsing-room/shared-history?offset='+archiveOffset+'&limit=50');
+  if(generation!==archiveGeneration)return;
+  archiveRows.push(...data.items);archiveOffset=data.next_offset;
+ }catch(e){if(generation!==archiveGeneration)return;archiveError=e.message;}
+ if(generation!==archiveGeneration)return;
+ archiveLoading=false;renderArchive();
+}
 function renderSettings(){
  const data=state.data;$('enabled').checked=data.enabled;
  $('budget').textContent='今日预留 '+data.budget.daily_reserved+'/'+data.limits.daily_credits+' credits · 本月 '+data.budget.monthly_reserved+'/'+data.limits.monthly_credits;
@@ -102,12 +148,12 @@ function renderSettings(){
  clear($('failure-log'));const failures=data.events.filter(x=>x.status==='failed');for(const row of failures){let d={};try{d=JSON.parse(row.detail);}catch{}$('failure-log').append(el('p',member(row.actor).name+' · '+stamp(row.created_at)+'\n'+(d.reason||'请求未完成'),'log-row'));}if(!failures.length)empty($('failure-log'),'没有失败记录。');
 }
 function render(){
- const names={home:'公共浏览室',desk:member(state.actor).name+'的书桌',collections:'收藏柜',shared:'共读材料',settings:'浏览室设置'};
+ const names={home:'公共浏览室',desk:member(state.actor).name+'的书桌',collections:'收藏柜',shared:'共读材料',archive:'已分享的帖子',settings:'浏览室设置'};
  $('view-title').replaceChildren(el('span',names[state.view]||names.home));$('settings').hidden=state.view==='settings';
  document.querySelectorAll('[data-view]').forEach(node=>node.hidden=node.dataset.view!==state.view);
- if(state.view==='home')renderHome();if(state.view==='desk')renderDesk();if(state.view==='collections')renderCollections();if(state.view==='shared')renderShared();if(state.view==='settings')renderSettings();
+ if(state.view==='home')renderHome();if(state.view==='desk')renderDesk();if(state.view==='collections')renderCollections();if(state.view==='shared')renderShared();if(state.view==='archive')renderArchive();if(state.view==='settings')renderSettings();
 }
-function navigate(view,actor=state.actor,push=true){state.view=view;state.actor=actor||state.members[0]?.id||'';if(push){const u=new URL(location.href);u.search='';if(view!=='home')u.searchParams.set('view',view);if(['desk','collections'].includes(view))u.searchParams.set('actor',state.actor);history.pushState({},'',u);}render();window.scrollTo(0,0);notice('');}
+function navigate(view,actor=state.actor,push=true){state.view=view;state.actor=actor||state.members[0]?.id||'';if(push){const u=new URL(location.href);u.search='';if(view!=='home')u.searchParams.set('view',view);if(['desk','collections'].includes(view))u.searchParams.set('actor',state.actor);history.pushState({},'',u);}render();if(view==='archive')loadArchive(true);window.scrollTo(0,0);notice('');}
 async function load(){
  const [data,registry]=await Promise.all([api('/api/browsing-room'),api('/api/actors')]);state.data=data;state.members=data.members.map(x=>({...x,...(registry.actors||[]).find(a=>a.id===x.id)}));
  if(!state.members.some(x=>x.id===state.actor))state.actor=state.members[0]?.id||'';render();
@@ -213,7 +259,7 @@ async function read(mid){
  const generation=++readGeneration;
  try{const data=await api('/api/browsing-room/materials/'+encodeURIComponent(mid));if(generation!==readGeneration)return;state.reading=data;annotationDraft=null;selectionDraft=null;$('annotation-form').hidden=true;$('annotation-status').textContent='';clear($('annotation-list'));$('read-title').textContent=data.title;$('read-content').textContent=data.content;$('read-source').href=safeURL(data.url);$('reader-status').textContent='';clear($('save-actor'));for(const person of state.members){const option=el('option',person.name+'的书桌');option.value=person.id;$('save-actor').append(option);}$('save-actor').value=state.actor;$('reader').showModal();try{await refreshAnnotations(mid,generation);}catch(e){if(generation===readGeneration)$('annotation-status').textContent=e.message;}}catch(e){if(generation===readGeneration)notice(e.message);}
 }
-$('back').onclick=()=>state.view==='home'?location.assign('/'):navigate('home');$('settings').onclick=()=>navigate('settings');$('open-surf').onclick=()=>openSurf();$('open-share').onclick=()=>{$('share-status').textContent='';$('share-dialog').showModal();};$('open-collections').onclick=()=>navigate('collections');$('open-shared').onclick=()=>navigate('shared');
+$('back').onclick=()=>state.view==='home'?location.assign('/'):navigate('home');$('settings').onclick=()=>navigate('settings');$('open-surf').onclick=()=>openSurf();$('open-share').onclick=()=>{$('share-status').textContent='';$('share-dialog').showModal();};$('open-collections').onclick=()=>navigate('collections');$('open-shared').onclick=()=>navigate('shared');$('open-history').onclick=()=>navigate('archive');$('refresh-history').onclick=()=>loadArchive(true);$('more-history').onclick=()=>loadArchive();
 $('desk-tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(b){state.tab=b.dataset.tab;renderDesk();}};
 $('surf-mode').onclick=e=>{const b=e.target.closest('[data-mode]');if(b){state.mode=b.dataset.mode;configureSurf();}};
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>$(b.dataset.close).close();
@@ -231,5 +277,5 @@ $('limits-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/brows
 $('save-material').onclick=async()=>{try{await api('/api/browsing-room/favorites',{actor:$('save-actor').value,material_id:state.reading.id,reflection:''});$('reader-status').textContent='已放到 '+member($('save-actor').value).name+' 的书桌。';await load();}catch(e){$('reader-status').textContent=e.message;}};
 $('share-material').onclick=async()=>{try{await api('/api/browsing-room/share-cached',{material_id:state.reading.id,note:''});$('reader').close();await load();navigate('shared');}catch(e){$('reader-status').textContent=e.message;}};
 $('post-material').onclick=async()=>{if(!confirm('作为你的朋友圈发布这篇公开文章？会沿用平时的朋友圈回复功能。'))return;try{await api('/api/moments',{content:state.reading.title+'\n'+state.reading.url,attachments:[{type:'link_preview',url:state.reading.url,title:state.reading.title}]});$('reader-status').textContent='已发布到你的朋友圈。';}catch(e){$('reader-status').textContent=e.message;}};
-window.onpopstate=()=>{const p=new URLSearchParams(location.search);navigate(['desk','collections','shared','settings'].includes(p.get('view'))?p.get('view'):'home',p.get('actor')||state.actor,false);};
+window.onpopstate=()=>{const p=new URLSearchParams(location.search);navigate(['desk','collections','shared','archive','settings'].includes(p.get('view'))?p.get('view'):'home',p.get('actor')||state.actor,false);};
 load().then(()=>{window.onpopstate();const id=new URLSearchParams(location.search).get('material');if(id&&/^[a-f0-9]{32}$/.test(id))return read(id);}).catch(e=>notice(e.message));
