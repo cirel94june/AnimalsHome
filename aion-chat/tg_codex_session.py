@@ -96,6 +96,14 @@ class Plan:
     turns: int = 1
     accumulated_bytes: int = 0
     model: str = field(default="",repr=False)
+    image_inputs: tuple = field(default=(),repr=False)
+
+    def native_input(self):
+        return [{"type":"text","text":self.prompt},*[{"type":"image","url":url} for url in self.image_inputs]]
+
+    def native_input_bytes(self):
+        if not self.image_inputs:return _size(self.prompt)
+        return len(json.dumps(self.native_input(),ensure_ascii=False,separators=(",",":")).encode("utf-8"))
 
 
 @dataclass(frozen=True)
@@ -124,7 +132,7 @@ class Sessions:
         self._active.pop(scope,None)
 
     def begin(self, *, actor, chat_kind, scope, account_binding, model,
-              route_revision, fixed_context, messages):
+              route_revision, fixed_context, messages, images=()):
         if actor!="connor" or chat_kind not in ("private","small_group","big_group"):
             raise Refused("scope_not_supported")
         if not _opaque(scope) or not _opaque(account_binding):
@@ -137,6 +145,8 @@ class Sessions:
         # Even a failed new attempt invalidates the old thread.
         old=self._states.pop(scope,None)
         self._active.pop(scope,None)
+        if (not isinstance(images,tuple) or len(images)>4 or any(not isinstance(x,str) or not x.startswith("data:image/jpeg;base64,") or len(x)>164000 for x in images)):
+            raise Refused("invalid_image_input")
         rows=_transcript(messages)
         fingerprint=_digest(["tg-private-v1" if chat_kind=="private" else "tg-group-v1:"+chat_kind,actor,scope,account_binding,model,route_revision,fixed_context])
         hashes=tuple(_digest(x) for x in rows)
@@ -145,7 +155,7 @@ class Sessions:
         self._active[scope]=generation
         _bounded(self._active)
         size=_size(prompt)
-        if (old and old.fingerprint==fingerprint and old.turns<MAX_TURNS
+        if (not images and old and old.fingerprint==fingerprint and old.turns<MAX_TURNS
                 and 0<=time.monotonic()-old.confirmed_at<=IDLE_SECONDS
                 and len(hashes)>len(old.history)+1
                 and hashes[:len(old.history)]==old.history
@@ -159,7 +169,7 @@ class Sessions:
                 if delta_size<=MAX_DELTA_BYTES and old.accumulated_bytes+delta_size<=MAX_PROMPT_BYTES:
                     return Plan(scope,generation,fingerprint,hashes,delta,old.thread_id,
                                 dict(old.usage),old.turns+1,old.accumulated_bytes+delta_size,model)
-        return Plan(scope,generation,fingerprint,hashes,prompt,accumulated_bytes=size,model=model)
+        return Plan(scope,generation,fingerprint,hashes,prompt,accumulated_bytes=size,model=model,image_inputs=images)
 
     def confirm(self, plan, *, scope, completed, thread_id, usage, reply, committed_reply):
         """Called only after trusted SDK completion AND authoritative TG save.
@@ -169,6 +179,7 @@ class Sessions:
         if not isinstance(plan,Plan) or scope!=plan.scope or self._active.get(scope) is not plan.generation:
             return False
         self._active.pop(scope,None)
+        if plan.image_inputs:return False
         if (completed is not True or not isinstance(thread_id,str) or not THREAD.fullmatch(thread_id)
                 or (plan.resume_thread_id and plan.resume_thread_id!=thread_id)
                 or not isinstance(reply,str) or not reply.strip()
