@@ -28,6 +28,7 @@ from request_limits import read_body_limited
 router=APIRouter()
 HEADERS={"Cache-Control":"no-store"}
 MAX_BODY=512*1024
+MAX_CODEX_IMAGE_BODY=4*1024*1024
 ID=re.compile(r"[1-9][0-9]{0,18}",re.ASCII)
 GROUP_ID=re.compile(r"-[1-9][0-9]{0,18}",re.ASCII)
 GROUP_KINDS=("small_group","big_group")
@@ -164,12 +165,17 @@ async def execute(request:Request):
     if request.headers.get("content-type","").split(";",1)[0].strip().lower()!="application/json":
         raise HTTPException(400,"invalid_payload")
     try:
-        data=json.loads(await read_body_limited(request,MAX_BODY))
+        raw=await read_body_limited(request,MAX_CODEX_IMAGE_BODY if actor=="connor" else MAX_BODY)
+        data=json.loads(raw)
     except (ValueError,UnicodeError):
         raise HTTPException(400,"invalid_payload") from None
     if not isinstance(data,dict) or set(data)!={"chat_kind","chat_id","sender_id","message_id","messages"}:
         raise HTTPException(400,"invalid_payload")
     _check_scope(data)
+    has_images=isinstance(data["messages"],list) and any(isinstance(row,dict) and isinstance(row.get("content"),list) for row in data["messages"])
+    if len(raw)>MAX_BODY and not has_images:raise HTTPException(400,"invalid_payload")
+    if has_images and (actor!="connor" or data["sender_id"]!=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID","")):
+        raise HTTPException(403,"owner_image_required")
     group=data["chat_kind"] in GROUP_KINDS
     def scope_enabled():
         return library.group_settings(actor)[data["chat_kind"]]["enabled"] if group else private_enabled(actor)
@@ -182,11 +188,16 @@ async def execute(request:Request):
             result=await sdk_gateway.execute(actor,request_id,p,data,
                     dispatch_allowed=lambda:configuration_state(actor)=="ready" and scope_enabled())
         else:
+            if has_images:raise HTTPException(409,"image_route_unsupported")
             result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],
                         p["revision"],data["messages"],output_tokens=p["output_tokens"],
                         dispatch_allowed=lambda:configuration_state(actor)=="ready" and scope_enabled())
     except budget.Refused as error:
         raise HTTPException(429 if error.code in ("rate_limit","actor_busy","global_busy") else 409,error.code) from None
+    except sdk_gateway.sessions.Refused as error:
+        if str(error) in ("owner_image_required","invalid_image_input","image_count_or_size","image_budget"):
+            raise HTTPException(409,str(error)) from None
+        raise HTTPException(502,"sdk_execution_unconfirmed") from None
     except executor.ExecutionError as error:
         raise HTTPException(502,error.code) from None
     except (sqlite3.Error,library.Refused):
