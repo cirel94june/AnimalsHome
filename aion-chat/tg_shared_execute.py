@@ -3,7 +3,7 @@
 Only trusted server callers may invoke this with an authenticated actor,
 stable request ID and assembled context. The caller must enforce the current
 TG selection and chat scope before calling. The budget policy binds the
-exact granted route. SDKs, tools, images and streaming are not enabled here.
+exact granted route. SDKs, tools and streaming are not enabled here; authenticated current-owner photos use the existing image encoder.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class ExecutionError(ValueError):
         super().__init__(code)
 
 
-def _prepare(auth, messages, output_tokens):
+def _prepare(auth, messages, output_tokens, *, image_input_budget=None):
     cfg = auth.snapshot
     protocol = cfg.get("protocol", "openai")
     if protocol not in ("openai","anthropic") or cfg.get("provider") != "custom_openai":
@@ -37,6 +37,10 @@ def _prepare(auth, messages, output_tokens):
     if not isinstance(messages,list) or not 1 <= len(messages) <= MAX_MESSAGES:
         raise ExecutionError("invalid_messages")
     budget._int(output_tokens,1,budget.MAX_OUTPUT_TOKENS)
+    photos=()
+    if image_input_budget is not None:
+        from tg_codex_gateway import _split_current_images
+        messages,photos=_split_current_images(messages,True)
     cleaned=[]
     chars=0
     for message in messages:
@@ -77,6 +81,22 @@ def _prepare(auth, messages, output_tokens):
         wire=json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
     except (ValueError,UnicodeError):
         raise ExecutionError("invalid_messages") from None
+    if photos:
+        if cfg.get("vision") is not True:raise ExecutionError("image_route_unsupported")
+        from tg_codex_gateway import _image_urls
+        limit=min(image_input_budget,budget.MAX_INPUT_BYTES)
+        # Existing final-body byte policy includes these encoded photos.
+        # No extra upstream call, no URL fetch, no alternate model.
+        urls=_image_urls(photos,"",limit-len(wire)-128*len(photos))
+        cleaned[-1]={"role":"user","content":[{"type":"text","text":cleaned[-1]["content"]},
+                         *[{"type":"image_url","image_url":{"url":u}} for u in urls]]}
+        if protocol=="anthropic":
+            payload=relay_protocol.native_payload(cleaned,cfg["model"],max_tokens=output_tokens)
+            payload["stream"]=False
+        else:
+            payload={"model":cfg["model"],"messages":cleaned,"max_tokens":output_tokens,"stream":False}
+        wire=json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
+        if len(wire)>limit:raise ExecutionError("image_budget")
     if len(wire)>budget.MAX_INPUT_BYTES:
         raise ExecutionError("input_too_large")
     return url,protocol,wire
@@ -152,13 +172,16 @@ def _result(data,protocol):
     return {"text":text,"truncated":truncated,"reported_usage":safe}
 
 
-async def execute(actor,request_id,model_key,grant_revision,policy_revision,messages,*,output_tokens,dispatch_allowed=None):
+async def execute(actor,request_id,model_key,grant_revision,policy_revision,messages,*,output_tokens,dispatch_allowed=None,image_input_budget=None):
     """No automatic retries, alternate models, extra tools or implicit calls.
     Never accept URL/key/protocol or user-supplied token counts from clients.
     A future authenticated handler must own request IDs and selection checks.
     """
     auth=budget._authorize(actor,model_key,grant_revision)
-    url,protocol,wire=_prepare(auth,messages,output_tokens)
+    if image_input_budget is None:
+        url,protocol,wire=_prepare(auth,messages,output_tokens)
+    else:
+        url,protocol,wire=await asyncio.to_thread(_prepare,auth,messages,output_tokens,image_input_budget=image_input_budget)
     with budget.execution_lease(actor) as lease:
         return await _execute_leased(actor,request_id,model_key,grant_revision,
                     policy_revision,output_tokens,dispatch_allowed,auth,url,protocol,wire,lease)
