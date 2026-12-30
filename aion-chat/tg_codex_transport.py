@@ -243,7 +243,7 @@ async def execute(plan, *, model, cwd, isolated_process, check_runtime, authoriz
                 # Any early events remain untrusted until the returned
                 # authoritative thread and turn IDs have been checked.
                 phase="turn_start"
-                result=await rpc.request(3,"turn/start",{"threadId":tid,"input":[{"type":"text","text":plan.prompt}],"summary":"none"})
+                result=await rpc.request(3,"turn/start",{"threadId":tid,"input":plan.native_input(),"summary":"none"})
                 turn=result.get("turn")
                 turn_id=turn.get("id") if isinstance(turn,dict) else None
                 if not _ident(turn_id):
