@@ -145,7 +145,7 @@ class Sessions:
         # Even a failed new attempt invalidates the old thread.
         old=self._states.pop(scope,None)
         self._active.pop(scope,None)
-        if (not isinstance(images,tuple) or len(images)>4 or any(not isinstance(x,str) or not x.startswith("data:image/jpeg;base64,") or len(x)>164000 for x in images)):
+        if (not isinstance(images,tuple) or len(images)>10 or any(not isinstance(x,str) or not x.startswith("data:image/jpeg;base64,") or len(x)>164000 for x in images)):
             raise Refused("invalid_image_input")
         rows=_transcript(messages)
         fingerprint=_digest(["tg-private-v1" if chat_kind=="private" else "tg-group-v1:"+chat_kind,actor,scope,account_binding,model,route_revision,fixed_context])
