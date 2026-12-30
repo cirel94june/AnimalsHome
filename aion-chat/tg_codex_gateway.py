@@ -97,8 +97,8 @@ def _prepare(messages):
 
 # Only the authenticated owner's current Telegram photos; no URLs, paths,
 # prior-turn images, tool exposure, external fetches, or additional calls.
-MAX_IMAGES=4
-MAX_ORIGINAL_B64=3*1024*1024
+MAX_IMAGES=10  # Telegram's own maximum per media group, not a product quota.
+MAX_ORIGINAL_B64=15*1024*1024
 MAX_IMAGE_WIRE=160*1024
 
 def _split_current_images(messages,owner_image):
