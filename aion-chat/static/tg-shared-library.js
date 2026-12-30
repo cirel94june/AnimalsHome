@@ -131,11 +131,11 @@
   function renderPolicy(){
     const area=$("policy");area.replaceChildren();
     const notice=$("runtime-notice");
-    if(!state){notice.textContent="共享状态尚未确认。支持主人私聊及已配置大小群的文字回复。";return;}
+    if(!state){notice.textContent="共享状态尚未确认。支持主人私聊及已配置大小群的回复。";return;}
     const p=state.policy, limits=state.limits;
     const ready=state.server_state==="ready";
     const selectedReady=ready&&(!(p&&p.kind==="sdk")||state.sdk_ready===true);
-    notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 支持主人私聊及已配置大小群的文字回复；各开关独立，图片和后台任务保留原线路。";
+    notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 支持主人私聊及已配置大小群的回复；各开关独立，主人当轮图片使用所选支持视觉的共享线路，后台任务与群友图片保留原线路。";
     area.append(el("p",p?(p.enabled?(state.policy_valid?(selectedReady?"已保存固定线路":"已保存固定线路准备策略"):"旧授权已失效，策略不可用"):"已暂停共享策略"):"尚未设置共享策略"));
     if(state.live_execution===true){
       const receipt=state.current_receipt;
@@ -154,7 +154,7 @@
     const advanced=el("details",undefined,"advanced");
     advanced.append(el("summary","高级调用设置"));
     const fields=el("div",undefined,"fields"), inputs={};
-    const specs=[["hourly","每小时次数",limits.hourly,20],["daily","每24小时次数",limits.daily,100],
+    const specs=[["hourly","每小时异常保护上限",limits.hourly,600],["daily","每24小时异常保护上限",limits.daily,6000],
       ["input_bytes","单次输入字节上限",limits.input_bytes,Math.min(limits.input_bytes,128*1024)],
       ["output_tokens","单次输出 Token 上限",limits.output_tokens,Math.min(limits.output_tokens,4096)]];
     specs.forEach(([key,label,max,def])=>{
@@ -162,7 +162,7 @@
       input.type="number";input.min="1";input.max=String(max);input.step="1";input.id=key;
       input.value=String(p&&Number.isInteger(p[key])&&p[key]>0?p[key]:Math.min(def,max));lab.htmlFor=key;box.append(lab,input);fields.append(box);inputs[key]=input;
     });
-    advanced.append(el("p","一般不需要调整。换粮会沿用已保存的限制；首次选择使用建议值。","muted"),fields,
+    advanced.append(el("p","一般不需要调整，次数是极端异常保护（不是订阅或余额）。换粮沿用已保存的设置，首次使用高位兜底。","muted"),fields,
       el("p","达到限制时会停止新请求；失败和取消也计次数。输入字节限制不是 Token 数，实际费用取决于供应商。","muted"));
     area.append(advanced);
     const sdkHint=el("p","Codex 仅限制次数、输入大小和运行时间；不承诺输出 Token 硬上限或固定费用。","muted");
@@ -185,7 +185,7 @@
         data[key]=n;
       }
       if(data.daily<data.hourly){advanced.open=true;inputs.daily.focus();status("每24小时次数不能小于每小时次数。");return;}
-      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+(ready&&(m.kind!=="sdk"||state.sdk_ready)?" 已开启共享的下一条符合条件的TG文字回复可使用此线路；保存本身不会发送推理请求。":" 目前仅保存准备配置，不会发送推理请求。"));
+      save(data,"确认 "+names[actor]+" 的 TG 口粮为 "+m.model_key+"？"+(p?"将保存当前保护设置。":"首次使用建议保护设置。")+(ready&&(m.kind!=="sdk"||state.sdk_ready)?" 已开启共享的下一条符合条件的TG回复可使用此线路；保存本身不会发送推理请求。":" 目前仅保存准备配置，不会发送推理请求。"));
     },true,!rows.length));
     if(p&&p.enabled)buttons.append(action("暂停共享策略",()=>save({action:"pause",actor,revision:p.revision},"暂停 "+names[actor]+" 的共享策略？未发出的共享请求会停止；TG不会自动恢复旧线路，不会切换家庭模型。")));
     area.append(buttons);
