@@ -25,8 +25,8 @@ import tg_shared_library as library
 DB = config.DATA_DIR / "tg_shared_budget.db"
 MAX_RECORDS = 100_000
 GLOBAL_RUNNING = 3
-MAX_HOUR = 60
-MAX_DAY = 300
+MAX_HOUR = 600
+MAX_DAY = 6000
 MAX_INPUT_BYTES = 256 * 1024
 MAX_OUTPUT_TOKENS = 8192
 ID = re.compile(r"[A-Za-z0-9_.:-]{8,120}", re.ASCII)
