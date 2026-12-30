@@ -33,7 +33,7 @@ class Completed:
 
 async def execute(actor,request_id,key,grant_revision,policy_revision,*,
                   scope,fixed_context,messages,get_context,registry,supervisor,
-                  dispatch_allowed,chat_kind="private"):
+                  dispatch_allowed,chat_kind="private",images=()):
     if (actor!="connor" or not isinstance(registry,sessions.Sessions)
             or not isinstance(supervisor,supervisor_module.Supervisor)
             or not callable(dispatch_allowed) or dispatch_allowed() is not True):
@@ -43,14 +43,14 @@ async def execute(actor,request_id,key,grant_revision,policy_revision,*,
         plan=registry.begin(actor=actor,chat_kind=chat_kind,scope=scope,
                     account_binding=auth.snapshot["account_binding"],
                     model=auth.snapshot["model"],route_revision=grant_revision+":"+policy_revision,
-                    fixed_context=fixed_context,messages=messages)
+                    fixed_context=fixed_context,messages=messages,**({"images":images} if images else {}))
         admission=None
         started=False
         result=None
         committed=False
         try:
             admission=budget.claim(actor,request_id,key,grant_revision,policy_revision,
-                    input_bytes=len(plan.prompt.encode("utf-8")),lease=lease,get_context=get_context)
+                    input_bytes=plan.native_input_bytes(),lease=lease,get_context=get_context)
             if admission.authorization!=auth:
                 raise b.Refused("grant_missing_or_changed")
 
