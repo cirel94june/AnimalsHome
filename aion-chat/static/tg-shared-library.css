@@ -31,3 +31,38 @@ label{display:block;font-size:13px;color:var(--soft);margin-top:8px}
 .advanced summary{cursor:pointer;color:var(--soft);font-size:14px;padding:8px 0}
 
 .model-group{border-top:1px solid var(--line);padding:8px 0}.model-group summary,#other-models>summary{cursor:pointer;color:var(--accent);padding:8px 0;font-weight:600}.model-group .model{padding-left:10px}.switch-state{font-weight:600;color:var(--accent)}
+
+/* Mobile-first containment: long provider/model names must never enlarge the viewport. */
+main{width:100%;min-width:0;padding-inline:max(16px,env(safe-area-inset-left)) max(16px,env(safe-area-inset-right))}
+header{gap:12px}header a{display:inline-flex;align-items:center;min-height:44px}
+nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+nav button{min-width:0;white-space:normal}
+section,.model,.line,.fields,.fields>div,.actions,#policy,#models,#current-model,#usage,details,summary{min-width:0;max-width:100%}
+.model .line>span{flex:1 1 120px;min-width:0;overflow-wrap:anywhere}
+button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+select{max-width:100%;text-overflow:ellipsis}
+summary{overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:600px){
+ body{font-size:14px;line-height:1.55}
+ main{padding-top:12px;padding-inline:max(10px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-right));padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+ h1{font-size:22px;margin:12px 0 6px}
+ h2{font-size:16px}
+ section{padding:12px;margin-top:10px;border-radius:13px}
+ button,input,select{min-height:44px;font-size:16px}
+ nav button{font-size:14px;padding:8px 4px}
+ header button,header a{min-height:44px;font-size:14px}
+ .notice{padding:9px 10px}
+ .actions{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+ .actions button,#private-switch button,#small_group-switch button,#big_group-switch button{width:100%}
+ .model-group .model{padding-left:0}
+ .model .line{align-items:flex-start}
+ .model .line button{flex:0 0 auto}
+ .fields{gap:10px}
+}
+@media(max-width:420px){
+ .fields{grid-template-columns:minmax(0,1fr)}
+ .model .line{display:grid;grid-template-columns:minmax(0,1fr)}
+ .model .line button{width:100%}
+ .usage{font-size:12px}
+}
