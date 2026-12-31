@@ -19,7 +19,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 from config import DB_PATH
 
-DEFAULT_SETTINGS = {"transport": "native_bridge", "url": "http://127.0.0.1:3654/mcp", "autonomy_enabled": True,
+DEFAULT_SETTINGS = {"transport": "union" if sys.platform.startswith("linux") else "native_bridge", "url": "http://127.0.0.1:3654/mcp", "autonomy_enabled": True,
                     # 淘宝联盟官方接口（11-03）：AppKey、推广位 ID 存这里；AppSecret 另存（见 taobao_union）
                     "union_app_key": "", "union_adzone_id": ""}
 SHOPPING_LOCK = asyncio.Lock()  # Keep searches and independent shopping trips serialized.
@@ -102,7 +102,10 @@ class TaobaoStore:
         async with self.connect() as db:
             row = await (await db.execute("SELECT value FROM settings WHERE id=1")).fetchone()
         # union_secret_set 只说有没有填过，AppSecret 本身永远不回给页面
-        return {**DEFAULT_SETTINGS, **(json.loads(row[0]) if row else {}), "union_secret_set": taobao_union.has_secret()}
+        saved = json.loads(row[0]) if row else {}
+        # Existing legacy rows without a transport retain their previous effective default.
+        defaults = {**DEFAULT_SETTINGS, "transport": "native_bridge"} if row and "transport" not in saved else DEFAULT_SETTINGS
+        return {**defaults, **saved, "union_secret_set": taobao_union.has_secret()}
 
     async def set_settings(self, value: dict):
         import taobao_union
