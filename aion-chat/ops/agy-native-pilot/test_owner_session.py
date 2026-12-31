@@ -157,3 +157,32 @@ class NativeImageTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(seen[0].calls,["看看"])
             finally:
                 await ctl.close()
+
+
+class NativeMomentImageTest(unittest.IsolatedAsyncioTestCase):
+    async def test_scoped_moments_image_and_session_isolation(self):
+        from local_agent import LocalAgent
+        import base64
+        class VisionFake(Fake):
+            supports_images=True
+            async def prompt(self,text,*,images=None):
+                self.images=images
+                return await super().prompt(text)
+        images=[{"mimeType":"image/jpeg","data":base64.b64encode(b"\xff\xd8\xfftest\xff\xd9").decode()}]
+        seen=[]
+        async def connect(event):
+            fake=VisionFake(event);seen.append(fake);return fake
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d);ctl=SessionController(path/"claims.sqlite",connect,path);api=LocalAgent(ctl)
+            req={"op":"activity","actor":"jasper","scope":"home_moments","origin":"home","owner_verified":False,"selected_mode":True,"request_id":"post","text":"fixture","images":images}
+            try:
+                for change in ({"origin":"tg"},{"scope":"home_activity"},{"owner_verified":True},{"actor":"other"},{"selected_mode":False},{"op":"chat"},{"memory_tools":True},{"images":[]},{"images":[{"mimeType":"image/jpeg","data":"bad"}]}):
+                    with self.assertRaises(Refused):await api.dispatch(dict(req,**change))
+                self.assertEqual(seen,[])
+                self.assertEqual((await api.dispatch(req))["text"],"ok")
+                self.assertEqual(seen[0].images,images)
+                with self.assertRaisesRegex(Refused,"already_claimed"):await api.dispatch(req)
+                await api.dispatch(dict(req,request_id="post2"))
+                self.assertEqual(len(seen),2)
+                self.assertEqual(seen[0].proc.returncode,0)
+            finally:await ctl.close()
