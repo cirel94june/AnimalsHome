@@ -2688,7 +2688,9 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
         max_tokens=kwargs.get("max_tokens",args[1] if len(args)>1 else None)
         prepared=with_current_device_context(messages) if kwargs.get("include_device_context",True) else messages
         try:
-            text, receipts=await native.activity_chat(prepared,cancel_event=cancel_event,max_tokens=max_tokens)
+            text, receipts=await native.activity_chat(
+                prepared,cancel_event=cancel_event,max_tokens=max_tokens,
+                **({"moments":True} if caller=="routes.moments" else {}))
             if not text.strip():
                 raise native.NativeUnavailable("AGY 没有返回有效内容")
             yield text

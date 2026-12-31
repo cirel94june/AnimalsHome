@@ -394,3 +394,23 @@ class NativeImageTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(received),2)
             finally:
                 server.close();await server.wait_closed()
+
+
+class NativeMomentActivityTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_moments_internal_local_images(self):
+        import jasper_agent_client as native
+        cfg=types.ModuleType("config");cfg.SETTINGS={native.HOME_ROUTE_KEY:True}
+        image={"mimeType":"image/jpeg","data":"fixture"}
+        with patch.dict(sys.modules,{"config":cfg}),patch.object(native,"_inline_image",return_value=image),patch.object(native,"request",AsyncMock(return_value={"ok":True,"text":"comment","stopReason":"end_turn"})) as call:
+            post=[{"role":"user","content":"fixture","attachments":["/uploads/photo.jpg"]}]
+            result=await native.activity_chat(post,moments=True)
+            self.assertEqual(result,("comment",[]))
+            self.assertEqual(call.await_args.kwargs["images"],[image])
+            self.assertTrue(call.await_args.kwargs["moment_images"])
+            self.assertIn("朋友圈附图 1",call.await_args.kwargs["text"])
+            for bad,flag in [(post,False),([{"role":"user","content":"x","attachments":["/screenshots/a.jpg"]}],True),([{"role":"user","content":"x","attachments":["/uploads/../secret.jpg"]}],True),(post+post,True)]:
+                with self.assertRaises(native.NativeUnavailable):await native.activity_chat(bad,moments=flag)
+            self.assertEqual(call.await_count,1)
+            await native.activity_chat([{"role":"user","content":"text"}],moments=True)
+            self.assertNotIn("images",call.await_args.kwargs)
+            self.assertNotIn("moment_images",call.await_args.kwargs)
