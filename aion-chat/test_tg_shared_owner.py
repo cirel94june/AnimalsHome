@@ -70,13 +70,15 @@ def give(client):
 def test_owner_gets_page_and_inventory_without_database_creation(client):
     page=client.get("/tg-shared-library",headers=headers())
     assert page.status_code==200
-    assert "正在读取共享状态" in page.text and "支持主人私聊及已配置大小群的文字回复" in page.text
+    assert "正在读取共享状态" in page.text and "支持主人私聊及已配置大小群的图文回复" in page.text
+    assert 'href="/jasper-agent"' not in page.text
     assert 'id="private-switch"' in page.text and '<details id="other-models">' in page.text
     assert page.headers["cache-control"]=="no-store"
     data=read(client)
     assert data["live_execution"] is False
     assert data["server_state"]=="disabled" and data["current_receipt"] is None
     assert data["policy"] is None and data["usage"]==[]
+    assert data["limits"]["hourly"]==600 and data["limits"]["daily"]==6000
     assert {m["model_key"] for m in data["models"]}=={"model-a","model-b"}
     assert "Codex-Fixture" in [m["model_key"] for m in read(client,"connor")["models"]]
     response=client.get(API,params={"actor":"aion"},headers=headers())
