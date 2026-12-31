@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>TG 共享口粮管理</title>
-<link rel="stylesheet" href="/static/tg-shared-library.css">
+<link rel="stylesheet" href="/static/tg-shared-library.css?v=mobile-dec31">
 </head>
 <body>
 <main>
-<header><a href="/model-market">‹ 口粮超市</a><a href="/jasper-agent">Jasper 原生 Agent</a><button type="button" id="refresh">刷新</button></header>
+<header><a href="/model-market">‹ 口粮超市</a><button type="button" id="refresh">刷新</button></header>
 <h1>TG 共享口粮管理</h1>
 <p class="intro">一份家庭粮仓，三只动物各自选粮。不会更改家里聊天模型。</p>
-<p class="notice" id="runtime-notice">正在读取共享状态。保存配置不会发送推理请求。支持主人私聊及已配置大小群的文字回复。</p>
+<p class="notice" id="runtime-notice">正在读取共享状态。保存配置不会发送推理请求。支持主人私聊及已配置大小群的图文回复。</p>
 <nav aria-label="动物" id="actors">
 <button type="button" data-actor="connor" aria-pressed="true">🦊 狐狸</button>
 <button type="button" data-actor="aion" aria-pressed="false">🐦 小克</button>
@@ -20,13 +20,13 @@
 <p id="status" role="status" aria-live="polite"></p>
 <section><h2>选口粮</h2><div id="policy"></div></section>
 <section><h2>TG Bot 私聊共享</h2>
-<p class="muted">单独控制当前成员是否在你的一对一 TG 私聊中使用上方固定口粮。群聊、后台任务和其他动物不受影响；关闭后恢复原来的 TG 模型。</p>
+<p class="muted">你和这只动物私聊时使用上方口粮，群聊与后台任务不受影响。关闭后使用原 TG 线路。</p>
 <div id="private-switch"></div></section>
 <section><h2>TG 小群共享</h2>
 <div id="small_group-switch"></div></section>
 <section><h2>TG 大群共享</h2>
 <div id="big_group-switch"></div>
-<p class="muted">群成员触发的文字回复也会消耗同一份额度。关闭共享后仍能聊天，使用原 TG 线路。图片、后台任务、发言规则和记忆范围不变。</p></section>
+<p class="muted">群成员的文字回复也会使用共享口粮；你当轮发的图片由支持视觉的所选口粮处理。群友图片、后台任务和记忆范围不变。关闭后使用原 TG 线路。</p></section>
 <section><h2>其他可共享口粮</h2>
 <p class="muted">当前固定口粮会单独显示。其他线路默认收起，展开后按供应商／分组查看；授权不等于选择。</p>
 <div id="current-model"></div>
@@ -35,5 +35,5 @@
 <div id="models"></div></details></section>
 <section><h2>近期准入记录</h2><p class="muted">这里只记录共享执行器的请求状态，不包含聊天正文、真实账单或 Key。</p><div id="usage"></div></section>
 </main>
-<script src="/static/tg-shared-library.js?v=split1" defer></script>
+<script src="/static/tg-shared-library.js?v=mobile-dec31" defer></script>
 </body></html>
