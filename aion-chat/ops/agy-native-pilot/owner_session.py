@@ -86,9 +86,9 @@ class SessionController:
     def _auth(self, identity):
         if identity.actor != "jasper":
             raise Refused("owner_private_jasper_only")
-        if (identity.scope=="home_activity" and identity.origin=="home" and identity.owner_verified is False
+        if (identity.scope in ("home_activity","home_moments") and identity.origin=="home" and identity.owner_verified is False
                 and identity.selected_mode is True and identity.room_key is None):
-            return ("home_activity",)
+            return (identity.scope,)
         if identity.owner_verified is not True:
             raise Refused("owner_private_jasper_only")
         if identity.selected_mode is True and identity.origin!="home":
@@ -163,7 +163,11 @@ class SessionController:
     async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None, model_choice=None, images=None):
         scope = self._auth(identity)
         images=validate_images(images)
-        if images and (not contextual or identity.origin!="home" or identity.owner_verified is not True or identity.selected_mode is not True or identity.scope not in ("private","home_family")):
+        chat_images=identity.owner_verified is True and identity.scope in ("private","home_family")
+        moments_images=identity.owner_verified is False and identity.scope=="home_moments"
+        if moments_images and not images:
+            raise Refused("invalid_native_images")
+        if images and (not contextual or identity.origin!="home" or identity.selected_mode is not True or not (chat_images or moments_images)):
             raise Refused("owner_private_jasper_only")
         if model_choice is not None and (identity.origin!="home" or identity.selected_mode is not True or not valid_model_id(model_choice)):
             raise Refused("invalid_request")
@@ -177,7 +181,7 @@ class SessionController:
         if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
                 or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>(131072 if contextual else 16384)):
             raise Refused("invalid_turn")
-        if identity.scope=="home_activity":
+        if identity.scope in ("home_activity","home_moments"):
             scope=(*scope,request_id)  # fresh native session for each independent background task
         # Explicit mode entry and consent are enforced in the authenticated
         # Home/TG adapter. No fallback, automatic wake or prefetch here.
