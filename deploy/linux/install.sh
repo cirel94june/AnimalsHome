@@ -17,6 +17,16 @@
 # 重复运行是安全的：已有的数据、配置和 swap 都会保留。
 set -euo pipefail
 
+# Historical standalone installer; never apply it to an existing managed release host.
+if [[ -e /srv/animalshome-deploy || -L /opt/aionshome ]]; then
+  printf '%s\n' '此旧安装器不适用于固定发布管理的服务器。请使用现有发布入口。' >&2
+  exit 1
+fi
+if [[ "${AUTO_UPDATE:-0}" == 1 ]]; then
+  printf '%s\n' '旧自动更新机制已退役。不要开启 AUTO_UPDATE。' >&2
+  exit 1
+fi
+
 REPO_URL="${REPO_URL:-https://github.com/cirel94june/AnimalsHome.git}"
 BRANCH="${BRANCH:-main}"
 GIT_TOKEN="${GIT_TOKEN:-}"
