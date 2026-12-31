@@ -112,20 +112,20 @@
     area.append(action(enabled?"关闭 TG 私聊共享":"开启 TG 私聊共享",()=>save(
       {action:"private_toggle",actor,enabled:!enabled,revision:state.private_revision||""},
       enabled?"关闭 "+names[actor]+" TG 私聊共享？后续主人私聊恢复原来的 TG 模型。":
-        "开启 "+names[actor]+" TG 私聊共享？后续仅主人一对一 TG 文字私聊使用上方固定口粮；群聊、后台任务和其他动物不变。"),
+        "开启 "+names[actor]+" TG 私聊共享？后续主人一对一 TG 图文私聊使用上方固定口粮（图片须所选模型支持视觉）；群聊、后台任务和其他动物不变。"),
       !enabled,!enabled&&!ready));
   }
   function renderGroup(kind,label){
     const area=$(kind+"-switch");area.replaceChildren();
     if(!state){area.append(el("p",label+"共享状态尚未确认。","muted"));return;}
     const enabled=state[kind+"_enabled"]===true,ready=state.live_execution===true;
-    const description=enabled?(ready?"已开启，文字回复使用上方固定口粮。":"已开启，当前口粮或运行环境未就绪。"):
-      (ready?"已关闭，文字回复使用原 TG 线路。":"已关闭。请先授权并选好固定口粮。");
+    const description=enabled?(ready?"已开启，文字及主人当轮图片使用上方口粮（图片须模型支持视觉）。":"已开启，当前口粮或运行环境未就绪。"):
+      (ready?"已关闭，聊天使用原 TG 线路。":"已关闭。请先授权并选好固定口粮。");
     area.append(el("p",description,enabled?"switch-state":"muted"));
     area.append(action((enabled?"关闭":"开启")+" TG "+label+"共享",()=>save(
       {action:kind+"_toggle",actor,enabled:!enabled,revision:state[kind+"_revision"]||""},
       (enabled?"关闭":"开启")+" "+names[actor]+" TG "+label+"共享？"+
-      (enabled?"本群恢复原 TG 线路。":"本群文字回复使用固定口粮，其他成员也可触发额度消耗。")+
+      (enabled?"本群恢复原 TG 线路。":"本群文字回复及主人当轮图片使用固定口粮（图片须模型支持视觉）；其他成员文字回复也可消耗额度，群友图片仍走原线路。")+
       "其他开关不变。"),!enabled,!enabled&&!ready));
   }
   function renderPolicy(){
@@ -152,9 +152,9 @@
     area.append(modelLabel,select);
     area.append(el("p","防止异常消耗 · 防重复请求、不自动重发、不自动换粮","protection"));
     const advanced=el("details",undefined,"advanced");
-    advanced.append(el("summary","高级调用设置"));
+    advanced.append(el("summary","异常保护（一般不用管）"));
     const fields=el("div",undefined,"fields"), inputs={};
-    const specs=[["hourly","每小时异常保护上限",limits.hourly,600],["daily","每24小时异常保护上限",limits.daily,6000],
+    const specs=[["hourly","每小时保护上限",limits.hourly,600],["daily","每24小时保护上限",limits.daily,6000],
       ["input_bytes","单次输入字节上限",limits.input_bytes,Math.min(limits.input_bytes,128*1024)],
       ["output_tokens","单次输出 Token 上限",limits.output_tokens,Math.min(limits.output_tokens,4096)]];
     specs.forEach(([key,label,max,def])=>{
@@ -162,7 +162,7 @@
       input.type="number";input.min="1";input.max=String(max);input.step="1";input.id=key;
       input.value=String(p&&Number.isInteger(p[key])&&p[key]>0?p[key]:Math.min(def,max));lab.htmlFor=key;box.append(lab,input);fields.append(box);inputs[key]=input;
     });
-    advanced.append(el("p","一般不需要调整，次数是极端异常保护（不是订阅或余额）。换粮沿用已保存的设置，首次使用高位兜底。","muted"),fields,
+    advanced.append(el("p","只用于异常消耗兜底。换粮沿用已保存的设置，首次选择为高位保护。","muted"),fields,
       el("p","达到限制时会停止新请求；失败和取消也计次数。输入字节限制不是 Token 数，实际费用取决于供应商。","muted"));
     area.append(advanced);
     const sdkHint=el("p","Codex 仅限制次数、输入大小和运行时间；不承诺输出 Token 硬上限或固定费用。","muted");
