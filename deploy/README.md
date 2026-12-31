@@ -1,7 +1,7 @@
 # 部署到 Linux VPS
 
 AionsHome 原本跑在 Windows 电脑上。这里的脚本让它在一台小 VPS（1G 内存也可以）上 24 小时运行，
-并且以后不需要 SSH：代码推到 GitHub 后，VPS 每 5 分钟自动拉取、自动重启。
+这是旧版独立安装文档，不适用于已使用固定发布管理器的正式 VPS。**历史自动拉取/重启入口已退役；正式机只走既有固定发布流程，不执行此旧安装器。**
 
 ## 一次性安装
 
@@ -30,17 +30,9 @@ AionsHome 原本跑在 Windows 电脑上。这里的脚本让它在一台小 VPS
 - 给服务加内存护栏（默认软上限 450M、硬上限 600M，可用 `MEMORY_HIGH` / `MEMORY_MAX` 调整）：
   超过硬上限只会重启 AionsHome，不会拖垮同机的 Memory Hub；
 - 全站请求体上限 64MB（`AIONSHOME_MAX_BODY_MB` 可调，音乐站上传单独放宽），超大上传在进入接口前就被拒绝；
-- 注册更新服务 `aionshome-update`。**默认不自动更新**（先审后上线）：需要更新时手动运行 `systemctl start aionshome-update`；安装时加 `AUTO_UPDATE=1` 才会启用每 5 分钟检查 GitHub 的 `aionshome-update.timer`。每次更新：
-  1. 先备份 `aion-chat/data/` 里的数据库和设置到 `/var/lib/aionshome/backups/`（保留最近 3 份）；
-  2. 快进拉取代码；依赖有变化时装进**新的**虚拟环境，旧环境原样保留；
-  3. 语法检查通过才重启，重启后等 `/ops/healthz` 报告新版本真的跑起来了；
-  4. 任何一步失败都自动退回旧代码和旧环境并重启回旧版本，这个坏版本记下来不再反复尝试，等下一个提交。
+- 历史 `aionshome-update.timer`、`aionshome-update` 和重启请求路径已不用于正式机。旧更新脚本只返回退役提示，不执行拉取、重启或备份轮换；不要开启 `AUTO_UPDATE`。
 
-安全边界：代码目录归 `aionshome` 用户所有，所以**自动更新也以 `aionshome` 用户运行，root 不执行代码目录里的任何东西**。
-需要重启时，更新脚本只能写一个「重启请求」文件，由 root 的 `aionshome-restart.path` 监听，
-只执行固定的 `systemctl restart aionshome` 这一条命令。
-
-重复运行安装命令是安全的，可以用来修复环境。
+不要在已经采用固定发布管理的机器上重复运行该旧安装程序。
 
 ## 接上 Memory Hub（跨端记忆）
 
@@ -92,7 +84,7 @@ cd /opt/aionshome/aion-chat && sudo -u aionshome ../.venv/bin/python memory_hub_
 ```bash
 systemctl status aionshome                # 服务状态
 tail -n 100 /var/lib/aionshome/logs/app.log    # 日志
-systemctl start aionshome-update          # 立刻检查更新
+ # 正式机更新由现有固定发布器负责；不运行旧更新服务。
 ```
 
 ## 设置页「拉取模型列表」只连公网中转站
