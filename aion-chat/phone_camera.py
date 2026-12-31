@@ -25,6 +25,7 @@ ALLOWED_CAPTURE_REASONS = frozenset({
     "sentinel_patrol",
     "scheduled_monitor",
     "ai_cam_check",
+    "autonomy_wake",
 })
 DEFAULT_CAPTURE_TIMEOUT_SECONDS = 45.0
 DEFAULT_RETRY_AFTER_SECONDS = 15.0

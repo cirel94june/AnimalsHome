@@ -623,13 +623,13 @@ async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30, atta
     messages = await _actor_context(actor, limit)
     monitor_context = _AUTONOMY_WAKE_MONITOR_CONTEXT.get()
     if monitor_context is not None:
-        from camera import build_monitor_layout_guidance, cam
+        from camera import build_monitor_layout_guidance
 
         image_result = monitor_context.image_result
         user_name = _actor_label("user")
         monitor_prompt = (
             "[本次自主醒来实时环境]\n"
-            f"这是系统在你本次自主醒来时为你取得的实时画面。{build_monitor_layout_guidance(bool(cam.cfg.get('include_pc_screen', False)))}"
+            f"这是本次自主醒来尝试采集的结果。仅手机来源；如果有图：{build_monitor_layout_guidance(False)}"
             "先结合画面和更新事实判断现在发生了什么，再决定是否继续上次意图；"
             "现实变化可以让你放弃原计划。看不清或没有对应画面时必须明确不确定，不得编造。"
         )
@@ -638,8 +638,9 @@ async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30, atta
         if image_result.no_image_context:
             monitor_prompt += image_result.no_image_context
         monitor_message = {"role": "user", "content": monitor_prompt}
-        if monitor_context.prompt_attachment:
+        if monitor_context.prompt_attachment and image_result.source == "phone" and image_result.status == "ready":
             monitor_message["attachments"] = [monitor_context.prompt_attachment]
+            monitor_message["_context"] = "autonomy_wake_monitor"
         messages.append(monitor_message)
     messages.append({"role": "user", "content": instruction, **({"attachments": attachments} if attachments else {})})
     from proactive_companionship import inject_proactive_ability
@@ -675,10 +676,13 @@ async def _capture_autonomy_monitor_context(actor: str):
 
 async def _save_autonomy_monitor_card(actor: str, monitor_context) -> dict | None:
     actor_name = _actor_label(actor)
-    content = f"{actor_name}查看了监控"
+    image = monitor_context.image_result
+    has_phone_frame = image.status == "ready" and image.source == "phone"
+    content = (f"{actor_name}查看了手机监控" if has_phone_frame
+               else f"{actor_name}尝试查看监控（未取得手机画面）")
     attachments = (
         [monitor_context.snapshot_attachment]
-        if isinstance(monitor_context.snapshot_attachment, dict)
+        if has_phone_frame and isinstance(monitor_context.snapshot_attachment, dict)
         else []
     )
 

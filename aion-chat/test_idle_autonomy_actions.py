@@ -153,6 +153,23 @@ class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((root / "uploads").exists())
 
 
+    async def test_autonomy_monitor_card_distinguishes_no_phone_image(self):
+        import autonomy
+        failed=camera.MonitorPromptContext(camera.MonitorImageResult(status="unavailable",source="phone"))
+        ready=camera.MonitorPromptContext(camera.MonitorImageResult(status="ready",source="phone"),
+                                          "/screenshots/monitor_autonomy_wake_1.jpg",
+                                          {"type":"monitor_camera_snapshot","url":"/screenshots/monitor_camera_autonomy_wake_1.jpg"})
+        with patch.object(autonomy,"_actor_label",return_value="fixture"), \
+             patch.object(autonomy.manager,"get_aion_last_active",return_value="chatroom:test"), \
+             patch("routes.chatroom._save_msg",new_callable=AsyncMock) as save:
+            await autonomy._save_autonomy_monitor_card("aion",failed)
+            self.assertIn("未取得手机画面",save.await_args.args[2])
+            self.assertEqual(save.await_args.kwargs["attachments"],[])
+            await autonomy._save_autonomy_monitor_card("aion",ready)
+            self.assertIn("查看了手机监控",save.await_args.args[2])
+            self.assertEqual(save.await_args.kwargs["attachments"],[ready.snapshot_attachment])
+
+
 class IdleAutonomyWebRoamTests(unittest.IsolatedAsyncioTestCase):
     async def test_select_action_filters_web_roam_when_web_search_unavailable(self):
         prompts = []

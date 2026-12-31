@@ -241,12 +241,12 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         monitor_context = camera.MonitorPromptContext(
             image_result=camera.MonitorImageResult(
                 status="ready",
-                source="camera",
+                source="phone",
                 jpeg=b"combined",
                 camera_jpeg=b"camera",
             ),
-            prompt_attachment="/uploads/autonomy-aion.jpg",
-            snapshot_attachment={"type": "monitor_camera_snapshot", "url": "/uploads/camera.jpg"},
+            prompt_attachment="/screenshots/monitor_autonomy_wake_123.jpg",
+            snapshot_attachment={"type": "monitor_camera_snapshot", "url": "/screenshots/monitor_camera_autonomy_wake_123.jpg"},
         )
         model_calls = []
 
@@ -264,10 +264,21 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
 
         monitor_messages = [
             message for message in model_calls[0]
-            if "/uploads/autonomy-aion.jpg" in message.get("attachments", [])
+            if "/screenshots/monitor_autonomy_wake_123.jpg" in message.get("attachments", [])
         ]
         self.assertEqual(1, len(monitor_messages))
         self.assertIn("本次自主醒来实时环境", monitor_messages[0]["content"])
+        self.assertEqual("autonomy_wake_monitor",monitor_messages[0]["_context"])
+
+    async def test_wake_does_not_send_nonphone_frame(self):
+        ctx=camera.MonitorPromptContext(camera.MonitorImageResult(status="ready",source="camera",jpeg=b"fixture"),"/screenshots/monitor_autonomy_wake_123.jpg")
+        capture=AsyncMock(return_value='{"action":"rest"}')
+        token=autonomy._AUTONOMY_WAKE_MONITOR_CONTEXT.set(ctx)
+        try:
+            with patch.object(autonomy,"_actor_context",new=AsyncMock(return_value=[])),patch.object(autonomy,"_call_actor",new=capture):
+                await autonomy._ask_actor_json("aion","fixture")
+        finally:autonomy._AUTONOMY_WAKE_MONITOR_CONTEXT.reset(token)
+        self.assertFalse(any(m.get("attachments") for m in capture.await_args.args[1]))
 
     async def test_due_wake_captures_and_saves_monitor_card_before_action(self):
         manager = autonomy.IdleAutonomyManager()

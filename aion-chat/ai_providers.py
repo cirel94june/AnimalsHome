@@ -2690,7 +2690,8 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
         try:
             text, receipts=await native.activity_chat(
                 prepared,cancel_event=cancel_event,max_tokens=max_tokens,
-                **({"moments":True} if caller=="routes.moments" else {}))
+                **({"moments":True} if caller=="routes.moments" else
+                   {"wake_monitor":True} if caller=="autonomy" else {}))
             if not text.strip():
                 raise native.NativeUnavailable("AGY 没有返回有效内容")
             yield text

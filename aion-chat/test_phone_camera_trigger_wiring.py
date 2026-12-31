@@ -117,6 +117,47 @@ class PhoneCameraTriggerTests(unittest.IsolatedAsyncioTestCase):
         send.assert_not_awaited()
 
 
+    async def test_autonomy_wake_request_reaches_armed_phone_only(self):
+        sent=[]
+        async def send(client_id,event):
+            sent.append(event["data"]["reason"])
+            self.coordinator.accept_upload(event["data"]["request_id"],_jpeg(),{})
+            return True
+        with patch.object(camera,"phone_camera",self.coordinator), \
+             patch.object(camera.manager,"send_to_client",side_effect=send), \
+             patch("phone_screen.wait_for_phone_screen_after",new_callable=AsyncMock,return_value=None), \
+             patch.dict(camera.cam.cfg,{"active_source":"phone","include_pc_screen":True}), \
+             patch.object(camera.cam,"_combine_with_screen",side_effect=AssertionError("PC forbidden")), \
+             patch.object(camera.cam,"_combine_phone_screen_beside_camera",side_effect=lambda frame,**kw:frame):
+            result=await camera.acquire_monitor_image("autonomy_wake",timeout_seconds=0.1)
+        self.assertEqual(sent,["autonomy_wake"])
+        self.assertEqual((result.status,result.source),("ready","phone"))
+        self.assertTrue(result.camera_jpeg)
+
+    async def test_autonomy_wake_never_falls_back_to_vps(self):
+        with patch.dict(camera.cam.cfg,{"active_source":"local","include_pc_screen":True}), \
+             patch.object(camera.cam,"get_capture_jpegs",side_effect=AssertionError("VPS forbidden")), \
+             patch.object(camera.cam,"get_screen_only_jpeg",side_effect=AssertionError("VPS forbidden")), \
+             patch.object(camera.manager,"broadcast",new_callable=AsyncMock):
+            result=await camera.acquire_prompt_monitor_context("autonomy_wake",alert_content="fixture")
+        self.assertEqual((result.image_result.status,result.image_result.source),("unavailable","phone"))
+        self.assertFalse(result.prompt_attachment)
+        self.assertIsNone(result.snapshot_attachment)
+
+    async def test_autonomy_wake_phone_offline_or_disarmed(self):
+        with patch.dict(camera.cam.cfg,{"active_source":"phone"}), \
+             patch.object(camera,"phone_camera",self.coordinator), \
+             patch.object(camera.manager,"send_to_client",new_callable=AsyncMock) as send:
+            with patch.object(camera.manager,"phone_online",return_value=False):
+                offline=await camera.acquire_monitor_image("autonomy_wake")
+            self.coordinator.disarm()
+            disarmed=await camera.acquire_monitor_image("autonomy_wake")
+        self.assertEqual(offline.error,"phone_offline")
+        self.assertEqual(disarmed.status,"unavailable")
+        self.assertIsNone(disarmed.jpeg)
+        send.assert_not_awaited()
+
+
 class PhoneCameraSyncTriggerTests(unittest.TestCase):
     def setUp(self):
         _phone_connected(self)

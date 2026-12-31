@@ -2548,6 +2548,7 @@ def _phone_result_to_monitor(
     *,
     force_pc_screen: bool = False,
     phone_screen_after: float | None = None,
+    phone_only: bool = False,
 ) -> MonitorImageResult:
     if result.status == "ready" and result.path and result.path.is_file():
         try:
@@ -2573,11 +2574,14 @@ def _phone_result_to_monitor(
                     no_image_context=PHONE_CAMERA_NO_IMAGE_CONTEXT,
                     error="jpeg_decode_failed",
                 )
-            combined = cam._combine_with_screen(
+            # Autonomous wakes are phone-only, even if a desktop source is configured later.
+            combined = (cam._combine_phone_screen_beside_camera(
+                frame, phone_screen_after=phone_screen_after,
+            ) if phone_only else cam._combine_with_screen(
                 frame,
                 force_pc_screen=force_pc_screen,
                 phone_screen_after=phone_screen_after,
-            )
+            ))
             ok, encoded = cv2.imencode(
                 ".jpg",
                 combined,
@@ -2614,6 +2618,10 @@ async def acquire_monitor_image(
     timeout_seconds: float = 45.0,
     retry_after_seconds: float = 15.0,
 ) -> MonitorImageResult:
+    if reason == "autonomy_wake" and cam.cfg.get("active_source", "local") != "phone":
+        return MonitorImageResult(status="unavailable", source="phone",
+                                  no_image_context=PHONE_CAMERA_NO_IMAGE_CONTEXT,
+                                  error="autonomy_phone_source_required")
     if cam.cfg.get("active_source", "local") == "phone":
         offline = _phone_offline_result()
         if offline is not None:
@@ -2643,6 +2651,7 @@ async def acquire_monitor_image(
             result,
             force_pc_screen=force_pc_screen,
             phone_screen_after=phone_screen_requested_at,
+            **({"phone_only": True} if reason == "autonomy_wake" else {}),
         )
 
     jpg, camera_jpg = cam.get_capture_jpegs(force_pc_screen=force_pc_screen)
@@ -2671,7 +2680,7 @@ async def acquire_prompt_monitor_context(
         "data": build_monitor_alert_data(alert_content, **(alert_extra or {})),
     })
 
-    if cam.cfg.get("active_source", "local") == "phone":
+    if reason == "autonomy_wake" or cam.cfg.get("active_source", "local") == "phone":
         image_result = await acquire_monitor_image(reason)
     else:
         phone_screen_requested_at = time.time()
@@ -2723,6 +2732,10 @@ def acquire_monitor_image_sync(
     timeout_seconds: float = 45.0,
     retry_after_seconds: float = 15.0,
 ) -> MonitorImageResult:
+    if reason == "autonomy_wake" and cam.cfg.get("active_source", "local") != "phone":
+        return MonitorImageResult(status="unavailable", source="phone",
+                                  no_image_context=PHONE_CAMERA_NO_IMAGE_CONTEXT,
+                                  error="autonomy_phone_source_required")
     if cam.cfg.get("active_source", "local") == "phone":
         offline = _phone_offline_result()
         if offline is not None:
@@ -2770,6 +2783,7 @@ def acquire_monitor_image_sync(
             result,
             force_pc_screen=force_pc_screen,
             phone_screen_after=phone_screen_requested_at,
+            **({"phone_only": True} if reason == "autonomy_wake" else {}),
         )
 
     jpg, camera_jpg = cam.get_capture_jpegs(force_pc_screen=force_pc_screen)

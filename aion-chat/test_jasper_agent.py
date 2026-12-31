@@ -414,3 +414,20 @@ class NativeMomentActivityTest(unittest.IsolatedAsyncioTestCase):
             await native.activity_chat([{"role":"user","content":"text"}],moments=True)
             self.assertNotIn("images",call.await_args.kwargs)
             self.assertNotIn("moment_images",call.await_args.kwargs)
+
+
+class NativeWakeMonitorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_current_phone_wake_attachment(self):
+        import jasper_agent_client as native
+        cfg=types.ModuleType("config");cfg.SETTINGS={native.HOME_ROUTE_KEY:True}
+        capture={"role":"user","content":"fixture","_context":"autonomy_wake_monitor","attachments":["/screenshots/monitor_autonomy_wake_1798719209123456789.jpg"]}
+        image={"mimeType":"image/jpeg","data":"fixture"}
+        with patch.dict(sys.modules,{"config":cfg}),patch.object(native,"_inline_image",return_value=image),patch.object(native,"request",AsyncMock(return_value={"ok":True,"text":"ok"})) as call:
+            self.assertEqual(await native.activity_chat([capture],wake_monitor=True),("ok",[]))
+            self.assertTrue(call.await_args.kwargs["wake_images"])
+            self.assertEqual(call.await_args.kwargs["images"],[image])
+            for msg,flag in [(capture,False),(dict(capture,_context="history"),True),(dict(capture,attachments=["/screenshots/monitor_sentinel_patrol_1.jpg"]),True),(dict(capture,attachments=["/uploads/picture.jpg"]),True),(dict(capture,attachments=capture["attachments"]*2),True)]:
+                with self.assertRaises(native.NativeUnavailable):await native.activity_chat([msg],wake_monitor=flag)
+            self.assertEqual(call.await_count,1)
+            await native.activity_chat([{"role":"user","content":"text"}],wake_monitor=True)
+            self.assertNotIn("wake_images",call.await_args.kwargs)
