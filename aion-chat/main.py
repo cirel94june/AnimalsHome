@@ -32,7 +32,7 @@ from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR
 import memory_hub_bridge
 import memory_hub_jobs
 from request_limits import BodySizeLimitMiddleware
-from database import init_db, get_db
+from database import init_db
 from active_window_state import restore_active_windows
 from ws import manager
 from security_access import SecurityAccessMiddleware, SecurityAccessService
@@ -100,10 +100,8 @@ from lounge_context_bridge import get_bridge_token
 from routes.security_access import create_security_access_router
 from routes.security_access_report import create_security_access_report_router
 from activity import pc_tracker, pc_display_tracker
-from memory import auto_digest, close_embedding_client
+from memory import close_embedding_client
 from memory_compression import migrate_legacy_daily_capsules
-from memory_compression_scheduler import auto_calendar_compression_loop
-from chatroom import _connor_1v1_auto_digest_loop
 from fund import fund_scheduler
 from music_station import init_music_station
 from autonomy import idle_autonomy_mgr
@@ -116,47 +114,6 @@ from wechat_mode_dispatcher import wechat_mode_dispatcher
 
 
 security_access_service = SecurityAccessService(DATA_DIR / "security_access")
-
-
-# ── 自动记忆总结定时任务 ──────────────────────────
-async def _auto_digest_loop():
-    """每 30 分钟检查一次，若用户已 30 分钟未发消息（Aion 私聊+群聊）则自动总结"""
-    import aiosqlite, time as _time
-    while True:
-        await asyncio.sleep(30 * 60)  # 30 分钟
-        try:
-            # 检查最后一条用户消息的时间（Aion 私聊 + 群聊取最新的）
-            latest_ts = 0
-            async with get_db() as db:
-                db.row_factory = aiosqlite.Row
-                cur = await db.execute(
-                    "SELECT created_at FROM messages WHERE role='user' ORDER BY created_at DESC LIMIT 1"
-                )
-                row = await cur.fetchone()
-                if row:
-                    latest_ts = max(latest_ts, row["created_at"])
-                cur = await db.execute(
-                    "SELECT m.created_at FROM chatroom_messages m "
-                    "JOIN chatroom_rooms r ON r.id = m.room_id "
-                    "WHERE m.sender='user' AND r.type='group' "
-                    "ORDER BY m.created_at DESC LIMIT 1"
-                )
-                row = await cur.fetchone()
-                if row:
-                    latest_ts = max(latest_ts, row["created_at"])
-            if latest_ts == 0:
-                continue
-            elapsed = _time.time() - latest_ts
-            if elapsed < 30 * 60:
-                print(f"[auto_digest] 用户 {elapsed/60:.0f} 分钟前仍在对话，跳过")
-                continue
-            print(f"[auto_digest] 用户已 {elapsed/60:.0f} 分钟未对话，开始自动总结")
-            result = await auto_digest()
-            print(f"[auto_digest] {result.get('message', '')}")
-        except asyncio.CancelledError:
-            break
-        except Exception as e:
-            print(f"[auto_digest] ❌ 异常: {e}")
 
 
 @asynccontextmanager
@@ -227,10 +184,7 @@ async def lifespan(app: FastAPI):
     # 基金监控定时任务
     fund_scheduler.set_event_loop(loop)
     fund_scheduler.start()
-    # 自动记忆总结定时任务
-    digest_task = asyncio.create_task(_auto_digest_loop())
-    cr_digest_task = asyncio.create_task(_connor_1v1_auto_digest_loop())
-    compression_task = asyncio.create_task(auto_calendar_compression_loop())
+    # 定期记忆整理由 Hub 负责；保留原文投递和手动入口。
     persona_evolution_task = asyncio.create_task(main_ai_persona_evolution_loop())
     connor_persona_evolution_task = asyncio.create_task(connor_persona_evolution_loop())
     from persona_evolution import seat_persona_evolution_loop
@@ -240,7 +194,7 @@ async def lifespan(app: FastAPI):
     import moments_hub_sync
     moments_hub_task = asyncio.create_task(moments_hub_sync.sync_loop())  # 新朋友圈和评论送进 Hub
     import daily_diary
-    seat_diary_task = asyncio.create_task(daily_diary.daily_diary_loop())  # 全家统一日记调度
+    daily_diary_task = asyncio.create_task(daily_diary.daily_diary_loop())  # 全家统一日记调度
     import patrol_control
     patrol_resume_task = asyncio.create_task(patrol_control.resume_loop())  # AI 说「巡逻停 3 小时」到点自动恢复
     import garden_wake
@@ -270,11 +224,11 @@ async def lifespan(app: FastAPI):
         memory_hub_outbox_task.cancel()
         memory_hub_jobs_task.cancel()
         moments_hub_task.cancel()
-        seat_diary_task.cancel()
+        daily_diary_task.cancel()
         seat_persona_evolution_task.cancel()
         patrol_resume_task.cancel()
         garden_wake_task.cancel()
-        await asyncio.gather(memory_hub_outbox_task, memory_hub_jobs_task, moments_hub_task, seat_diary_task,
+        await asyncio.gather(memory_hub_outbox_task, memory_hub_jobs_task, moments_hub_task, daily_diary_task,
                              seat_persona_evolution_task, patrol_resume_task, garden_wake_task, return_exceptions=True)
         await post_sentinel.stop()
         try:
@@ -291,12 +245,8 @@ async def lifespan(app: FastAPI):
             await board_patrol_mgr.stop()
             connor_persona_evolution_task.cancel()
             persona_evolution_task.cancel()
-            cr_digest_task.cancel()
-            digest_task.cancel()
-            compression_task.cancel()
             await asyncio.gather(
                 connor_persona_evolution_task, persona_evolution_task,
-                cr_digest_task, digest_task, compression_task,
                 return_exceptions=True,
             )
             fund_scheduler.stop()

@@ -172,11 +172,12 @@ def test_before_four_am_still_counts_as_yesterday():
     assert hub_day.day_for(at(2026, 11, 6, 23, 30)) == "2026-11-06"
 
 
-def test_all_three_diaries_put_it_in_their_prompts():
+def test_unified_diary_uses_hub_for_each_actor():
     root = Path(__file__).parent
-    for name, actor in (("memory.py", '"aion"'), ("chatroom.py", '"connor"'), ("seat_diary.py", "seat")):
-        source = (root / name).read_text(encoding="utf-8")
-        assert f"day_text({actor}, user_name)" in source, name
+    source = (root / "daily_diary.py").read_text(encoding="utf-8")
+    assert "_materials(actor,now,user_name,start)" in source
+    assert "format_day(_hub_window(data,start,now),date,user_name)" in source
+    assert "{hub}" in source
 
 
 def test_fiction_memory_is_marked_as_made_up():

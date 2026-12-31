@@ -27,12 +27,14 @@ class ClockTextTests(unittest.TestCase):
 
     def test_every_prompt_uses_it(self):
         for name in ("context_builder.py", "routes/chat.py", "schedule.py", "seat_chat.py", "memory.py",
-                     "chatroom.py", "gift.py", "seat_diary.py"):
+                     "chatroom.py", "gift.py"):
             source = (ROOT / name).read_text(encoding="utf-8")
             self.assertIn("from clock_text import now_text", source, name)
             self.assertNotIn('strftime("%Y年%m月%d日  %H:%M:%S")', source, name)
-        # 座位日记原来连当前时间都没有
-        self.assertIn('f"当前时间：{now_text()}', (ROOT / "seat_diary.py").read_text(encoding="utf-8"))
+        # 统一日记明确按北京时间提供日期与时分。
+        diary = (ROOT / "daily_diary.py").read_text(encoding="utf-8")
+        self.assertIn('北京时间 {day} {datetime.fromtimestamp(now,TZ):%H:%M}', diary)
+        self.assertIn('TZ = ZoneInfo("Asia/Shanghai")', diary)
 
 
 if __name__ == "__main__":
