@@ -105,10 +105,13 @@ class LocalAgent:
                 self.active=True
             if not self.active:
                 raise Refused("agent_disabled")
-            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity","tg_shared"),
+            turn=self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity","tg_shared"),
                 **({"memory_callback":memory_callback} if wants_memory else {}),
                 **({"model_choice":model_choice} if model_choice is not None else {}),
                 **({"images":data["images"]} if "images" in data else {}))
+            # TG has a short HTTP deadline; cancel native work with enough
+            # time for SessionController to close the child and return.
+            return await asyncio.wait_for(turn,85) if op=="tg_shared" else await turn
         raise Refused("invalid_request")
 
     async def handle(self, reader, writer):

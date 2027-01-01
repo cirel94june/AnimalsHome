@@ -264,3 +264,22 @@ class TGSharedTest(unittest.IsolatedAsyncioTestCase):
             await self.b.turn(shared,"img","group",contextual=True,model_choice="native-test",images=[{"mimeType":"image/jpeg","data":"bad"}])
         with self.assertRaises(Refused):
             await self.b.turn(Identity("connor","tg_shared","tg",False,None,True),"bad","group",contextual=True,model_choice="native-test")
+
+class TGSharedDispatch(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_turn_timeout_and_no_owner_callback(self):
+        from local_agent import LocalAgent
+        from unittest.mock import AsyncMock,patch
+        class Controller:
+            def _auth(self,i):assert i.scope=="tg_shared" and i.owner_verified is False
+            async def turn(self,*args,**kwargs):
+                assert kwargs["model_choice"]=="native-test" and "memory_callback" not in kwargs
+                return {"text":"reply","stopReason":"end_turn"}
+        a=LocalAgent(Controller())
+        req={"op":"tg_shared","actor":"jasper","scope":"tg_shared","origin":"tg","owner_verified":False,"request_id":"id","text":"group","selected_mode":True,"model_choice":"native-test"}
+        calls=[]
+        async def wait_for(coro,timeout):
+            calls.append(timeout);return await coro
+        with patch("local_agent.asyncio.wait_for",wait_for):
+            assert (await a.dispatch(req))["text"]=="reply"
+        assert calls==[85]
+        with self.assertRaises(Refused):await a.dispatch({**req,"memory_tools":True})
