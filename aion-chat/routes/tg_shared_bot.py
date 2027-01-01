@@ -212,8 +212,9 @@ async def execute(request:Request):
     _check_scope(data)
     has_images=isinstance(data["messages"],list) and any(isinstance(row,dict) and isinstance(row.get("content"),list) for row in data["messages"])
     if len(raw)>MAX_BODY and not has_images:raise HTTPException(400,"invalid_payload")
-    if has_images and data["sender_id"]!=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID",""):
-        raise HTTPException(403,"owner_image_required")
+    # Scope attestation above authorizes current group photos just like group text.
+    # Private photos still require the paired owner; historic/path/URL inputs
+    # remain rejected by the existing image validators and per-call byte cap.
     group=data["chat_kind"] in GROUP_KINDS
     def scope_enabled():
         return library.group_settings(actor)[data["chat_kind"]]["enabled"] if group else private_enabled(actor)
