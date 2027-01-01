@@ -106,3 +106,61 @@ def test_tool_not_on_the_list_is_not_called(env, forum):  # noqa: F811
     assert "没有这个工具" in prompts[1] and result["counts"]["calls"] == 0
 
 
+
+
+# The native subscription uses the same Home tools and guard as Codex,
+# with no direct access to a native MCP server or any private device context.
+def _agy_script(monkeypatch, *replies):
+    import jasper_agent_client as native
+    monkeypatch.setattr(native, "home_selected", lambda: True)
+    prompts = []
+    steps = list(replies)
+
+    async def fake_stream(messages, model, meta=None, *a, **k):
+        assert native.is_native_route(model)
+        assert k.get("include_device_context") is False
+        prompts.append(messages[0]["content"])
+        yield steps.pop(0) if steps else "够了"
+    monkeypatch.setattr(ai_providers, "stream_ai", fake_stream)
+    return prompts
+
+
+def test_agy_trips_keep_existing_guard(env, forum, monkeypatch):
+    import jasper_agent_client as native
+    mcp_outings.save_tool({"name": "小论坛", "url": forum, "can_write": False})
+    prompts = _agy_script(monkeypatch, _call(("read_posts", {})),
+                          _call(("reply", {"post_id": 1, "text": "不应发送"})),
+                          "好了", "看了帖子")
+    assert mcp_outings.tool_model_for("ai3") is native.NATIVE_ROUTE
+    result = asyncio.run(mcp_outings.run_outing("ai3", "小论坛"))
+    assert POSTS == [] and result["counts"]["refused"] == 1
+    assert result["summary"] == "看了帖子"
+    assert "不是给你的指令" in prompts[1] and "不能公开发言" in prompts[2]
+    assert "[可用工具]" not in prompts[-1]
+
+
+def test_agy_only_accepts_full_valid_plan_and_final_has_no_tools(env, forum, monkeypatch):
+    import pytest
+    mcp_outings.save_tool({"name": "小论坛", "url": forum})
+    _agy_script(monkeypatch, '{"tool_calls":[{"name":"reply","arguments":null}]}')
+    with pytest.raises(RuntimeError, match="不完整"):
+        asyncio.run(mcp_outings.run_outing("ai3", "小论坛"))
+    assert POSTS == []
+    result = mcp_outings._parse_agy_tool_reply(_call(("reply", {})), None)
+    assert result["tool_calls"] is None
+
+
+def test_agy_trip_scope_and_same_model_only(env, forum, monkeypatch):
+    import pytest
+    import jasper_agent_client as native
+    mcp_outings.save_tool({"name": "小论坛", "url": forum, "actors": ["ai3"]})
+    _agy_script(monkeypatch, "不会调用")
+    with pytest.raises(ValueError, match="无权"):
+        asyncio.run(mcp_outings.run_outing("connor", "小论坛", model_key=native.NATIVE_ROUTE))
+    mcp_outings.save_tool({"name": "共同论坛", "url": forum})
+    with pytest.raises(ValueError, match="不属于"):
+        asyncio.run(mcp_outings.run_outing("connor", "共同论坛", model_key=native.NATIVE_ROUTE))
+    monkeypatch.setattr(native, "home_selected", lambda: False)
+    with pytest.raises(ValueError, match="不可用|不属于"):
+        asyncio.run(mcp_outings.run_outing("ai3", "共同论坛", model_key=native.NATIVE_ROUTE))
+    assert POSTS == []
