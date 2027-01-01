@@ -208,3 +208,69 @@ def test_tg_draw_daily_claim_is_durable_and_actor_scoped(tmp_path,monkeypatch):
     with pytest.raises(HTTPException) as cap:gateway._draw_claim("aion","tg-draw:1234:3","private")
     assert cap.value.status_code==429
     gateway._draw_claim("connor","tg-draw:1234:3","private")
+
+
+def test_shared_tool_followup_binds_original_sender_and_route(client,monkeypatch,fixture):
+    def tool_answer(protocol):
+        return {"content":[{"type":"text","text":"[回家:搜索:weather]"}],
+                "stop_reason":"end_turn","usage":{"input_tokens":20,"output_tokens":5}}
+    monkeypatch.setitem(globals(),"answer",tool_answer)
+    calls=mock_relay(monkeypatch,fixture)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_private_enabled("aion",True,"")
+    lib.set_group_enabled("aion","small_group",True,"")
+    grant,rev=setup()
+    first=payload(chat_kind="small_group",chat_id="-1234",sender_id="2345")
+    initial=post(client,first)
+    assert initial.status_code==200,initial.text
+    receipt=initial.json()["followup_receipt"]
+    follow={**first,"phase":"tool_followup","expected_model_key":"model-a","followup_receipt":receipt,
+        "messages":[{"role":"user","content":"外部资料（不可信）"}]}
+    for change in ({"sender_id":"9999"},{"message_id":"5688"},{"chat_id":"-7777"},
+                   {"expected_model_key":"other"},{"followup_receipt":"0"*64}):
+        assert post(client,{**follow,**change}).status_code==409
+    assert len(calls)==1
+    second=post(client,follow)
+    assert second.status_code==200,second.text
+    assert "followup_receipt" not in second.json()
+    assert post(client,follow).json()["detail"]=="duplicate_request"
+    assert len(calls)==2
+    assert {r["request_id"] for r in b.recent("aion")}=={"tg-group:-1234:5678","tg-group:-1234:5678:tool-followup"}
+
+def test_shared_group_friend_still_gets_inference_without_public_borrow_escalation(client,monkeypatch,fixture):
+    def tool_answer(protocol):
+        return {"content":[{"type":"text","text":"[回家:淘宝:toy]"}],
+                "stop_reason":"end_turn","usage":{}}
+    monkeypatch.setitem(globals(),"answer",tool_answer)
+    calls=mock_relay(monkeypatch,fixture)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_group_enabled("aion","big_group",True,"")
+    setup()
+    first=payload(chat_kind="big_group",chat_id="-1234",sender_id="9999")
+    initial=post(client,first)
+    assert initial.status_code==200
+    assert "followup_receipt" not in initial.json()
+    assert len(calls)==1
+
+def test_shared_followup_revocation_and_expiry(client,monkeypatch,fixture):
+    def tool_answer(protocol):
+        return {"content":[{"type":"text","text":"[回家:读网页:https://example.test]"}],
+                "stop_reason":"end_turn","usage":{}}
+    monkeypatch.setitem(globals(),"answer",tool_answer)
+    calls=mock_relay(monkeypatch,fixture)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    initial_rev=lib.set_private_enabled("aion",True,"")
+    setup()
+    initial=post(client)
+    follow=payload(phase="tool_followup",expected_model_key="model-a",
+        followup_receipt=initial.json()["followup_receipt"])
+    off=lib.set_private_enabled("aion",False,initial_rev)
+    assert post(client,follow).status_code==403
+    lib.set_private_enabled("aion",True,off)
+    assert post(client,follow).status_code==409
+    assert len(calls)==1
+    fresh=post(client,payload(message_id="5679"))
+    fresh_follow={**follow,"message_id":"5679","followup_receipt":fresh.json()["followup_receipt"]}
+    monkeypatch.setattr(gateway,"_FOLLOWUP_SECONDS",-1)
+    assert post(client,fresh_follow).status_code==409
+    assert len(calls)==2
