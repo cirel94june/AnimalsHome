@@ -78,6 +78,7 @@
     const currentArea=$("current-model"),area=$("models"),other=$("other-models");
     currentArea.replaceChildren();area.replaceChildren();
     if(!state){other.open=false;return;}
+    if(actor==="ai3"&&!state.models.some(m=>m.subscription==="AGY"))currentArea.append(el("p","需要共享 AGY？请先在模型线路的内置订阅模型目录为狗蛋选择具体 AGY 模型，再刷新此页。","muted"));
     const selectedKey=state.policy&&state.policy.model_key;
     const current=state.models.find(m=>m.model_key===selectedKey);
     if(current)currentArea.append(modelCard(current,true));
@@ -165,7 +166,7 @@
     advanced.append(el("p","只用于异常消耗兜底。换粮沿用已保存的设置，首次选择为高位保护。","muted"),fields,
       el("p","达到限制时会停止新请求；失败和取消也计次数。输入字节限制不是 Token 数，实际费用取决于供应商。","muted"));
     area.append(advanced);
-    const sdkHint=el("p","Codex 仅限制次数、输入大小和运行时间；不承诺输出 Token 硬上限或固定费用。","muted");
+    const sdkHint=el("p","内置订阅仅限制次数、输入大小和运行时间；不承诺输出 Token 硬上限或固定费用。","muted");
     advanced.append(sdkHint);
     function adjustKind(){
       const m=rows[Number(select.value)-1], sdk=m?.kind==="sdk";
