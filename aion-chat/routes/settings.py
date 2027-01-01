@@ -27,6 +27,90 @@ router = APIRouter()
 
 RELAY_MODEL_PROVIDERS = {"aipro", "custom_openai"}
 
+# Reserved write-only marker. It conveys presence, never characters of a credential.
+STORED_SECRET = "__AH_STORED_SECRET__"
+_SECRET_FIELDS = (
+    "asr_api_key", "elevenlabs_tts_key", "gemini_key", "siliconflow_key",
+    "minimax_tts_key", "gemini_free_key", "aipro_key", "tavily_api_key",
+    "netease_music_u", "sentinel_api_key", "embedding_api_key",
+    "image_gen_api_key", "luckin_mcp_token",
+)
+
+
+def _secret_marker(value):
+    return STORED_SECRET if value else ""
+
+
+def _restore_secret(value, saved):
+    if value != STORED_SECRET:
+        return value
+    if not saved or saved == STORED_SECRET:
+        raise HTTPException(409, "已保存的 Key 不存在或已改变，请刷新设置")
+    return saved
+
+
+def _public_routes(routes):
+    return [{**route, "api_key": _secret_marker(route.get("api_key"))}
+            for route in normalize_custom_model_routes(routes)]
+
+
+def _public_image_profiles():
+    from image_profiles import profiles_from
+    return {name: {**profile, "api_key": _secret_marker(profile.get("api_key"))}
+            for name, profile in profiles_from(SETTINGS).items()}
+
+
+def _same_saved_url(a, b):
+    return str(a or "").strip().rstrip("/") == str(b or "").strip().rstrip("/")
+
+
+def _restore_route_keys(routes):
+    saved = {r["id"]: r for r in normalize_custom_model_routes(SETTINGS.get("custom_model_routes"))}
+    restored, retained = [], set()
+    ids = [item.get("id") for item in routes if isinstance(item, dict)]
+    for item in routes:
+        if not isinstance(item, dict) or item.get("api_key") != STORED_SECRET:
+            restored.append(item)
+            continue
+        route = saved.get(item.get("id"))
+        if not route or item["id"] in retained or ids.count(item["id"]) != 1:
+            raise HTTPException(409, "保留旧 Key 时分组必须与已保存分组一一对应，请刷新")
+        retained.add(item["id"])
+        if not _same_saved_url(item.get("base_url"), route.get("base_url")):
+            # Migration is explicitly confirmed by the owner in the existing UI.
+            # Never send a retained credential to plaintext or a URL with userinfo/query.
+            try:
+                target = urlsplit(str(item.get("base_url") or "").strip())
+                valid = (target.scheme == "https" and target.hostname and
+                         target.username is None and target.password is None and
+                         not target.query and not target.fragment and target.port in (None, 443))
+            except ValueError:
+                valid = False
+            if not valid:
+                raise HTTPException(400, "保留旧 Key 换地址仅支持同一供应商的 HTTPS 地址（无账号、查询参数或片段）")
+        restored.append({**item, "api_key": _restore_secret(STORED_SECRET, route.get("api_key"))})
+    return restored
+
+
+def _restore_settings_secrets(body):
+    changes = {}
+    for name in _SECRET_FIELDS:
+        # The active image profile supplies the legacy fields when both are sent.
+        if name == "image_gen_api_key" and body.image_gen_profiles is not None:
+            continue
+        if getattr(body, name) == STORED_SECRET:
+            changes[name] = _restore_secret(STORED_SECRET, SETTINGS.get(name))
+    if body.image_gen_profiles is not None:
+        from image_profiles import profiles_from
+        saved = profiles_from(SETTINGS)
+        changes["image_gen_profiles"] = {
+            name: {**profile, "api_key": _restore_secret(profile.get("api_key"), (saved.get(name) or {}).get("api_key"))}
+            if isinstance(profile, dict) and profile.get("api_key") == STORED_SECRET else profile
+            for name, profile in body.image_gen_profiles.items()
+        }
+    return body.model_copy(update=changes) if changes else body
+
+
 # ── 模型列表 ──────────────────────────────────────
 def _model_route_host(cfg: dict) -> str:
     """Only expose the supplier hostname of ordinary shared model groups."""
@@ -99,14 +183,29 @@ async def list_models(include_unlisted: bool = False):
 class RouteModelsQuery(BaseModel):
     base_url: str = ""
     api_key: str = ""
+    route_id: str = ""
+    saved_key_field: str = ""
 
 
 @router.post("/api/custom-routes/models")
 async def fetch_route_models(body: RouteModelsQuery):
     """问中转站有哪些模型，给设置页勾选用。只读，不保存；安全限制见 relay_models。"""
+    key = body.api_key
+    if key == STORED_SECRET:
+        if body.route_id and not body.saved_key_field:
+            route = next((r for r in normalize_custom_model_routes(SETTINGS.get("custom_model_routes"))
+                          if r["id"] == body.route_id), None)
+            saved_base, saved_key = (route or {}).get("base_url"), (route or {}).get("api_key")
+        elif body.saved_key_field == "sentinel" and not body.route_id:
+            saved_base, saved_key = SETTINGS.get("sentinel_base_url"), SETTINGS.get("sentinel_api_key")
+        else:
+            raise HTTPException(400, "请刷新设置后从已保存线路拉取")
+        if not _same_saved_url(body.base_url, saved_base):
+            raise HTTPException(409, "地址已修改，请先确认并保存新地址，再拉取模型")
+        key = _restore_secret(key, saved_key)
     try:
-        models = await relay_models.fetch(body.base_url, body.api_key)
-        return {"models": models, "catalog": relay_models.catalog_state(body.base_url, body.api_key)}
+        models = await relay_models.fetch(body.base_url, key)
+        return {"models": models, "catalog": relay_models.catalog_state(body.base_url, key)}
     except relay_models.RelayModelsError as error:
         raise HTTPException(400, str(error))
 
@@ -165,7 +264,18 @@ async def fetch_image_models(request: Request):
         if body.provider == 'gemini':
             if base.endswith('/chat/completions'): base = base[:-len('/chat/completions')]
             if base.endswith('/v1'): base = base[:-3]
+    elif key == STORED_SECRET:
+        from image_profiles import profiles_from
+        saved = profiles_from(SETTINGS)[body.provider]
+        if not _same_saved_url(base, saved.get("base_url")):
+            raise HTTPException(409, "图片线路地址已修改，请先保存新地址再拉取模型")
+        key = _restore_secret(key, saved.get("api_key"))
     elif body.provider == 'gemini' and not key:
+        # A fallback credential is not for arbitrary unsaved destinations.
+        from image_profiles import profiles_from
+        saved_base = profiles_from(SETTINGS)['gemini'].get('base_url')
+        if base and not _same_saved_url(base, saved_base):
+            raise HTTPException(409, "请先保存图片线路或填写该站点自己的 Key")
         key = get_key('gemini')
     try: ids = await relay_models.fetch(base,key,protocol=body.provider)
     except relay_models.RelayModelsError as error: raise HTTPException(400,str(error)) from None
@@ -289,6 +399,8 @@ async def add_model_to_route(route_id: str, body: RouteAddModel):
 @router.post("/api/custom-routes")
 async def create_route(body: RouteCreate):
     """在名片里新加一个中转站：地址、Key、选好的一个模型一起存进设置。"""
+    if body.api_key.strip() == STORED_SECRET:
+        raise HTTPException(400, "新建线路请输入自己的 Key")
     import uuid
     model = _clean_model_id(body.model)
     try:
@@ -438,22 +550,21 @@ async def update_home_layout(body: HomeLayoutUpdate):
     return {"ok": True, "layout": layout}
 
 @router.get("/api/settings")
-async def get_settings():
-    def mask(k):
-        if not k or len(k) < 8:
-            return k
-        return k[:4] + "*" * (len(k) - 8) + k[-4:]
+async def get_settings(response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
+    mask = _secret_marker
     try:
         from chatroom import get_chatroom_names
         _user_name, minimax_aion_name, minimax_connor_name = get_chatroom_names()
     except Exception:
         minimax_aion_name, minimax_connor_name = "AI", "第二AI"
     return {
-        "gemini_key": SETTINGS.get("gemini_key", ""),
-        **{field: SETTINGS.get(field, "openai" if field == "asr_provider" else "") for field in ASR_FIELDS},
-        "siliconflow_key": SETTINGS.get("siliconflow_key", ""),
-        "minimax_tts_key": SETTINGS.get("minimax_tts_key", ""),
-        "elevenlabs_tts_key": SETTINGS.get("elevenlabs_tts_key", ""),
+        "gemini_key": _secret_marker(SETTINGS.get("gemini_key", "")),
+        **{field: (_secret_marker(SETTINGS.get(field)) if field == "asr_api_key" else SETTINGS.get(field, "openai" if field == "asr_provider" else "")) for field in ASR_FIELDS},
+        "siliconflow_key": _secret_marker(SETTINGS.get("siliconflow_key", "")),
+        "minimax_tts_key": _secret_marker(SETTINGS.get("minimax_tts_key", "")),
+        "elevenlabs_tts_key": _secret_marker(SETTINGS.get("elevenlabs_tts_key", "")),
         "elevenlabs_tts_model": SETTINGS.get("elevenlabs_tts_model", "eleven_v4"),
         "elevenlabs_aion_voice_id": SETTINGS.get("elevenlabs_aion_voice_id", ""),
         "elevenlabs_connor_voice_id": SETTINGS.get("elevenlabs_connor_voice_id", ""),
@@ -462,31 +573,31 @@ async def get_settings():
         "minimax_connor_voice_id": SETTINGS.get("minimax_connor_voice_id", ""),
         "minimax_aion_name": minimax_aion_name,
         "minimax_connor_name": minimax_connor_name,
-        "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
-        "aipro_key": SETTINGS.get("aipro_key", ""),
-        "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
-        "netease_music_u": SETTINGS.get("netease_music_u", ""),
+        "gemini_free_key": _secret_marker(SETTINGS.get("gemini_free_key", "")),
+        "aipro_key": _secret_marker(SETTINGS.get("aipro_key", "")),
+        "tavily_api_key": _secret_marker(SETTINGS.get("tavily_api_key", "")),
+        "netease_music_u": _secret_marker(SETTINGS.get("netease_music_u", "")),
         "sentinel_route": normalize_sentinel_route(SETTINGS.get("sentinel_route")),
         "sentinel_base_url": SETTINGS.get("sentinel_base_url", ""),
-        "sentinel_api_key": SETTINGS.get("sentinel_api_key", ""),
+        "sentinel_api_key": _secret_marker(SETTINGS.get("sentinel_api_key", "")),
         "sentinel_model": SETTINGS.get("sentinel_model", ""),
         "sentinel_codex_model": normalize_sentinel_codex_model(SETTINGS.get("sentinel_codex_model")),
         "sentinel_backup_model": SETTINGS.get("sentinel_backup_model", ""),
         "default_model": default_model_key(),
         "embedding_base_url": SETTINGS.get("embedding_base_url", ""),
-        "embedding_api_key": SETTINGS.get("embedding_api_key", ""),
+        "embedding_api_key": _secret_marker(SETTINGS.get("embedding_api_key", "")),
         "embedding_model": SETTINGS.get("embedding_model", ""),
         "image_gen_provider": SETTINGS.get("image_gen_provider", ""),
         "image_gen_base_url": SETTINGS.get("image_gen_base_url", ""),
-        "image_gen_api_key": SETTINGS.get("image_gen_api_key", ""),
+        "image_gen_api_key": _secret_marker(SETTINGS.get("image_gen_api_key", "")),
         "image_gen_model": SETTINGS.get("image_gen_model", ""),
-        "image_gen_profiles": __import__('image_profiles').profiles_from(SETTINGS),
+        "image_gen_profiles": _public_image_profiles(),
         "luckin_mcp_enabled": SETTINGS.get("luckin_mcp_enabled", False),
-        "luckin_mcp_token": SETTINGS.get("luckin_mcp_token", ""),
+        "luckin_mcp_token": _secret_marker(SETTINGS.get("luckin_mcp_token", "")),
         "luckin_default_longitude": SETTINGS.get("luckin_default_longitude", ""),
         "luckin_default_latitude": SETTINGS.get("luckin_default_latitude", ""),
         "luckin_default_shop_keyword": SETTINGS.get("luckin_default_shop_keyword", ""),
-        "custom_model_routes": normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
+        "custom_model_routes": _public_routes(SETTINGS.get("custom_model_routes")),
         "custom_routes_rev": routes_rev(),
         "model_transport_modes": normalize_model_transport_modes(SETTINGS.get("model_transport_modes")),
         "gemini_key_masked": mask(SETTINGS.get("gemini_key", "")),
@@ -502,6 +613,7 @@ async def get_settings():
 
 @router.put("/api/settings")
 async def update_settings(body: SettingsUpdate):
+    body = _restore_settings_secrets(body)
     if body.default_model is not None:
         chosen = body.default_model.strip()
         # 在改任何设置之前校验：不通过就整次不写（内存里也不动）
@@ -514,7 +626,7 @@ async def update_settings(body: SettingsUpdate):
     if body.custom_model_routes is not None:
         # 每位 AI 自己的线路另存（seat_model_routes），这里不接收、也不会被覆盖
         new_routes = [
-            r for r in normalize_custom_model_routes(body.custom_model_routes)
+            r for r in normalize_custom_model_routes(_restore_route_keys(body.custom_model_routes))
             if not str(r.get("id") or "").startswith(SEAT_ROUTE_PREFIX)
         ]
         clash = route_model_keys(new_routes) & route_model_keys(SETTINGS.get(SEAT_ROUTES_KEY))
