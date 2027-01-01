@@ -274,3 +274,4 @@ async def connect_native(event, workspace: Path):
         cwd=workspace,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,limit=2*1024*1024)
     return NativeAgent(proc,event,timeout=180)
+
