@@ -48,9 +48,9 @@ class LocalAgent:
             if op not in ("chat","activity") or data.get("origin")!="home":
                 raise Refused("invalid_request")
             fields.add("selected_mode")
-        if op=="activity" and (not selected or data.get("scope") not in ("home_activity","home_moments","home_wake")):
+        if op=="activity" and (not selected or data.get("scope") not in ("home_activity","home_moments","home_wake","home_visual")):
             raise Refused("invalid_request")
-        if data.get("scope") in ("home_activity","home_moments","home_wake") and op!="activity":
+        if data.get("scope") in ("home_activity","home_moments","home_wake","home_visual") and op!="activity":
             raise Refused("invalid_request")
         wants_memory = data.get("memory_tools") is True
         if wants_memory:
@@ -63,11 +63,11 @@ class LocalAgent:
             if not selected or op not in ("chat","activity") or not valid_model_id(model_choice):
                 raise Refused("invalid_request")
             fields.add("model_choice")
-        if data.get("scope") in ("home_moments","home_wake") and (data.get("owner_verified") is not False or "images" not in data):
+        if data.get("scope") in ("home_moments","home_wake","home_visual") and (data.get("owner_verified") is not False or "images" not in data):
             raise Refused("invalid_native_images")
         if "images" in data:
             chat_images = op=="chat" and data.get("owner_verified") is True and data.get("scope") in ("private","home_family")
-            activity_images = op=="activity" and data.get("owner_verified") is False and data.get("scope") in ("home_moments","home_wake")
+            activity_images = op=="activity" and data.get("owner_verified") is False and data.get("scope") in ("home_moments","home_wake","home_visual")
             if not selected or data.get("origin")!="home" or not (chat_images or activity_images):
                 raise Refused("invalid_native_images")
             fields.add("images")
