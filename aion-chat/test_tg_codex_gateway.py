@@ -144,3 +144,23 @@ def test_codex_group_uses_same_subscription_with_separate_scope(wired,monkeypatc
     assert budget_mod.recent("connor")[0]["request_id"]=="tg-group:-9876:5678"
     assert post(c,data).json()["detail"]=="duplicate_request"
     assert post(c).json()["detail"]=="private_disabled"
+
+
+def test_codex_current_group_friend_image_through_authenticated_shared_route(wired,monkeypatch):
+    c,io,marker=wired
+    select(c)
+    monkeypatch.setenv("AIONSHOME_TG_CODEX_ENABLE","1")
+    assert action(c,"big_group_toggle",enabled=True,revision="").status_code==200
+    observed=[]
+    def images(photos,wire,limit):
+        observed.extend(photos)
+        return ("data:image/jpeg;base64,ZmFrZQ==",)
+    monkeypatch.setattr(gateway,"_image_urls",images)
+    data=payload(chat_kind="big_group",chat_id="-9876",sender_id="4567",
+        messages=[{"role":"user","content":[{"type":"text","text":"picture"},
+            {"type":"_bot_image","media_type":"image/jpeg","data":"ZmFrZQ=="}]}])
+    r=post(c,data)
+    assert r.status_code==200,r.text
+    assert observed==[("image/jpeg","ZmFrZQ==")]
+    assert budget_mod.recent("connor")[0]["status"]=="completed"
+    assert post(c,{**data,"message_id":"5680","chat_kind":"private","chat_id":"4567"}).status_code==403
