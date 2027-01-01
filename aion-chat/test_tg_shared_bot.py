@@ -274,3 +274,33 @@ def test_shared_followup_revocation_and_expiry(client,monkeypatch,fixture):
     monkeypatch.setattr(gateway,"_FOLLOWUP_SECONDS",-1)
     assert post(client,fresh_follow).status_code==409
     assert len(calls)==2
+
+
+def test_authenticated_group_friend_photo_uses_selected_vision_relay(client,monkeypatch,fixture):
+    import io,base64
+    from PIL import Image
+    calls=[]
+    async def address(url,*,public_only):return "8.8.8.8"
+    async def handler(req):
+        calls.append(json.loads(req.content))
+        assert calls[-1]["model"]=="[ais]fixture"
+        return httpx.Response(200,stream=Raw(json.dumps(answer("anthropic")).encode()))
+    monkeypatch.setattr(e.relay_models,"_pick_address",address)
+    monkeypatch.setattr(e,"_client",lambda:httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_group_enabled("aion","big_group",True,"")
+    from test_tg_shared_library import give
+    grant=give("aion","model-a")
+    b.set_policy("aion","model-a",grant,"",hourly=2,daily=3,input_bytes=65536,output_tokens=200)
+    image=io.BytesIO();Image.new("RGB",(32,32),"orange").save(image,format="JPEG")
+    blocks=[{"type":"text","text":"what is this?"},{"type":"_bot_image","media_type":"image/jpeg","data":base64.b64encode(image.getvalue()).decode()}]
+    data=payload(chat_kind="big_group",chat_id="-1234",sender_id="9999",
+        messages=[{"role":"user","content":blocks}])
+    first=post(client,data)
+    assert first.status_code==200,first.text
+    assert len(calls)==1
+    assert any(x.get("type")=="image" for x in calls[0]["messages"][-1]["content"])
+    # Incoming photo must be current, never historic. No private friend send.
+    bad=post(client,{**data,"message_id":"5680","messages":[data["messages"][0],{"role":"user","content":"next"}]})
+    assert bad.status_code!=200 and len(calls)==1
+    assert post(client,{**data,"chat_kind":"private","chat_id":"9999","message_id":"5681"}).status_code==403
