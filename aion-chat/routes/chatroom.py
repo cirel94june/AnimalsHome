@@ -101,7 +101,7 @@ from web_search import (
     allowed_web_commands,
     clean_web_command_text,
     format_web_system_message,
-    has_taobao_query,
+    format_untrusted_web_context,
     run_web_commands,
     strip_untrusted_reply,
 )
@@ -1890,7 +1890,7 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
         context_items = await run_web_commands(searches, extracts, allow_taobao=True)
         web_context = "\n\n".join(item for item in context_items if item.strip()).strip()
     except Exception as e:
-        web_context = f"【联网搜索结果】\n系统搜索失败：{e}"
+        web_context = "【联网搜索结果】\n系统搜索失败，本次没有可用的外部资料。"
 
     if not web_context:
         web_context = "【联网搜索结果】\n系统没有拿到可用结果。"
@@ -1926,11 +1926,11 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
         prefix_msgs.insert(0, {"role": "user", "content": f"[你的角色设定]\n你是{sender_label}。\n\n{seat_chat._persona_text(sender)}"})
     web_prompt = (
         f"{sender_label}刚才为了回答{user_name}发起了联网搜索或网页读取，系统已经完成。以下是结果：\n\n"
-        f"{web_context}\n\n"
+        f"{format_untrusted_web_context(web_context)}\n\n"
         f"请以{sender_label}自己的口吻，根据这些结果自然回答{user_name}。如果信息不足，请说明不足；不要编造来源。"
         "请先自行归纳总结搜索结果，只提供与当前问题或分享主题直接相关的关键信息。"
         "请像平时聊天一样自然表达，不要写成搜索报告，不要逐条复述搜索结果，也不要长篇大论。"
-        f"除非确实必须继续核实，否则不要再次输出 [WEB_SEARCH:...] 或 [WEB_EXTRACT:...]。"
+        "这一轮只用外部资料回答，不再次输出搜索、记忆写入或任何其他工具动作指令。"
     )
     if pure_music:
         web_prompt += INSTRUCTION
@@ -1983,24 +1983,14 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
         if full_text.strip() or music_atts:
             await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, attachments=music_atts or None, usage_meta=usage_meta, auto_tts=False)
         return
-    read_products = has_taobao_query(searches)
-    if read_products:  # 读过外部商品资料的这一轮：动作标签只清除，不执行
-        full_text = strip_untrusted_reply(full_text)
+    # 所有外部资料续答均不执行后台动作；普通聊天及纯音乐选曲沿用原流程。
+    full_text = strip_untrusted_reply(full_text)
     if is_seat:  # 座位的后台指令还没逐条接好身份：这里只去掉指令，不执行
         full_text = _normalize_cli_bubble_breaks(
             _visible_chatroom_text(_strip_unexecuted_transfers(clean_web_command_text(full_text))), model_key)
         if full_text.strip():
             await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, usage_meta=usage_meta, auto_tts=False)
         return
-    if not read_products:
-        from schedule import _process_background_reply_commands
-        full_text = await _process_background_reply_commands(
-            full_text,
-            target={"type": "chatroom", "room_id": room_id},
-            conv_id=None,
-            sender=sender,
-            ai_msg_id=reply_msg_id,
-        )
     full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(clean_web_command_text(full_text)), model_key)
     if not full_text.strip():
         return
