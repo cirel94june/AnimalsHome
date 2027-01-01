@@ -68,6 +68,8 @@ td.cheap { color: var(--ib-acc); font-weight: 600; }
   </div>
   <h3 class="sec">价格（每个中转站各填各的）</h3>
   <div id="route-prices"></div>
+  <h3 class="sec">狗蛋 · AGY 订阅（不计 API 费用）</h3>
+  <div class="panel" id="agy-subscription"></div>
   <h3 class="sec">花在哪</h3>
   <div class="panel" id="kinds"></div>
   <h3 class="sec">哪个模型</h3>
@@ -202,6 +204,11 @@ td.cheap { color: var(--ib-acc); font-weight: 600; }
         : (d.total.requests ? '中转站未报告缓存命中；这不等于确认没有缓存。' : '');
       last = d;
       compare();
+      $('agy-subscription').innerHTML = (d.agy_subscription || []).map(function (r) {
+        return '<div class="row"><div class="name">'+esc(r.name)+'</div><div class="num">'+fmt(r.requests)+' 次<small>' +
+        (r.reported ? '读 '+fmt(r.prompt)+' · 写 '+fmt(r.completion)+' · 缓存命中 '+fmt(r.cache_read)+' · 新写 '+fmt(r.cache_write) : '暂无真实用量回执') +
+        (r.reported < r.requests ? '（'+fmt(r.requests-r.reported)+' 次未报告）' : '') + '</small></div></div>';
+      }).join('') || '<div class="empty">这段时间暂无订阅记录</div>';
       $('kinds').innerHTML = rows(d.by_kind);
       $('models').innerHTML = rows(d.by_model, function (r) {
         var users=r.users && r.users.length ? '<small>' + esc(r.users.join('、')) + ' 在用</small>' : '';

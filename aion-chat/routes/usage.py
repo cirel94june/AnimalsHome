@@ -46,6 +46,7 @@ def _all_routes() -> list[dict]:
 @router.get("/api/usage")
 async def usage_data(days: int = 1):
     data = usage_log.summary(days)
+    data["agy_subscription"]=usage_log.native_subscription_summary(days)
     # 每个模型是谁在用（AI 名片里选的「TA 自己的模型」）
     users: dict[str, list[str]] = {}
     try:

@@ -1413,7 +1413,7 @@ class CameraMonitor:
                 camera_jpeg = image_result.camera_jpeg
                 if image_result.jpeg:
                     ts = time.strftime("%Y%m%d_%H%M%S")
-                    filename = f"monitor_{ts}_{time.time_ns()}.jpg"
+                    filename = f"monitor_phone_{ts}_{time.time_ns()}.jpg"
                     save_monitor_screenshot(image_result.jpeg, filename)
             else:
                 # 本地/ESP32 继续等待本轮新鲜的手机屏幕截图后再合成。
@@ -1895,6 +1895,16 @@ class CameraMonitor:
                 parts.append(loc_info)
         except Exception:
             pass
+        import jasper_agent_client as native
+        native_visual = actor=="ai3" and native.home_selected()
+        if native_visual:
+            # Only current phone patrol frames; never send its PC-composite.
+            if screenshot_filename.startswith("monitor_phone_") and camera_jpeg:
+                screenshot_filename=f"monitor_phone_wake_{time.time_ns()}.jpg"
+                save_monitor_screenshot(camera_jpeg,screenshot_filename)
+            else:
+                screenshot_filename=""
+                parts.append("本次没有可用手机摄像头画面，不要假装看到了。")
         if screenshot_filename:
             parts.append("附图是这次的监控画面。")
         in_group = target.get("room_type") == "group"
@@ -1905,6 +1915,7 @@ class CameraMonitor:
             target["room_id"], {"actor": actor}, [], asyncio.Queue(), 30, actor=actor, group=in_group,
             extra_prompt="\n".join(parts),
             extra_attachments=[f"/screenshots/{screenshot_filename}"] if screenshot_filename else None,
+            extra_visual_kind="sentinel" if native_visual and screenshot_filename else "",
         )
 
     async def _wake_core_targets(self, actors: list[str], *args, proceed=None, **kwargs) -> dict:
@@ -2615,10 +2626,11 @@ async def acquire_monitor_image(
     reason: str,
     *,
     force_pc_screen: bool = False,
+    phone_only: bool = False,
     timeout_seconds: float = 45.0,
     retry_after_seconds: float = 15.0,
 ) -> MonitorImageResult:
-    if reason == "autonomy_wake" and cam.cfg.get("active_source", "local") != "phone":
+    if (phone_only or reason == "autonomy_wake") and cam.cfg.get("active_source", "local") != "phone":
         return MonitorImageResult(status="unavailable", source="phone",
                                   no_image_context=PHONE_CAMERA_NO_IMAGE_CONTEXT,
                                   error="autonomy_phone_source_required")
@@ -2651,7 +2663,7 @@ async def acquire_monitor_image(
             result,
             force_pc_screen=force_pc_screen,
             phone_screen_after=phone_screen_requested_at,
-            **({"phone_only": True} if reason == "autonomy_wake" else {}),
+            **({"phone_only": True} if phone_only or reason == "autonomy_wake" else {}),
         )
 
     jpg, camera_jpg = cam.get_capture_jpegs(force_pc_screen=force_pc_screen)
@@ -2673,6 +2685,7 @@ async def acquire_prompt_monitor_context(
     *,
     alert_content: str,
     alert_extra: dict | None = None,
+    phone_only: bool = False,
 ) -> MonitorPromptContext:
     """Play the standard monitor alert and capture one fresh model context."""
     await manager.broadcast({
@@ -2680,8 +2693,8 @@ async def acquire_prompt_monitor_context(
         "data": build_monitor_alert_data(alert_content, **(alert_extra or {})),
     })
 
-    if reason == "autonomy_wake" or cam.cfg.get("active_source", "local") == "phone":
-        image_result = await acquire_monitor_image(reason)
+    if phone_only or reason == "autonomy_wake" or cam.cfg.get("active_source", "local") == "phone":
+        image_result = await acquire_monitor_image(reason, **({"phone_only":True} if phone_only else {}))
     else:
         phone_screen_requested_at = time.time()
         from phone_screen import wait_for_phone_screen_after

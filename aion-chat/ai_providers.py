@@ -2690,6 +2690,7 @@ async def _stream_ai_counted(caller: str, messages: list, model_key: str, meta: 
         try:
             text, receipts=await native.activity_chat(
                 prepared,cancel_event=cancel_event,max_tokens=max_tokens,
+                visual_caller=caller,usage_meta=meta,usage_kind=usage_log.kind_for_module(caller),
                 **({"moments":True} if caller=="routes.moments" else
                    {"wake_monitor":True} if caller=="autonomy" else {}))
             if not text.strip():

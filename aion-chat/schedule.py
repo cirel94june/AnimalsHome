@@ -557,10 +557,13 @@ class ScheduleManager:
         if is_capability_enabled("cam_check"):
             from camera import acquire_prompt_monitor_context
             try:
+                import jasper_agent_client as native
+                native_visual = origin=="ai3" and native.home_selected()
                 monitor_context = await acquire_prompt_monitor_context(
                     "scheduled_monitor",
                     alert_content=content,
                     alert_extra={"origin": origin, "origin_name": get_schedule_origin_name(origin)},
+                    **({"phone_only":True} if native_visual else {}),
                 )
                 attachment = monitor_context.prompt_attachment or ""
                 no_image_context = monitor_context.image_result.no_image_context or ""
@@ -576,9 +579,9 @@ class ScheduleManager:
             prompt += no_image_context + "\n"
         prompt += ("请根据画面和之前的对话，用你自己的口吻自然地回应。" if attachment
                    else "请结合之前的对话自然地回应，不要假装看到了画面。")
-        await self._fire_seat_alarm(item, prompt=prompt, attachments=[attachment] if attachment else None)
+        await self._fire_seat_alarm(item, prompt=prompt, attachments=[attachment] if attachment else None, visual_kind="schedule" if attachment and native_visual else "")
 
-    async def _fire_seat_alarm(self, item: dict, *, prompt: str = "", attachments: list | None = None):
+    async def _fire_seat_alarm(self, item: dict, *, prompt: str = "", attachments: list | None = None, visual_kind: str = ""):
         """座位的闹铃到点：回到设闹铃的房间（没有就去 TA 的私聊），用 TA 自己的人设和模型提醒。
         TA 没启用 / 没模型时房间里会留一条「没能回复」的记录，不换别人来提醒。
         prompt / attachments：定时监督这类自带提示词和截图的情况。"""
@@ -613,7 +616,7 @@ class ScheduleManager:
             from proactive_companionship import is_proactive_enabled
             proceed_check = lambda: is_proactive_enabled(origin) and not _proactive_quiet_now()  # noqa: E731
         await chatroom_routes._generate_seat_reply(room_id, {"actor": origin}, [], asyncio.Queue(), 30,
-                                                   proceed_check=proceed_check, extra_attachments=attachments,
+                                                   proceed_check=proceed_check, extra_attachments=attachments, extra_visual_kind=visual_kind,
                                                    actor=origin, group=room_type == "group", extra_prompt=prompt)
 
     # ── 触发闹铃 ─────────────────────────────────

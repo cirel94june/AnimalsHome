@@ -1564,9 +1564,12 @@ async def _chatroom_cam_check(
     await _broadcast_chatroom_ai_status(room_id, sender, "正在获取监控画面...")
 
     from camera import acquire_monitor_image, save_monitor_camera_snapshot, save_monitor_screenshot
+    import jasper_agent_client as native
+    native_visual=sender=="ai3" and native.is_native_route(model_key)
     image_result = await acquire_monitor_image(
         "ai_cam_check",
-        force_pc_screen=True,
+        force_pc_screen=not native_visual,
+        **({"phone_only":True} if native_visual else {}),
     )
     snapshot_attachment = save_monitor_camera_snapshot(
         image_result.camera_jpeg,
@@ -1586,7 +1589,7 @@ async def _chatroom_cam_check(
         notice = await _save_msg(
             room_id,
             "system",
-            f"📷 {_name_for_identity(sender)}查看了监控",
+            f"📷 {_name_for_identity(sender)}查看了监控" if snapshot_attachment else f"📷 {_name_for_identity(sender)}本次未取得监控画面",
             attachments=system_atts,
             auto_tts=False,
         )
@@ -1596,7 +1599,7 @@ async def _chatroom_cam_check(
     fname = None
     if jpg_bytes:
         ts = time.strftime("%Y%m%d_%H%M%S")
-        fname = f"cam_check_{ts}_{time.time_ns()}.jpg"
+        fname = f"cam_check_phone_{time.time_ns()}.jpg" if native_visual else f"cam_check_{ts}_{time.time_ns()}.jpg"
         save_monitor_screenshot(jpg_bytes, fname)
 
     wb = load_worldbook()
@@ -1633,6 +1636,7 @@ async def _chatroom_cam_check(
     cam_message = {"role": "user", "content": cam_prompt}
     if fname:
         cam_message["attachments"] = [f"/screenshots/{fname}"]
+        if native_visual: native.mark_visual(cam_message,"manual")
     messages = prefix_msgs + recent + [cam_message]
 
     usage_meta = {}
@@ -4898,7 +4902,7 @@ def _native_home_turn_allowed(room_id, msgs, *, group=False, native_turn_id=None
 
 
 async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor: str = "", group: bool = False,
-                               extra_prompt: str = "", proceed_check=None, extra_attachments: list | None = None,
+                               extra_prompt: str = "", proceed_check=None, extra_attachments: list | None = None, extra_visual_kind: str = "",
                                capture_user_turn: bool = True, hub_background: bool = False,
                                history_before: float | None = None, native_home: bool = False, native_turn_id=None):
     """座位 3～6 的回复（seat_chat 轻量线路：人设 + Memory Hub + 座位自己的模型）。
@@ -4961,6 +4965,8 @@ async def _generate_seat_reply(room_id, room, msgs, _q, context_limit, *, actor:
                 trigger_msg = {"role": "user", "content": extra_prompt}
                 if extra_attachments:  # 定时监督到点时的摄像头截图
                     trigger_msg["attachments"] = list(extra_attachments)
+                    if selected_native and extra_visual_kind:
+                        native.mark_visual(trigger_msg,extra_visual_kind)
                 messages.append(trigger_msg)
             if group:
                 append_group_turn_style(messages, _group_reaction_context(room_id, msgs))

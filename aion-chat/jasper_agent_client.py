@@ -8,6 +8,29 @@ ALLOWED={"status","enable","disable","reset","turn","chat","activity","models"}
 MAX_REPLY=512*1024
 MAX_IMAGE_DATA=8*1024*1024  # total base64 payload, protected local socket
 MAX_IMAGES=12
+# Process-local capability; never derived from model text or a web request.
+_VISUAL_MARK=object()
+_VISUAL_REFS={
+    "manual":r"/screenshots/cam_check_phone_[0-9]{1,20}\.jpg",
+    "schedule":r"/screenshots/monitor_scheduled_monitor_[0-9]{1,20}\.jpg",
+    "sentinel":r"/screenshots/monitor_phone_wake_[0-9]{1,20}\.jpg",
+    "world":r"/uploads/travel/[0-9a-f]{16}\.(?:jpg|png|webp)",
+}
+def mark_visual(message, kind):
+    attachments=message.get("attachments") or []
+    if (kind not in _VISUAL_REFS or len(attachments)!=1
+        or not re.fullmatch(_VISUAL_REFS[kind],_image_ref(attachments[0]) or "")):
+        raise NativeUnavailable("AGY 图片来源未确认")
+    message["_agy_visual"]=(_VISUAL_MARK,kind)
+    return message
+
+# Queue only selected native Home requests before opening the socket. FIFO lock;
+# cancellation while waiting removes the waiter without sending a request.
+_HOME_QUEUE=asyncio.Lock()
+_HOME_WAITERS=0
+MAX_WAITERS=3
+QUEUE_WAIT=45
+
 
 def _validated_turn_usage(usage):
     """Accept only explicit, internally consistent native ACP turn counters."""
@@ -48,7 +71,7 @@ def _record_turn_usage(meta, usage):
 class NativeUnavailable(RuntimeError):
     pass
 
-async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False, images=None, moment_images=False, wake_images=False):
+async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False, images=None, moment_images=False, wake_images=False, visual_images=False, cancel_event=None):
     if op not in ALLOWED or origin not in ("home","tg") or (op=="models" and origin!="home"):
         raise ValueError("invalid native operation")
     data={"op":op}
@@ -61,12 +84,12 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         data.update(scope="home_family", room_key=hashlib.sha256(family_room.encode("utf-8")).hexdigest())
     if op in ("turn","chat","activity"):
         data.update(request_id=request_id,text=text)
-    if moment_images and wake_images:
+    if sum(bool(x) for x in (moment_images,wake_images,visual_images))>1:
         raise ValueError("invalid_native_activity")
-    if (moment_images or wake_images) and (op != "activity" or origin != "home" or not selected_mode or not images):
+    if (moment_images or wake_images or visual_images) and (op != "activity" or origin != "home" or not selected_mode or not images):
         raise ValueError("invalid_native_activity_images")
     if images:
-        if (op != "chat" and not (moment_images or wake_images)) or origin != "home" or not selected_mode:
+        if (op != "chat" and not (moment_images or wake_images or visual_images)) or origin != "home" or not selected_mode:
             raise ValueError("invalid_native_images")
         if len(images)>MAX_IMAGES or sum(len(i["data"]) for i in images)>MAX_IMAGE_DATA:
             raise NativeUnavailable("AGY 本轮图片过多或太大，请分次发送")
@@ -81,7 +104,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
     if op=="activity":
         if not selected_mode or origin!="home" or family_room is not None or lookup is not None:
             raise ValueError("invalid_native_activity")
-        data.update(scope="home_moments" if moment_images else ("home_wake" if wake_images else "home_activity"),owner_verified=False)
+        data.update(scope="home_moments" if moment_images else ("home_wake" if wake_images else ("home_visual" if visual_images else "home_activity")),owner_verified=False)
     if lookup is not None:
         if op != "chat" or origin != "home" or not callable(lookup):
             raise ValueError("invalid_memory_callback")
@@ -148,7 +171,24 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         return {"ok":False,"error":result.get("error") if isinstance(result.get("error"),str) and result.get("error") in {
             "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed","native_models_unavailable","native_model_unavailable","native_model_unconfirmed","native_image_unsupported","invalid_native_images"
         } else "native_turn_unconfirmed"}
+    queued=False
+    if selected_mode and op in ("chat","activity"):
+        global _HOME_WAITERS
+        revision=selection_revision()
+        if _HOME_QUEUE.locked() and _HOME_WAITERS>=MAX_WAITERS:
+            raise NativeUnavailable("AGY 等候队列已满，本次未发送")
+        _HOME_WAITERS+=1
+        try:
+            async with asyncio.timeout(QUEUE_WAIT):
+                await _HOME_QUEUE.acquire()
+                queued=True
+        except asyncio.TimeoutError:
+            raise NativeUnavailable("AGY 等候超时，本次未发送") from None
+        finally:
+            _HOME_WAITERS-=1
     try:
+        if queued and (not home_selected() or selection_revision()!=revision or (cancel_event is not None and cancel_event.is_set())):
+            raise NativeUnavailable("口粮设置已改变，本次未发送")
         return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity") else (32 if op=="models" else 8))
     except FileNotFoundError:
         if op=="status": return {"ok":True,"state":"offline","busy":False,"reset_required":False}
@@ -156,6 +196,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
     except (OSError,ValueError,asyncio.TimeoutError):
         raise NativeUnavailable("native_request_unconfirmed") from None
     finally:
+        if queued: _HOME_QUEUE.release()
         if writer is not None:
             writer.close()
             try: await asyncio.wait_for(writer.wait_closed(),1)
@@ -411,12 +452,20 @@ async def home_chat(messages, request_id, *, family_room=None, room_id=None, que
         if result.get("error")=="native_image_unsupported":
             raise NativeUnavailable("当前 AGY 原生会话不支持图片，未自动换粮或重发")
         raise NativeUnavailable(result.get("error", "native_turn_unconfirmed"))
+    _record_native_stats("前台聊天",result.get("usage"))
     if usage_meta is not None:
         _record_turn_usage(usage_meta, result.get("usage"))
     return result["text"], receipts
 
 
-async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments=False, wake_monitor=False):
+def _record_native_stats(kind,usage):
+    try:
+        import usage_log
+        usage_log.record_native_subscription(kind,_validated_turn_usage(usage))
+    except Exception:
+        pass
+
+async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments=False, wake_monitor=False, visual_caller="", usage_meta=None, usage_kind="其他后台"):
     """Native agent task chosen by the trusted Jasper seat, with no cross-task session."""
     if not home_selected() or (cancel_event is not None and cancel_event.is_set()):
         raise NativeUnavailable("AGY 已取消或口粮设置已改变，未换粮")
@@ -424,6 +473,7 @@ async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments
         raise NativeUnavailable("AGY 活动图片范围不明")
     lines, receipts, images=[],[],[]
     seen_attachments=False
+    visual_images=False
     for item in messages or []:
         if not isinstance(item,dict):
             raise NativeUnavailable("AGY 任务上下文不明")
@@ -435,11 +485,18 @@ async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments
         line=f"[{role}]\n{content}"
         if attachments:
             # Only the trusted Home Moments caller supplies one published post's attachments.
-            if (not (moments or wake_monitor) or seen_attachments or role!="user"
+            marker=item.get("_agy_visual")
+            kind=marker[1] if isinstance(marker,tuple) and len(marker)==2 and marker[0] is _VISUAL_MARK else None
+            visual_allowed=(kind in {"manual","schedule","sentinel"} and visual_caller=="routes.chatroom") or (kind=="world" and visual_caller=="world_window")
+            if (not (moments or wake_monitor or visual_allowed) or seen_attachments or role!="user"
                     or not isinstance(attachments,list)):
                 raise NativeUnavailable("AGY 本地任务暂不支持此图片或附件，未改用其他模型")
             if wake_monitor and (item.get("_context")!="autonomy_wake_monitor" or len(attachments)!=1):
                 raise NativeUnavailable("AGY 仅接收本次自主醒来的手机监控画面")
+            if visual_allowed:
+                if len(attachments)!=1 or not re.fullmatch(_VISUAL_REFS[kind],_image_ref(attachments[0]) or ""):
+                    raise NativeUnavailable("AGY 图片来源未确认")
+                visual_images=True
             seen_attachments=True
             for att in attachments:
                 ref=_image_ref(att)
@@ -454,7 +511,7 @@ async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments
                     raise NativeUnavailable("AGY 本轮图片太大，请分次发送")
                 images.append(block)
                 line+=(f"\n[朋友圈附图 {len(images)}，对应本条动态]" if moments
-                       else "\n[本次自主醒来手机监控画面]")
+                       else ("\n[本次获准画面]" if visual_images else "\n[本次自主醒来手机监控画面]"))
         lines.append(line)
         for receipt in getattr(content,"_memory_hub_receipts",()):
             expected=receipt.get("expected_text")
@@ -468,9 +525,12 @@ async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments
         raise NativeUnavailable("AGY 当前任务上下文太长，未截断或换粮")
     import uuid
     result=await request("activity",origin="home",request_id=uuid.uuid4().hex,text=prompt,selected_mode=True,
-                         **({"images":images,("moment_images" if moments else "wake_images"):True} if images else {}))
+                         **({"images":images,("moment_images" if moments else ("wake_images" if wake_monitor else "visual_images")):True} if images else {}))
     if not result.get("ok"):
         raise NativeUnavailable(result.get("error","native_turn_unconfirmed"))
+    _record_native_stats(usage_kind,result.get("usage"))
+    if usage_meta is not None:
+        _record_turn_usage(usage_meta,result.get("usage"))
     if cancel_event is not None and cancel_event.is_set():
         raise NativeUnavailable("AGY 任务已取消，未重复调用")
     return result["text"],receipts

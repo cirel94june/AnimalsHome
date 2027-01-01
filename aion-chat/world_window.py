@@ -169,6 +169,9 @@ async def _reply(actor: str, found: Look, said: str, recent: list[dict]) -> str:
     question = {"role": "user", "content": prompt}
     if found.photo:
         question["attachments"] = [found.photo]
+        import jasper_agent_client as native
+        if native.is_native_route(model_for(actor)):
+            native.mark_visual(question,"world")
     text = ""
     async for chunk in stream_ai([*_persona_messages(actor), *recent, question], model_for(actor)):
         if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):

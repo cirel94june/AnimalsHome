@@ -500,3 +500,33 @@ def today_spend(route_name) -> dict:
     limit = prices.get("daily_limit")
     return {"cost": cost, "limit": limit,
             "over": cost is not None and limit is not None and limit > 0 and cost >= limit}
+
+# Native subscription accounting stays separate from API prices/limits.
+def record_native_subscription(kind, usage):
+    try:
+        day=time.strftime("%Y-%m-%d")
+        with _lock, _connect() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS native_subscription_usage
+              (day TEXT, kind TEXT, requests INTEGER, reported INTEGER, prompt INTEGER,
+               completion INTEGER, cache_read INTEGER, cache_write INTEGER, PRIMARY KEY(day,kind))""")
+            reported=int(isinstance(usage,dict))
+            inp=usage["inputTokens"]+usage["cachedReadTokens"]+usage["cachedWriteTokens"] if reported else 0
+            nums=(inp,usage["outputTokens"],usage["cachedReadTokens"],usage["cachedWriteTokens"]) if reported else (0,0,0,0)
+            conn.execute("""INSERT INTO native_subscription_usage VALUES (?,?,1,?,?,?,?,?)
+              ON CONFLICT(day,kind) DO UPDATE SET requests=requests+1, reported=reported+excluded.reported,
+              prompt=prompt+excluded.prompt,completion=completion+excluded.completion,
+              cache_read=cache_read+excluded.cache_read,cache_write=cache_write+excluded.cache_write""",(day,str(kind)[:80],reported,*nums))
+            cutoff=time.strftime("%Y-%m-%d",time.localtime(time.time()-KEEP_DAYS*86400))
+            conn.execute("DELETE FROM native_subscription_usage WHERE day<?",(cutoff,))
+    except Exception:
+        log.warning("AGY subscription usage accounting failed")
+
+def native_subscription_summary(days=1):
+    try:
+        cutoff=time.strftime("%Y-%m-%d",time.localtime(time.time()-(max(1,min(int(days),KEEP_DAYS))-1)*86400))
+        with _lock, _connect() as conn:
+            rows=conn.execute("""SELECT kind,SUM(requests),SUM(reported),SUM(prompt),SUM(completion),SUM(cache_read),SUM(cache_write)
+              FROM native_subscription_usage WHERE day>=? GROUP BY kind ORDER BY SUM(requests) DESC""",(cutoff,)).fetchall()
+        return [dict(zip(("name","requests","reported","prompt","completion","cache_read","cache_write"),row)) for row in rows]
+    except Exception:
+        return []

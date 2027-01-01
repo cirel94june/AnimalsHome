@@ -289,7 +289,7 @@ class OneRouteTest(unittest.IsolatedAsyncioTestCase):
         scope={"with_current_device_context":lambda x:x,"resolve_model_key":Mock(side_effect=AssertionError("old route called")),
                "_stream_ai":Mock(side_effect=AssertionError("old provider called"))}
         exec(compile(ast.Module(body=[node],type_ignores=[]),"ai_providers","exec"),scope)
-        fn=scope[node.name];usage=types.ModuleType("usage_log")
+        fn=scope[node.name];usage=types.ModuleType("usage_log");usage.kind_for_module=lambda caller:caller
         with patch.dict(sys.modules,{"usage_log":usage}),patch.object(native,"activity_chat",AsyncMock(return_value=("reply",[]))) as call:
             self.assertEqual([x async for x in fn("autonomy",[{"role":"user","content":"test"}],native.NATIVE_ROUTE,{})],["reply"])
             self.assertEqual(call.await_count,1)
@@ -431,3 +431,50 @@ class NativeWakeMonitorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.await_count,1)
             await native.activity_chat([{"role":"user","content":"text"}],wake_monitor=True)
             self.assertNotIn("wake_images",call.await_args.kwargs)
+
+
+class NativeVisualParityTest(unittest.IsolatedAsyncioTestCase):
+    async def test_trusted_single_visual_and_receipt(self):
+        import jasper_agent_client as n
+        receipt={"inputTokens":10,"outputTokens":5,"cachedReadTokens":8,"cachedWriteTokens":2,"totalTokens":25}
+        with patch.object(n,"home_selected",return_value=True),patch.object(n,"_inline_image",return_value={"mimeType":"image/jpeg","data":"fixture"}),patch.object(n,"_record_native_stats") as stats,patch.object(n,"request",AsyncMock(return_value={"ok":True,"text":"ok","usage":receipt})) as wire:
+            for kind,ref,caller in [("manual","/screenshots/cam_check_phone_1.jpg","routes.chatroom"),("schedule","/screenshots/monitor_scheduled_monitor_2.jpg","routes.chatroom"),("sentinel","/screenshots/monitor_phone_wake_3.jpg","routes.chatroom"),("world","/uploads/travel/0123456789abcdef.png","world_window")]:
+                msg={"role":"user","content":"fixture","attachments":[ref]}
+                with self.assertRaises(n.NativeUnavailable):await n.activity_chat([msg],visual_caller=caller)
+                n.mark_visual(msg,kind)
+                with self.assertRaises(n.NativeUnavailable):await n.activity_chat([msg],visual_caller="unknown")
+                with self.assertRaises(n.NativeUnavailable):await n.activity_chat([dict(msg,attachments=["/uploads/secret.jpg"])],visual_caller=caller)
+                meta={}
+                await n.activity_chat([msg],visual_caller=caller,usage_meta=meta)
+                self.assertTrue(wire.await_args.kwargs["visual_images"])
+                self.assertEqual(meta["_reply_usage"]["input_tokens"],20)
+            self.assertEqual(wire.await_count,4)
+            self.assertEqual(stats.call_count,4)
+
+    async def test_fifo_cancellation_and_no_resend(self):
+        import jasper_agent_client as n
+        with tempfile.TemporaryDirectory() as d:
+            path=str(Path(d)/"sock")
+            release=asyncio.Event();first=asyncio.Event();seen=[]
+            async def handle(r,w):
+                req=json.loads(await r.readline())
+                seen.append(req["request_id"])
+                if len(seen)==1:
+                    first.set();await release.wait()
+                w.write(b'{"ok":true,"text":"ok","stopReason":"end_turn"}\n')
+                await w.drain();w.close();await w.wait_closed()
+            server=await asyncio.start_unix_server(handle,path=path)
+            try:
+                with patch.object(n,"SOCKET",path),patch.object(n,"home_selected",return_value=True),patch.object(n,"home_model_choice",return_value=None),patch.object(n,"selection_revision",return_value=3),patch.object(n,"_HOME_QUEUE",asyncio.Lock()),patch.object(n,"_HOME_WAITERS",0):
+                    def req(i):
+                        return n.request("chat",request_id=i,text="fixture",selected_mode=True)
+                    a=asyncio.create_task(req("a"));await first.wait()
+                    b=asyncio.create_task(req("b"));await asyncio.sleep(0)
+                    cancelled=asyncio.create_task(req("cancel"));await asyncio.sleep(0)
+                    c=asyncio.create_task(req("c"));await asyncio.sleep(0)
+                    cancelled.cancel()
+                    with self.assertRaises(asyncio.CancelledError):await cancelled
+                    release.set();await asyncio.gather(a,b,c)
+                    self.assertEqual(seen,["a","b","c"])
+            finally:
+                server.close();await server.wait_closed()
