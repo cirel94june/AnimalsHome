@@ -390,9 +390,14 @@ def trip_finished(trip_id: int | None, status: str, counts: dict[str, Any] | Non
 def tool_model_for(actor: str) -> str:
     """该 AI 自己的、能调用工具的模型（OpenAI 兼容线路）。没有就返回空串，不换别的模型。"""
     from memory_hub_jobs import background_model
+    import jasper_agent_client as native
     key = background_model(actor)
     if not key:
         return ""
+    # The trusted Home route is not an entry in MODELS. Preserve the same
+    # service ACL and TripGuard; the agent receives only a text tool protocol.
+    if native.is_native_route(key):
+        return key if actor == "ai3" and native.home_selected() else ""
     return key if (MODELS.get(key) or {}).get("provider") in TOOL_PROVIDERS else ""
 
 
@@ -564,6 +569,58 @@ async def call_model_codex(model_key: str, messages: list[dict], tools: list[dic
     if text.lstrip().startswith("[CodexCLI错误]"):
         raise RuntimeError("Codex 线路这次没能回复（可能是额度用完了）")  # 不当见闻
     return _parse_codex_reply(text)
+
+
+def _parse_agy_tool_reply(text: str, tools: list[dict] | None) -> dict[str, Any]:
+    """Accept only a complete, well-formed tool plan, never native execution."""
+    if tools is None:
+        return {"content": text, "tool_calls": None}
+    stripped = str(text or "").strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", stripped).strip()
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        return {"content": text, "tool_calls": None}
+    if not isinstance(data, dict) or "tool_calls" not in data:
+        return {"content": text, "tool_calls": None}
+    calls = data["tool_calls"]
+    if not isinstance(calls, list) or set(data) != {"tool_calls"}:
+        raise RuntimeError("AGY 返回了不合法的工具计划，本轮未执行")
+    if not calls:
+        return {"content": "", "tool_calls": None}
+    if any(not isinstance(c, dict) or set(c) != {"name", "arguments"}
+           or not isinstance(c["name"], str) or not c["name"].strip()
+           or not isinstance(c["arguments"], dict) for c in calls):
+        raise RuntimeError("AGY 返回了不完整的工具参数，本轮未执行")
+    # The common loop validates visibility, schema, quotas, duplicates and
+    # whether a tool can write. No AGY request receives a native MCP server.
+    return _parse_codex_reply(stripped)
+
+
+async def call_model_agy(model_key: str, messages: list[dict], tools: list[dict] | None = None) -> dict[str, Any]:
+    import jasper_agent_client as native
+    from ai_providers import CLI_STATUS_PREFIX, stream_ai
+    from text_only import TEXT_ONLY
+    from contextlib import aclosing
+    if not native.is_native_route(model_key) or not native.home_selected():
+        raise RuntimeError("AGY 选择已改变，本轮未执行")
+    prompt = _codex_prompt(messages, tools)
+    meta: dict[str, Any] = {}
+    chunks: list[str] = []
+    token = TEXT_ONLY.set(True)
+    try:
+        async with aclosing(stream_ai([{"role": "user", "content": prompt}], model_key, meta,
+                                      include_device_context=False)) as stream:
+            async for chunk in stream:
+                if isinstance(chunk, str) and not chunk.startswith(CLI_STATUS_PREFIX):
+                    chunks.append(chunk)
+    finally:
+        TEXT_ONLY.reset(token)
+    text = "".join(chunks).strip()
+    if not text or meta.get("provider_error"):
+        raise RuntimeError("AGY 未确认工具轮回复，本轮未执行")
+    return _parse_agy_tool_reply(text, tools)
 
 
 def _schema_problem(schema: Any, args: dict[str, Any]) -> str:
@@ -822,8 +879,12 @@ async def run_outing(
     pinned = model_snapshot(model_key)  # 出门时固定线路：逛到一半被删/被改就停下，不换模型
     if pinned is None:
         raise ValueError(f"模型线路「{model_key}」不可用")
+    import jasper_agent_client as native
+    is_agy = native.is_native_route(model_key)
+    if is_agy and (actor != "ai3" or not native.home_selected()):
+        raise ValueError("AGY 工具线路不属于这位动物")
     is_codex = (MODELS.get(model_key) or {}).get("provider") == "codex_cli"
-    raw_call = model_call or (call_model_codex if is_codex else call_model)
+    raw_call = model_call or (call_model_agy if is_agy else call_model_codex if is_codex else call_model)
 
     async def model_call(key, messages, tools):
         ensure_model_unchanged(key, pinned)
