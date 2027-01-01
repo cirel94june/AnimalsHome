@@ -89,6 +89,9 @@ class SessionController:
         if (identity.scope in ("home_activity","home_moments","home_wake","home_visual") and identity.origin=="home" and identity.owner_verified is False
                 and identity.selected_mode is True and identity.room_key is None):
             return (identity.scope,)
+        if (identity.origin=="tg" and identity.scope=="tg_shared" and identity.selected_mode is True
+                and type(identity.owner_verified) is bool and identity.room_key is None):
+            return ("tg_shared",)
         if identity.owner_verified is not True:
             raise Refused("owner_private_jasper_only")
         if identity.selected_mode is True and identity.origin!="home":
@@ -163,13 +166,13 @@ class SessionController:
     async def turn(self, identity, request_id, text, *, contextual=False, memory_callback=None, model_choice=None, images=None):
         scope = self._auth(identity)
         images=validate_images(images)
-        chat_images=identity.owner_verified is True and identity.scope in ("private","home_family")
+        chat_images=(identity.owner_verified is True and identity.scope in ("private","home_family")) or (identity.scope=="tg_shared" and identity.origin=="tg" and type(identity.owner_verified) is bool)
         activity_images=identity.owner_verified is False and identity.scope in ("home_moments","home_wake","home_visual")
         if activity_images and (not images or (identity.scope in ("home_wake","home_visual") and len(images)!=1)):
             raise Refused("invalid_native_images")
-        if images and (not contextual or identity.origin!="home" or identity.selected_mode is not True or not (chat_images or activity_images)):
+        if images and (not contextual or identity.origin not in ("home","tg") or identity.selected_mode is not True or not (chat_images or activity_images)):
             raise Refused("owner_private_jasper_only")
-        if model_choice is not None and (identity.origin!="home" or identity.selected_mode is not True or not valid_model_id(model_choice)):
+        if model_choice is not None and ((identity.origin!="home" and identity.scope!="tg_shared") or identity.selected_mode is not True or not valid_model_id(model_choice)):
             raise Refused("invalid_request")
         if identity.selected_mode:
             scope=(*scope,"model",model_choice)
@@ -181,7 +184,7 @@ class SessionController:
         if (not isinstance(request_id,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}",request_id)
                 or not isinstance(text,str) or not text.strip() or len(text.encode("utf-8"))>(131072 if contextual else 16384)):
             raise Refused("invalid_turn")
-        if identity.scope in ("home_activity","home_moments","home_wake","home_visual"):
+        if identity.scope in ("home_activity","home_moments","home_wake","home_visual","tg_shared"):
             scope=(*scope,request_id)  # fresh native session for each independent background task
         # Explicit mode entry and consent are enforced in the authenticated
         # Home/TG adapter. No fallback, automatic wake or prefetch here.
@@ -271,4 +274,3 @@ async def connect_native(event, workspace: Path):
         cwd=workspace,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,limit=2*1024*1024)
     return NativeAgent(proc,event,timeout=180)
-

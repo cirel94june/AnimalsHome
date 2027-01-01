@@ -244,3 +244,23 @@ class NativeVisualImageTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(seen),2)
                 self.assertEqual(seen[0].proc.returncode,0)
             finally:await ctl.close()
+
+class TGSharedTest(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp=Test.asyncSetUp
+    asyncTearDown=Test.asyncTearDown
+    async def test_tg_shared_fresh_sessions(self):
+        from unittest.mock import patch
+        async def select(agent,model):agent.model=model
+        def models(agent):return {"current":agent.model}
+        shared=Identity("jasper","tg_shared","tg",False,None,True)
+        await self.b.turn(HOME,"home1","private data")
+        with patch.object(Fake,"select_model",select,create=True),patch.object(Fake,"models",models,create=True):
+            for i in range(2):
+                await self.b.turn(shared,"shared"+str(i),"group message",contextual=True,model_choice="native-test")
+        self.assertEqual([a.calls for a in self.agents],[["private data"],["group message"],["group message"]])
+        with self.assertRaises(Refused):
+            await self.b.turn(shared,"mem","group",contextual=True,model_choice="native-test",memory_callback=lambda _: "private")
+        with self.assertRaises(Refused):
+            await self.b.turn(shared,"img","group",contextual=True,model_choice="native-test",images=[{"mimeType":"image/jpeg","data":"bad"}])
+        with self.assertRaises(Refused):
+            await self.b.turn(Identity("connor","tg_shared","tg",False,None,True),"bad","group",contextual=True,model_choice="native-test")

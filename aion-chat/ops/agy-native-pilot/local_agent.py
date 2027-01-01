@@ -37,7 +37,7 @@ class LocalAgent:
                     "reset_required": self.controller.failed,
                     "run_device": os.stat("/run").st_dev}
         fields = {"op", "actor", "scope", "origin", "owner_verified"}
-        if op in ("turn", "chat", "activity"):
+        if op in ("turn", "chat", "activity","tg_shared"):
             fields |= {"request_id", "text"}
         if data.get("scope") == "home_family":
             if op != "chat":
@@ -45,9 +45,11 @@ class LocalAgent:
             fields.add("room_key")
         selected = data.get("selected_mode") is True
         if selected:
-            if op not in ("chat","activity") or data.get("origin")!="home":
+            if not ((op in ("chat","activity") and data.get("origin")=="home") or (op=="tg_shared" and data.get("origin")=="tg" and data.get("scope")=="tg_shared")):
                 raise Refused("invalid_request")
             fields.add("selected_mode")
+        if (op=="tg_shared" or data.get("scope")=="tg_shared") and not (op=="tg_shared" and selected and data.get("origin")=="tg" and data.get("scope")=="tg_shared" and "model_choice" in data):
+            raise Refused("invalid_request")
         if op=="activity" and (not selected or data.get("scope") not in ("home_activity","home_moments","home_wake","home_visual")):
             raise Refused("invalid_request")
         if data.get("scope") in ("home_activity","home_moments","home_wake","home_visual") and op!="activity":
@@ -60,7 +62,7 @@ class LocalAgent:
         model_choice=data.get("model_choice")
         if "model_choice" in data:
             from pilot import valid_model_id
-            if not selected or op not in ("chat","activity") or not valid_model_id(model_choice):
+            if not selected or op not in ("chat","activity","tg_shared") or not valid_model_id(model_choice):
                 raise Refused("invalid_request")
             fields.add("model_choice")
         if data.get("scope") in ("home_moments","home_wake","home_visual") and (data.get("owner_verified") is not False or "images" not in data):
@@ -68,7 +70,8 @@ class LocalAgent:
         if "images" in data:
             chat_images = op=="chat" and data.get("owner_verified") is True and data.get("scope") in ("private","home_family")
             activity_images = op=="activity" and data.get("owner_verified") is False and data.get("scope") in ("home_moments","home_wake","home_visual")
-            if not selected or data.get("origin")!="home" or not (chat_images or activity_images):
+            shared_images=op=="tg_shared" and data.get("scope")=="tg_shared" and data.get("origin")=="tg" and type(data.get("owner_verified")) is bool
+            if not selected or not ((data.get("origin")=="home" and (chat_images or activity_images)) or shared_images):
                 raise Refused("invalid_native_images")
             fields.add("images")
         if set(data) != fields:
@@ -96,13 +99,13 @@ class LocalAgent:
                 raise Refused("agent_disabled")
             await self.controller.reset(identity)
             return {"state": "enabled", "reset": True}
-        if op in ("turn", "chat", "activity"):
+        if op in ("turn", "chat", "activity","tg_shared"):
             if not self.active and selected:
                 # Owner persisted a Home choice; socket service restart is not a switch back.
                 self.active=True
             if not self.active:
                 raise Refused("agent_disabled")
-            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity"),
+            return await self.controller.turn(identity, data["request_id"], data["text"], contextual=op in ("chat","activity","tg_shared"),
                 **({"memory_callback":memory_callback} if wants_memory else {}),
                 **({"model_choice":model_choice} if model_choice is not None else {}),
                 **({"images":data["images"]} if "images" in data else {}))
@@ -206,4 +209,3 @@ def main():
 
 if __name__=="__main__":
     main()
-
