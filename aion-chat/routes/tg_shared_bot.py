@@ -6,6 +6,7 @@ outing key and service Access JWT. No caller-chosen model, URL, key, revision
 or budget. Disabled unless deliberately provisioned on the server.
 """
 import hashlib
+from contextlib import closing
 import hmac
 import json
 import os
@@ -159,6 +160,37 @@ async def status(request:Request):
     return JSONResponse({"ok":True,"private_enabled":private_enabled(actor)},headers=HEADERS)
 
 
+# A follow-up is a single, separately budgeted model turn after a successful
+# initial reply actually asked to borrow one of the existing Home tools.
+# Use the per-admission server-only handle, never a client-held key.
+_TOOL_TAG=re.compile(r"\[回家\s*[:：]\s*(搜索|读网页|淘宝)\s*[:：]\s*([^\]\n]{1,300})\]")
+_FOLLOWUP_SECONDS=600
+_INITIAL_FIELDS={"chat_kind","chat_id","sender_id","message_id","messages"}
+_FOLLOWUP_FIELDS=_INITIAL_FIELDS|{"phase","expected_model_key","followup_receipt"}
+
+def _followup_receipt(actor,request_id,data,policy):
+    if data["chat_kind"]=="big_group" and data["sender_id"]!=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID",""):
+        return None
+    conn=budget._connect()
+    if conn is None:
+        return None
+    with closing(conn):
+        row=conn.execute("SELECT model_key,grant_revision,policy_revision,status,handle,finished_at FROM calls WHERE actor=? AND request_id=?",
+                         (actor,request_id)).fetchone()
+    if (not row or row["status"]!="completed" or not row["finished_at"]
+            or not 0<=time.time()-row["finished_at"]<=_FOLLOWUP_SECONDS
+            or (row["model_key"],row["grant_revision"],row["policy_revision"]) !=
+               (policy["model_key"],policy["grant_revision"],policy["revision"])):
+        return None
+    scope=library.group_settings(actor)[data["chat_kind"]] if data["chat_kind"] in GROUP_KINDS else library.private_setting(actor)
+    if not scope["enabled"]:
+        return None
+    bound=json.dumps(["tg-tools-v1",actor,request_id,data["chat_kind"],data["chat_id"],
+        data["sender_id"],data["message_id"],row["model_key"],row["grant_revision"],
+        row["policy_revision"],row["finished_at"],scope["revision"]],ensure_ascii=True,separators=(",",":"))
+    return hmac.new(row["handle"].encode(),bound.encode(),hashlib.sha256).hexdigest()
+
+
 @router.post("/api/outing/tg-shared-execute")
 async def execute(request:Request):
     actor=await _bot(request)
@@ -169,13 +201,20 @@ async def execute(request:Request):
         data=json.loads(raw)
     except (ValueError,UnicodeError):
         raise HTTPException(400,"invalid_payload") from None
-    if not isinstance(data,dict) or set(data)!={"chat_kind","chat_id","sender_id","message_id","messages"}:
+    if not isinstance(data,dict) or set(data) not in (_INITIAL_FIELDS,_FOLLOWUP_FIELDS):
+        raise HTTPException(400,"invalid_payload")
+    followup=set(data)==_FOLLOWUP_FIELDS
+    if followup and (data["phase"]!="tool_followup"
+            or not isinstance(data["expected_model_key"],str)
+            or not isinstance(data["followup_receipt"],str)
+            or not re.fullmatch(r"[0-9a-f]{64}",data["followup_receipt"])):
         raise HTTPException(400,"invalid_payload")
     _check_scope(data)
     has_images=isinstance(data["messages"],list) and any(isinstance(row,dict) and isinstance(row.get("content"),list) for row in data["messages"])
     if len(raw)>MAX_BODY and not has_images:raise HTTPException(400,"invalid_payload")
-    if has_images and data["sender_id"]!=os.getenv("AIONSHOME_TG_SHARED_OWNER_ID",""):
-        raise HTTPException(403,"owner_image_required")
+    # Scope attestation above authorizes current group photos just like group text.
+    # Private photos still require the paired owner; historic/path/URL inputs
+    # remain rejected by the existing image validators and per-call byte cap.
     group=data["chat_kind"] in GROUP_KINDS
     def scope_enabled():
         return library.group_settings(actor)[data["chat_kind"]]["enabled"] if group else private_enabled(actor)
@@ -184,6 +223,15 @@ async def execute(request:Request):
     request_id=("tg-group:" if group else "tg-private:")+data["chat_id"]+":"+data["message_id"]
     try:
         p=_policy(actor)
+        initial_request_id=request_id
+        if followup:
+            receipt=_followup_receipt(actor,initial_request_id,data,p)
+            if (not receipt or data["expected_model_key"]!=p["model_key"]
+                    or not hmac.compare_digest(receipt,data["followup_receipt"])):
+                raise HTTPException(409,"followup_not_authorized")
+            # Same Telegram event, distinct single-use ledger claim; no retries
+            # and no switch to another provider if anything changed.
+            request_id=initial_request_id+":tool-followup"
         if p["output_tokens"]==0:
             run=executor.execute_agy if sdk_grants.agy_route(actor,p["model_key"]) else sdk_gateway.execute
             result=await run(actor,request_id,p,data,
@@ -205,7 +253,15 @@ async def execute(request:Request):
         raise HTTPException(503,"shared_state_unavailable") from None
     except (ValueError,OSError):
         raise HTTPException(502,"sdk_execution_unconfirmed") from None
-    return JSONResponse({"ok":True,"model_key":p["model_key"],**result},headers=HEADERS)
+    reply={"ok":True,"model_key":p["model_key"],**result}
+    if not followup and not result.get("truncated") and _TOOL_TAG.search(str(result.get("text",""))):
+        try:
+            receipt=_followup_receipt(actor,initial_request_id,data,p)
+        except (sqlite3.Error,library.Refused,OSError):
+            receipt=None
+        if receipt:
+            reply["followup_receipt"]=receipt
+    return JSONResponse(reply,headers=HEADERS)
 
 
 # Member tools reuse the existing authenticated bot identity, never the

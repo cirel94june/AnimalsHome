@@ -120,13 +120,13 @@
     const area=$(kind+"-switch");area.replaceChildren();
     if(!state){area.append(el("p",label+"共享状态尚未确认。","muted"));return;}
     const enabled=state[kind+"_enabled"]===true,ready=state.live_execution===true;
-    const description=enabled?(ready?"已开启，文字及主人当轮图片使用上方口粮（图片须模型支持视觉）。":"已开启，当前口粮或运行环境未就绪。"):
+    const description=enabled?(ready?"已开启，群内成员文字及当轮图片使用上方口粮（图片须模型支持视觉）。":"已开启，当前口粮或运行环境未就绪。"):
       (ready?"已关闭，聊天使用原 TG 线路。":"已关闭。请先授权并选好固定口粮。");
     area.append(el("p",description,enabled?"switch-state":"muted"));
     area.append(action((enabled?"关闭":"开启")+" TG "+label+"共享",()=>save(
       {action:kind+"_toggle",actor,enabled:!enabled,revision:state[kind+"_revision"]||""},
       (enabled?"关闭":"开启")+" "+names[actor]+" TG "+label+"共享？"+
-      (enabled?"本群恢复原 TG 线路。":"本群文字回复及主人当轮图片使用固定口粮（图片须模型支持视觉）；其他成员文字回复也可消耗额度，群友图片仍走原线路。")+
+      (enabled?"本群恢复原 TG 线路。":"本群成员的文字及当轮图片回复均可使用固定口粮（图片须模型支持视觉）；消耗共享额度。")+
       "其他开关不变。"),!enabled,!enabled&&!ready));
   }
   function renderPolicy(){
@@ -136,7 +136,7 @@
     const p=state.policy, limits=state.limits;
     const ready=state.server_state==="ready";
     const selectedReady=ready&&(!(p&&p.kind==="sdk")||state.sdk_ready===true);
-    notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 支持主人私聊及已配置大小群的回复；各开关独立，主人当轮图片使用所选支持视觉的共享线路，后台任务与群友图片保留原线路。";
+    notice.textContent=(ready?"家庭共享入口已启用；BOT 是否已接入仍需实际请求确认。":state.server_state==="not_configured"?"家庭共享配置不完整，实际调用不可用。":"准备模式 · 家庭共享入口未启用。")+" 支持主人私聊及已配置大小群的回复；各开关独立，已开启群聊的成员文字与当轮图片均可共享，图片须所选线路支持视觉；后台任务保留原线路。";
     area.append(el("p",p?(p.enabled?(state.policy_valid?(selectedReady?"已保存固定线路":"已保存固定线路准备策略"):"旧授权已失效，策略不可用"):"已暂停共享策略"):"尚未设置共享策略"));
     if(state.live_execution===true){
       const receipt=state.current_receipt;
