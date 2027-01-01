@@ -196,11 +196,13 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
     except (OSError,ValueError,asyncio.TimeoutError):
         raise NativeUnavailable("native_request_unconfirmed") from None
     finally:
-        if queued: _HOME_QUEUE.release()
-        if writer is not None:
-            writer.close()
-            try: await asyncio.wait_for(writer.wait_closed(),1)
-            except (OSError,asyncio.TimeoutError): pass
+        try:
+            if writer is not None:
+                writer.close()
+                try: await asyncio.wait_for(writer.wait_closed(),1)
+                except (OSError,asyncio.TimeoutError): pass
+        finally:
+            if queued: _HOME_QUEUE.release()
 
 
 # Foreground private chat routing is an owner choice, independent of the
@@ -488,6 +490,8 @@ async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments
             marker=item.get("_agy_visual")
             kind=marker[1] if isinstance(marker,tuple) and len(marker)==2 and marker[0] is _VISUAL_MARK else None
             visual_allowed=(kind in {"manual","schedule","sentinel"} and visual_caller=="routes.chatroom") or (kind=="world" and visual_caller=="world_window")
+            if visual_allowed and (moments or wake_monitor):
+                raise NativeUnavailable("AGY 活动图片范围不明")
             if (not (moments or wake_monitor or visual_allowed) or seen_attachments or role!="user"
                     or not isinstance(attachments,list)):
                 raise NativeUnavailable("AGY 本地任务暂不支持此图片或附件，未改用其他模型")
@@ -524,7 +528,7 @@ async def activity_chat(messages, *, cancel_event=None, max_tokens=None, moments
     if not lines or len(prompt.encode("utf-8"))>131072:
         raise NativeUnavailable("AGY 当前任务上下文太长，未截断或换粮")
     import uuid
-    result=await request("activity",origin="home",request_id=uuid.uuid4().hex,text=prompt,selected_mode=True,
+    result=await request("activity",origin="home",request_id=uuid.uuid4().hex,text=prompt,selected_mode=True,cancel_event=cancel_event,
                          **({"images":images,("moment_images" if moments else ("wake_images" if wake_monitor else "visual_images")):True} if images else {}))
     if not result.get("ok"):
         raise NativeUnavailable(result.get("error","native_turn_unconfirmed"))

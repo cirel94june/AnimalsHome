@@ -443,6 +443,7 @@ class NativeVisualParityTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(n.NativeUnavailable):await n.activity_chat([msg],visual_caller=caller)
                 n.mark_visual(msg,kind)
                 with self.assertRaises(n.NativeUnavailable):await n.activity_chat([msg],visual_caller="unknown")
+                with self.assertRaises(n.NativeUnavailable):await n.activity_chat([msg],visual_caller=caller,moments=True)
                 with self.assertRaises(n.NativeUnavailable):await n.activity_chat([dict(msg,attachments=["/uploads/secret.jpg"])],visual_caller=caller)
                 meta={}
                 await n.activity_chat([msg],visual_caller=caller,usage_meta=meta)
@@ -478,3 +479,24 @@ class NativeVisualParityTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(seen,["a","b","c"])
             finally:
                 server.close();await server.wait_closed()
+
+
+    async def test_queued_stop_and_selection_change_never_send(self):
+        import jasper_agent_client as n
+        lock=asyncio.Lock();await lock.acquire()
+        stop=asyncio.Event()
+        rev=[1]
+        with patch.object(n,"_HOME_QUEUE",lock),patch.object(n,"_HOME_WAITERS",0),patch.object(n,"home_selected",return_value=True),patch.object(n,"home_model_choice",return_value=None),patch.object(n,"selection_revision",side_effect=lambda:rev[0]),patch("asyncio.open_unix_connection",new=AsyncMock()) as wire:
+            task=asyncio.create_task(n.activity_chat([{"role":"user","content":"fixture"}],cancel_event=stop))
+            await asyncio.sleep(0)
+            stop.set();lock.release()
+            with self.assertRaises(n.NativeUnavailable):await task
+            self.assertFalse(lock.locked())
+            wire.assert_not_awaited()
+            await lock.acquire()
+            task=asyncio.create_task(n.request("chat",request_id="changed",text="fixture",selected_mode=True))
+            await asyncio.sleep(0)
+            rev[0]=2;lock.release()
+            with self.assertRaises(n.NativeUnavailable):await task
+            self.assertFalse(lock.locked())
+            wire.assert_not_awaited()

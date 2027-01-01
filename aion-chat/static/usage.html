@@ -205,7 +205,7 @@ td.cheap { color: var(--ib-acc); font-weight: 600; }
       last = d;
       compare();
       $('agy-subscription').innerHTML = (d.agy_subscription || []).map(function (r) {
-        return '<div class="row"><div class="name">'+esc(r.name)+'</div><div class="num">'+fmt(r.requests)+' 次<small>' +
+        return '<div class="row"><div class="name">'+esc(r.name)+'</div><div class="num">'+fmt(r.requests)+' 次完成<small>' +
         (r.reported ? '读 '+fmt(r.prompt)+' · 写 '+fmt(r.completion)+' · 缓存命中 '+fmt(r.cache_read)+' · 新写 '+fmt(r.cache_write) : '暂无真实用量回执') +
         (r.reported < r.requests ? '（'+fmt(r.requests-r.reported)+' 次未报告）' : '') + '</small></div></div>';
       }).join('') || '<div class="empty">这段时间暂无订阅记录</div>';
