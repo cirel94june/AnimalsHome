@@ -4,7 +4,7 @@ import json
 import re
 
 SOCKET="/run/jasper-agy-agent.sock"
-ALLOWED={"status","enable","disable","reset","turn","chat","activity","models"}
+ALLOWED={"status","enable","disable","reset","turn","chat","activity","models","tg_shared"}
 MAX_REPLY=512*1024
 MAX_IMAGE_DATA=8*1024*1024  # total base64 payload, protected local socket
 MAX_IMAGES=12
@@ -71,34 +71,39 @@ def _record_turn_usage(meta, usage):
 class NativeUnavailable(RuntimeError):
     pass
 
-async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False, images=None, moment_images=False, wake_images=False, visual_images=False, cancel_event=None):
+async def request(op, *, origin="home", request_id=None, text=None, family_room=None, lookup=None, selected_mode=False, images=None, moment_images=False, wake_images=False, visual_images=False, cancel_event=None, shared_model=None, shared_owner=False, dispatch_allowed=None):
     if op not in ALLOWED or origin not in ("home","tg") or (op=="models" and origin!="home"):
         raise ValueError("invalid native operation")
     data={"op":op}
     if op!="status":
         data.update(actor="jasper",scope="private",origin=origin,owner_verified=True)
+    shared=op=="tg_shared"
+    if shared:
+        if origin!="tg" or not valid_model_choice(shared_model) or type(shared_owner) is not bool or not callable(dispatch_allowed) or family_room is not None or lookup is not None:
+            raise ValueError("invalid_tg_shared_scope")
+        data.update(scope="tg_shared",owner_verified=shared_owner)
     if family_room is not None:
         import hashlib
         if op != "chat" or origin != "home" or not valid_family_room(family_room):
             raise ValueError("invalid_native_family_scope")
         data.update(scope="home_family", room_key=hashlib.sha256(family_room.encode("utf-8")).hexdigest())
-    if op in ("turn","chat","activity"):
+    if op in ("turn","chat","activity","tg_shared"):
         data.update(request_id=request_id,text=text)
     if sum(bool(x) for x in (moment_images,wake_images,visual_images))>1:
         raise ValueError("invalid_native_activity")
     if (moment_images or wake_images or visual_images) and (op != "activity" or origin != "home" or not selected_mode or not images):
         raise ValueError("invalid_native_activity_images")
     if images:
-        if (op != "chat" and not (moment_images or wake_images or visual_images)) or origin != "home" or not selected_mode:
+        if not selected_mode or not (shared or (origin=="home" and (op=="chat" or moment_images or wake_images or visual_images))):
             raise ValueError("invalid_native_images")
         if len(images)>MAX_IMAGES or sum(len(i["data"]) for i in images)>MAX_IMAGE_DATA:
             raise NativeUnavailable("AGY 本轮图片过多或太大，请分次发送")
         data["images"]=images
     if selected_mode:
-        if op not in ("chat","activity") or origin != "home" or not home_selected():
+        if not shared and (op not in ("chat","activity") or origin != "home" or not home_selected()):
             raise ValueError("invalid_selected_mode")
         data["selected_mode"]=True
-        chosen=home_model_choice()
+        chosen=shared_model if shared else home_model_choice()
         if chosen is not None:
             data["model_choice"]=chosen
     if op=="activity":
@@ -113,6 +118,8 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
     async def once():
         nonlocal writer
         reader,writer=await asyncio.open_unix_connection(SOCKET,limit=MAX_REPLY)
+        if shared and dispatch_allowed() is not True:
+            raise NativeUnavailable("TG共享选择已变更，本次未发送")
         writer.write((json.dumps(data,ensure_ascii=False)+"\n").encode())
         await writer.drain()
         searches = 0
@@ -157,7 +164,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
                         raise ValueError()
                     clean.append(row)
                 return {"ok":True,"models":clean,"current":current,"source":source}
-            if op in ("turn","chat","activity"):
+            if op in ("turn","chat","activity","tg_shared"):
                 if not isinstance(result.get("text"),str) or not result["text"].strip() or result.get("stopReason")!="end_turn":
                     raise ValueError()
                 response = {"ok": True, "text": result["text"], "stopReason": "end_turn"}
@@ -172,7 +179,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
             "agent_disabled","agent_busy","already_claimed","session_reset_required","owner_private_jasper_only","invalid_request","invalid_turn","native_turn_unconfirmed","request_unconfirmed","native_models_unavailable","native_model_unavailable","native_model_unconfirmed","native_image_unsupported","invalid_native_images"
         } else "native_turn_unconfirmed"}
     queued=False
-    if selected_mode and op in ("chat","activity"):
+    if selected_mode and op in ("chat","activity","tg_shared"):
         global _HOME_WAITERS
         revision=selection_revision()
         if _HOME_QUEUE.locked() and _HOME_WAITERS>=MAX_WAITERS:
@@ -187,9 +194,9 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
         finally:
             _HOME_WAITERS-=1
     try:
-        if queued and (not home_selected() or selection_revision()!=revision or (cancel_event is not None and cancel_event.is_set())):
+        if queued and (not shared and (not home_selected() or selection_revision()!=revision) or (cancel_event is not None and cancel_event.is_set())):
             raise NativeUnavailable("口粮设置已改变，本次未发送")
-        return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity") else (32 if op=="models" else 8))
+        return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity","tg_shared") else (32 if op=="models" else 8))
     except FileNotFoundError:
         if op=="status": return {"ok":True,"state":"offline","busy":False,"reset_required":False}
         raise NativeUnavailable("native_service_offline") from None

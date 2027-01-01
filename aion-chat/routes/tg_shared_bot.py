@@ -105,7 +105,7 @@ def _policy(actor):
         raise HTTPException(409,"policy_disabled")
     try:
         if policy["output_tokens"]==0:
-            if not sdk_gateway.ready(actor):
+            if not sdk_grants.agy_route(actor,policy["model_key"]) and not sdk_gateway.ready(actor):
                 raise HTTPException(409,"sdk_disabled")
             auth=sdk_grants.resolve(actor,policy["model_key"],sdk_gateway.get_context)
         else:
@@ -185,7 +185,8 @@ async def execute(request:Request):
     try:
         p=_policy(actor)
         if p["output_tokens"]==0:
-            result=await sdk_gateway.execute(actor,request_id,p,data,
+            run=executor.execute_agy if sdk_grants.agy_route(actor,p["model_key"]) else sdk_gateway.execute
+            result=await run(actor,request_id,p,data,
                     dispatch_allowed=lambda:configuration_state(actor)=="ready" and scope_enabled())
         else:
             result=await executor.execute(actor,request_id,p["model_key"],p["grant_revision"],

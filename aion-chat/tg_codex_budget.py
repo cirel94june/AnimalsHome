@@ -51,7 +51,7 @@ def check(admission,lease,get_context,*,transition=False):
                               transition=transition)
 
 
-def finish(admission,lease,outcome,*,plan=None,result=None):
+def finish(admission,lease,outcome,*,plan=None,result=None,agy_usage=None):
     """Only call after verified local cleanup. Commit outcome/usage atomically.
 
     A running but uncertain call is NOT retryable. If local cleanup is not
@@ -61,13 +61,18 @@ def finish(admission,lease,outcome,*,plan=None,result=None):
     if outcome not in ("completed","uncertain","not_sent"):
         raise b.Refused("invalid_outcome")
     if outcome=="completed":
-        import tg_codex_session as sessions
-        import tg_codex_transport as transport
-        if not isinstance(plan,sessions.Plan) or not isinstance(result,transport.Result):
-            raise b.Refused("invalid_receipt")
-        if plan.model!=admission.authorization.snapshot["model"]:
-            raise b.Refused("invalid_receipt")
-        measured=receipt.usage(plan,result)
+        if admission.authorization.snapshot.get("kind")=="tg-agy-shared-v1":
+            from jasper_agent_client import _validated_turn_usage
+            if plan is not None or result is not None:raise b.Refused("invalid_receipt")
+            measured=_validated_turn_usage(agy_usage)
+        else:
+            import tg_codex_session as sessions
+            import tg_codex_transport as transport
+            if not isinstance(plan,sessions.Plan) or not isinstance(result,transport.Result) or agy_usage is not None:
+                raise b.Refused("invalid_receipt")
+            if plan.model!=admission.authorization.snapshot["model"]:
+                raise b.Refused("invalid_receipt")
+            measured=receipt.usage(plan,result)
     else:
         if plan is not None or result is not None:
             raise b.Refused("invalid_receipt")
@@ -113,7 +118,11 @@ def recent(actor,limit=30):
         for row in rows:
             item=dict(row)
             raw=item["reported_usage"]
-            try:item["reported_usage"]=receipt._safe(json.loads(raw)) if raw is not None else None
+            try:
+                if item["model_key"].startswith("AGY · "):
+                    from jasper_agent_client import _validated_turn_usage
+                    item["reported_usage"]=_validated_turn_usage(json.loads(raw)) if raw is not None else None
+                else:item["reported_usage"]=receipt._safe(json.loads(raw)) if raw is not None else None
             except (TypeError,ValueError):item["reported_usage"]=None
             item["kind"]="sdk"
             item["output_token_cap"]=None

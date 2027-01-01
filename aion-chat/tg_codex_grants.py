@@ -32,9 +32,22 @@ class Context:
             raise lib.Refused("SDK 身份或运行版本未确认")
 
 
+def agy_key(actor):
+    if actor != "ai3":return None
+    from jasper_agent_client import home_model_choice
+    try:model=home_model_choice()
+    except RuntimeError:return None
+    return "AGY · "+model if model else None
+
+def agy_route(actor,key):
+    return key is not None and key==agy_key(actor)
+
 def snapshot(actor,key,context):
     lib._actor(actor)
     lib._key(key)
+    if agy_route(actor,key):
+        from jasper_agent_client import home_model_choice,selection_revision
+        return {"kind":"tg-agy-shared-v1","model":home_model_choice(),"revision":selection_revision()}
     if actor!="connor" or not isinstance(context,Context):
         raise lib.Refused("SDK 仅限已绑定狐狸")
     cfg=config.model_snapshot(key)
@@ -62,6 +75,16 @@ def inventory(actor, get_context):
     IDs appear in this projection.
     """
     lib._actor(actor)
+    if actor=="ai3":
+        key=agy_key(actor)
+        if not key:return []
+        row=lib._read(actor).get(key)
+        revision=row["revision"] if row else ""
+        bound=snapshot(actor,key,None);stamp=int(time.time())
+        return [{"model_key":key,"model":bound["model"],"kind":"sdk","subscription":"AGY",
+                 "revision":revision,"status":"granted" if lib._current(row,actor,key,bound) else
+                 "identity_changed" if row and row["active"] else "not_granted",
+                 "ticket":f"{stamp}.{lib._ticket(actor,key,bound,revision,stamp)}","live_execution":True}]
     if actor!="connor":
         return []
     rows=lib._read(actor)
@@ -76,7 +99,7 @@ def inventory(actor, get_context):
                "revision":revision,"status":"sdk_pending","ticket":None,
                "live_execution":False}
         try:
-            bound=snapshot(actor,key,get_context())
+            bound=snapshot(actor,key,None if agy_route(actor,key) else get_context())
         except lib.Refused:
             result.append(entry)
             continue
@@ -90,9 +113,9 @@ def inventory(actor, get_context):
 
 def grant(actor,key,expected,ticket,get_context):
     """Internal owner preparation. The same row can be revoked by lib.revoke."""
-    if actor!="connor":
-        raise lib.Refused("SDK 仅限已绑定狐狸")
-    cfg=snapshot(actor,key,get_context())
+    if actor!="connor" and not agy_route(actor,key):
+        raise lib.Refused("SDK 未绑定该成员")
+    cfg=snapshot(actor,key,None if agy_route(actor,key) else get_context())
     if not isinstance(expected,str) or not lib._verify_ticket(ticket,actor,key,cfg,expected):
         raise lib.Refused("SDK 授权预览已变更或过期")
     with closing(lib._connect(True)) as conn, conn:
@@ -100,7 +123,7 @@ def grant(actor,key,expected,ticket,get_context):
         row=lib._row(conn,actor,key)
         if (row["revision"] if row else "")!=expected:
             raise lib.Refused("授权记录已变更，请刷新")
-        if snapshot(actor,key,get_context())!=cfg:
+        if snapshot(actor,key,None if agy_route(actor,key) else get_context())!=cfg:
             raise lib.Refused("SDK 身份或运行版本已变更")
         if row is None and conn.execute("SELECT COUNT(*) FROM grants").fetchone()[0]>=lib.MAX_GRANTS:
             raise lib.Refused("共享授权数量已达上限")
@@ -114,9 +137,9 @@ def grant(actor,key,expected,ticket,get_context):
 
 def resolve(actor,key,get_context):
     """Internal SDK grant only. Selection, budgets and runtime gate are separate."""
-    if actor!="connor":
-        raise lib.Refused("SDK 仅限已绑定狐狸")
-    cfg=snapshot(actor,key,get_context())
+    if actor!="connor" and not agy_route(actor,key):
+        raise lib.Refused("SDK 未绑定该成员")
+    cfg=snapshot(actor,key,None if agy_route(actor,key) else get_context())
     row=lib._read(actor).get(key)
     if not lib._current(row,actor,key,cfg):
         raise lib.Refused("SDK 授权未登记或已失效")

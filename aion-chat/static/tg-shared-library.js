@@ -71,7 +71,7 @@
       line.append(action("撤销授权",()=>save({action:"revoke",actor,model_key:m.model_key,revision:m.revision},
         "撤销 "+names[actor]+" 对 "+(m.model||m.model_key)+" 的共享授权？未发出的请求将被拒绝。")));
     }
-    if(m.kind==="sdk")card.append(el("p","Codex 订阅 · "+(state.sdk_ready?"运行环境已准备":"运行环境尚未就绪"),"muted"));
+    if(m.kind==="sdk")card.append(el("p",(m.subscription||"Codex")+" 订阅 · "+(state.sdk_ready?"运行环境已准备":"运行环境尚未就绪"),"muted"));
     card.append(line);return card;
   }
   function renderModels(){
@@ -90,7 +90,7 @@
     if(!rows.length){area.append(el("p",q?"没有符合条件的口粮。":"当前没有其他可共享口粮。","muted"));return;}
     const groups=new Map();
     rows.forEach(m=>{
-      const name=m.kind==="sdk"?"Codex 订阅":(m.route_name||"其他 API 线路");
+      const name=m.kind==="sdk"?(m.subscription||"Codex")+" 订阅":(m.route_name||"其他 API 线路");
       if(!groups.has(name))groups.set(name,[]);
       groups.get(name).push(m);
     });
@@ -142,11 +142,11 @@
       area.append(el("p",receipt?"当前选择最近一次家庭执行："+(outcomes[receipt.status]||"未知")+"（不代表 Telegram 已送达）":"等待当前选择的第一条 TG 请求","muted"));
     }
     if(p)area.append(el("p","已保存模型："+p.model_key,"muted"));
-    if(p&&p.kind==="sdk"&&!state.sdk_ready)area.append(el("p","Codex 已选择，但运行环境未启用；不会自动换回普通线路。","protection"));
+    if(p&&p.kind==="sdk"&&!state.sdk_ready)area.append(el("p","订阅已选择，但运行环境未启用；不会自动换回普通线路。","protection"));
     const rows=state.models.filter(m=>m.status==="granted"&&["relay","sdk"].includes(m.kind));
     const select=el("select");select.id="selected-model";select.setAttribute("aria-label","固定共享模型");
     const empty=el("option","请选择已授权口粮");empty.value="";select.append(empty);
-    rows.forEach((m,i)=>{const option=el("option",m.model_key+" · "+(m.kind==="sdk"?"Codex 订阅":m.route_name));option.value=String(i+1);select.append(option);});
+    rows.forEach((m,i)=>{const option=el("option",m.model_key+" · "+(m.kind==="sdk"?(m.subscription||"Codex")+" 订阅":m.route_name));option.value=String(i+1);select.append(option);});
     if(p&&state.policy_valid){const i=rows.findIndex(m=>m.model_key===p.model_key);if(i>=0)select.value=String(i+1);}
     const modelLabel=el("label","TG 口粮");modelLabel.htmlFor=select.id;
     area.append(modelLabel,select);

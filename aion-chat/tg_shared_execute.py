@@ -235,3 +235,51 @@ async def _execute_leased(actor,request_id,model_key,grant_revision,policy_revis
         # Fail closed if writing the receipt fails: the unresolved record
         # continues to occupy the slot. Never retry a network attempt.
         budget.finish(admission,outcome)
+
+async def execute_agy(actor,request_id,policy,data,*,dispatch_allowed):
+    import tg_codex_grants as grants
+    import tg_codex_budget as sdk_budget
+    import tg_codex_gateway as gateway
+    import jasper_agent_client as native
+    import hashlib,os
+    if actor!="ai3" or not grants.agy_route(actor,policy["model_key"]):
+        raise ExecutionError("agy_not_selected")
+    owner=data["sender_id"]==os.getenv("AIONSHOME_TG_SHARED_OWNER_ID","")
+    messages,photos=gateway._split_current_images(data["messages"],owner or data.get("chat_kind") in ("small_group","big_group"))
+    if not isinstance(messages,list) or not 1<=len(messages)<=MAX_MESSAGES or any(
+        not isinstance(m,dict) or set(m)!={"role","content"} or m["role"] not in ("system","user","assistant")
+        or not isinstance(m["content"],str) or not m["content"].strip() for m in messages
+    ) or messages[-1]["role"]!="user":
+        raise ExecutionError("invalid_messages")
+    # No Home owner prompt construction, callbacks or native tools. Context is
+    # the already scope-filtered Telegram input, explicitly marked as history.
+    prompt="Telegram turn. Reply using only the supplied context and current request. Do not use native tools, terminal, filesystem or unrelated sessions. Existing Home tool tags are handled by the bot.\n"+json.dumps(messages,ensure_ascii=False,separators=(",",":"))
+    if len(prompt.encode())>131072:raise ExecutionError("input_too_large")
+    images=[]
+    if photos:
+        urls=await asyncio.to_thread(gateway._image_urls,photos,prompt,policy["input_bytes"])
+        images=[{"mimeType":"image/jpeg","data":url.split(",",1)[1]} for url in urls]
+    size=len(json.dumps({"text":prompt,"images":images},ensure_ascii=False,separators=(",",":")).encode())
+    if size>policy["input_bytes"]:raise ExecutionError("input_too_large")
+    get_context=lambda:None
+    with budget.execution_lease(actor) as lease:
+        a=sdk_budget.claim(actor,request_id,policy["model_key"],policy["grant_revision"],policy["revision"],input_bytes=size,lease=lease,get_context=get_context)
+        outcome="not_sent";usage=None
+        def dispatch():
+            nonlocal outcome
+            if not dispatch_allowed():return False
+            sdk_budget.check(a,lease,get_context,transition=True)
+            outcome="uncertain"
+            return True
+        try:
+            result=await native.request("tg_shared",origin="tg",selected_mode=True,
+                      request_id="shared-"+hashlib.sha256(request_id.encode()).hexdigest(),text=prompt,
+                      shared_model=a.authorization.snapshot["model"],shared_owner=owner,
+                      images=images or None,dispatch_allowed=dispatch)
+            if not result.get("ok"):raise ExecutionError("agy_execution_unconfirmed")
+            usage=result.get("usage");outcome="completed"
+            return {"text":result["text"],"truncated":False,"reported_usage":usage}
+        except native.NativeUnavailable:
+            raise ExecutionError("agy_execution_unconfirmed") from None
+        finally:
+            sdk_budget.finish(a,lease,outcome,agy_usage=usage if outcome=="completed" else None)

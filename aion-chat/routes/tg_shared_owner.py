@@ -56,20 +56,21 @@ def _view(actor):
     _actor(actor)
     rows=library.owner_inventory(actor)
     sdk_rows={x["model_key"]:x for x in sdk_grants.inventory(actor,sdk_gateway.get_context)}
-    rows=[sdk_rows.get(x["model_key"],x) if x["kind"]=="sdk" else x for x in rows]
+    rows=[sdk_rows.get(x["model_key"],x) if x["kind"]=="sdk" else x for x in rows if x["model_key"] not in sdk_rows or x["kind"]=="sdk"]
+    rows += [x for x in sdk_rows.values() if not any(y["model_key"]==x["model_key"] for y in rows)]
     selected=budget.policy(actor)
     current=next((x for x in rows if selected and x["model_key"]==selected["model_key"]),None)
     valid=bool(current and current["status"]=="granted" and current["revision"]==selected["grant_revision"])
     sdk_selected=bool(selected and selected["output_tokens"]==0)
     ready=configuration_state(actor)
-    sdk_ready=sdk_gateway.ready(actor)
+    sdk_ready=sdk_gateway.ready(actor) if actor!="ai3" else bool(sdk_grants.agy_key(actor))
     usage=budget.recent(actor,30)
     sdk_usage={x["request_id"]:x for x in sdk_budget.recent(actor,100)}
     for item in usage:
         if item["output_tokens"]==0:
-            item.update(kind="sdk",output_tokens=None,reported_usage=sdk_usage.get(item["request_id"],{}).get("reported_usage"))
+            item.update(kind="sdk",subscription="AGY" if item["model_key"].startswith("AGY · ") else "Codex",output_tokens=None,reported_usage=sdk_usage.get(item["request_id"],{}).get("reported_usage"))
     if sdk_selected:
-        selected={**selected,"output_tokens":None,"kind":"sdk"}
+        selected={**selected,"output_tokens":None,"kind":"sdk","subscription":"AGY" if selected["model_key"].startswith("AGY · ") else "Codex"}
     receipt=budget.current_receipt(actor,selected["model_key"],selected["grant_revision"],selected["revision"]) if selected and valid else None
     private=library.private_setting(actor)
     groups=library.group_settings(actor)

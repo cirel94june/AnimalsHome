@@ -97,3 +97,54 @@ def test_read_only_default_and_no_output_cap_on_relay(budget):
     g=lib.grant("connor","model-a","",next(x for x in lib.owner_inventory("connor") if x["model_key"]=="model-a")["ticket"])
     error("invalid_limit",b.set_policy,"connor","model-a",g,"",hourly=2,daily=3,input_bytes=1000,output_tokens=0)
     assert not b.DB.exists()
+
+def test_agy_shared_explicit_grant_scope_and_usage(budget,monkeypatch):
+    import config, asyncio, jasper_agent_client as native, tg_shared_execute as executor
+    config.SETTINGS[native.HOME_MODEL_KEY]="native-fixture"
+    preview=grants.inventory("ai3",lambda:None)[0]
+    assert preview["subscription"]=="AGY"
+    key=preview["model_key"]
+    with pytest.raises(lib.Refused):grants.grant("aion",key,"",preview["ticket"],lambda:None)
+    rev=grants.grant("ai3",key,"",preview["ticket"],lambda:None)
+    policy=sdk.set_policy("ai3",key,rev,"",hourly=5,daily=10,input_bytes=10000,get_context=lambda:None)
+    calls=[]
+    async def fake(op,**kwargs):
+        assert op=="tg_shared" and kwargs["shared_owner"] is False and kwargs["shared_model"]=="native-fixture"
+        assert kwargs["dispatch_allowed"]()
+        calls.append(kwargs["text"])
+        return {"ok":True,"text":"reply","usage":{"inputTokens":2,"outputTokens":3,"cachedReadTokens":1,"cachedWriteTokens":0,"totalTokens":6}}
+    monkeypatch.setattr(native,"request",fake)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_OWNER_ID","12")
+    data={"sender_id":"13","messages":[{"role":"user","content":"group test"}]}
+    async def run():return await executor.execute_agy("ai3","request-xyz",b.policy("ai3"),data,dispatch_allowed=lambda:True)
+    assert asyncio.run(run())["text"]=="reply"
+    assert sdk.recent("ai3")[0]["reported_usage"]["cachedReadTokens"]==1
+    assert b.recent("ai3")[0]["status"]=="completed"
+    with pytest.raises(b.Refused):asyncio.run(run())
+    assert len(calls)==1
+    config.SETTINGS[native.HOME_MODEL_KEY]="changed"
+    with pytest.raises(lib.Refused):grants.resolve("ai3",key,lambda:None)
+
+def test_agy_group_friend_current_image(budget,monkeypatch):
+    import config,asyncio,jasper_agent_client as native,tg_shared_execute as executor
+    from PIL import Image
+    import base64,io
+    config.SETTINGS[native.HOME_MODEL_KEY]="native-fixture"
+    preview=grants.inventory("ai3",lambda:None)[0];key=preview["model_key"]
+    rev=grants.grant("ai3",key,"",preview["ticket"],lambda:None)
+    sdk.set_policy("ai3",key,rev,"",hourly=5,daily=10,input_bytes=100000,get_context=lambda:None)
+    async def fake(op,**kwargs):
+        assert kwargs["dispatch_allowed"]()
+        assert kwargs["shared_owner"] is False
+        assert kwargs["images"][0]["mimeType"]=="image/jpeg"
+        return {"ok":True,"text":"reply"}
+    monkeypatch.setattr(native,"request",fake)
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_OWNER_ID","12")
+    buf=io.BytesIO();Image.new("RGB",(40,40)).save(buf,format="PNG")
+    data={"sender_id":"13","chat_kind":"big_group","messages":[{"role":"user","content":[
+        {"type":"text","text":"picture"},{"type":"_bot_image","media_type":"image/png","data":base64.b64encode(buf.getvalue()).decode()}]}]}
+    assert asyncio.run(executor.execute_agy("ai3","request-abc",b.policy("ai3"),data,dispatch_allowed=lambda:True))["text"]=="reply"
+    assert sdk.recent("ai3")[0]["reported_usage"] is None
+    data["chat_kind"]="private"
+    with pytest.raises(ValueError):
+        asyncio.run(executor.execute_agy("ai3","request-def",b.policy("ai3"),data,dispatch_allowed=lambda:True))
