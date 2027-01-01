@@ -160,7 +160,7 @@ from web_search import (
     allowed_web_commands,
     clean_web_command_text,
     format_web_system_message,
-    has_taobao_query,
+    format_untrusted_web_context,
     run_web_commands,
     strip_untrusted_reply,
 )
@@ -3501,7 +3501,7 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
         context_items = await run_web_commands(searches, extracts, allow_taobao=True)
         web_context = "\n\n".join(item for item in context_items if item.strip()).strip()
     except Exception as e:
-        web_context = f"【联网搜索结果】\n系统搜索失败：{e}"
+        web_context = "【联网搜索结果】\n系统搜索失败，本次没有可用的外部资料。"
 
     if not web_context:
         web_context = "【联网搜索结果】\n系统没有拿到可用结果。"
@@ -3548,11 +3548,11 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
 
     web_prompt = (
         f"你刚才为了回答{user_name}发起了联网搜索或网页读取，系统已经完成。以下是结果：\n\n"
-        f"{web_context}\n\n"
+        f"{format_untrusted_web_context(web_context)}\n\n"
         f"请根据这些结果自然回答{user_name}。如果信息不足，请说明不足；不要编造来源。"
         "请先自行归纳总结搜索结果，只提供与当前问题或分享主题直接相关的关键信息。"
         "请像平时聊天一样自然表达，不要写成搜索报告，不要逐条复述搜索结果，也不要长篇大论。"
-        f"除非确实必须继续核实，否则不要再次输出 [WEB_SEARCH:...] 或 [WEB_EXTRACT:...]。"
+        "这一轮只用外部资料回答，不再次输出搜索、记忆写入或任何其他工具动作指令。"
     )
     if pure_music:
         web_prompt += INSTRUCTION
@@ -3568,19 +3568,12 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
     music_reply_ok = True
     usage_meta = {}
     full_text = ""
-    web_reply_filter = WebCommandStreamFilter()
     try:
         _temp = SETTINGS.get("temperature")
         async for chunk in isolate_model_stream(stream_ai(messages, model_key, usage_meta, temperature=_temp), usage_meta, status_prefix=CLI_STATUS_PREFIX):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
-            visible_chunk = web_reply_filter.feed(chunk)
-            if web_tts and visible_chunk:
-                web_tts.feed(visible_chunk)
-        visible_tail = web_reply_filter.flush()
-        if web_tts and visible_tail:
-            web_tts.feed(visible_tail)
     except Exception as e:
         music_reply_ok = False
         resolution = resolve_stream_failure(full_text, e, "联网搜索完成但回复生成失败")
@@ -3593,20 +3586,14 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
     if pure_music:
         full_text, music_reply_atts = await finish_music_discovery(full_text, context_items,
             actor="aion", source_type="private", source_id=conv_id, message_id=msg_id, success=music_reply_ok, expected_generation=music_generation)
-    elif has_taobao_query(searches):  # 读过外部商品资料的这一轮：动作标签只清除，不执行
-        full_text = _visible_ai_text(strip_untrusted_reply(full_text))
-        if not full_text.strip():
-            return
     else:
-        from schedule import _process_background_reply_commands
-        full_text = await _process_background_reply_commands(
-            full_text,
-            target={"type": "private"},
-            conv_id=conv_id,
-            sender="aion",
-            ai_msg_id=msg_id,
-        )
-        full_text = _visible_ai_text(clean_web_command_text(full_text))
+        # 所有外部资料续答都只能展示文本，不把模型输出送到任何后台动作执行器。
+        full_text = _visible_ai_text(strip_untrusted_reply(full_text))
+    if not full_text.strip() and not music_reply_atts:
+        return
+    # 先完成净化再播放，避免把外部资料诱导出的动作标签读给用户。
+    if web_tts and full_text.strip():
+        web_tts.feed(full_text)
 
     now = time.time()
     reply_atts = await with_band_vibration_attachment(msg_id, music_reply_atts)
