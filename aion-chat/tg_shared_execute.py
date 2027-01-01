@@ -278,7 +278,7 @@ async def execute_agy(actor,request_id,policy,data,*,dispatch_allowed):
                       images=images or None,dispatch_allowed=dispatch)
             if not result.get("ok"):raise ExecutionError("agy_execution_unconfirmed")
             usage=result.get("usage");outcome="completed"
-            return {"text":result["text"],"truncated":False,"reported_usage":usage}
+            return gateway.bounded_response({"text":result["text"],"reported_usage":usage},policy["model_key"])
         except native.NativeUnavailable:
             raise ExecutionError("agy_execution_unconfirmed") from None
         finally:

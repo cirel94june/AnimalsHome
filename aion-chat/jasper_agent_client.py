@@ -186,7 +186,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
             raise NativeUnavailable("AGY 等候队列已满，本次未发送")
         _HOME_WAITERS+=1
         try:
-            async with asyncio.timeout(QUEUE_WAIT):
+            async with asyncio.timeout(10 if shared else QUEUE_WAIT):
                 await _HOME_QUEUE.acquire()
                 queued=True
         except asyncio.TimeoutError:
@@ -196,7 +196,7 @@ async def request(op, *, origin="home", request_id=None, text=None, family_room=
     try:
         if queued and (not shared and (not home_selected() or selection_revision()!=revision) or (cancel_event is not None and cancel_event.is_set())):
             raise NativeUnavailable("口粮设置已改变，本次未发送")
-        return await asyncio.wait_for(once(),185 if op in ("turn","chat","activity","tg_shared") else (32 if op=="models" else 8))
+        return await asyncio.wait_for(once(),100 if shared else (185 if op in ("turn","chat","activity") else (32 if op=="models" else 8)))
     except FileNotFoundError:
         if op=="status": return {"ok":True,"state":"offline","busy":False,"reset_required":False}
         raise NativeUnavailable("native_service_offline") from None

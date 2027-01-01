@@ -137,13 +137,14 @@ def test_agy_group_friend_current_image(budget,monkeypatch):
         assert kwargs["dispatch_allowed"]()
         assert kwargs["shared_owner"] is False
         assert kwargs["images"][0]["mimeType"]=="image/jpeg"
-        return {"ok":True,"text":"reply"}
+        return {"ok":True,"text":"长"*50000}
     monkeypatch.setattr(native,"request",fake)
     monkeypatch.setenv("AIONSHOME_TG_SHARED_OWNER_ID","12")
     buf=io.BytesIO();Image.new("RGB",(40,40)).save(buf,format="PNG")
     data={"sender_id":"13","chat_kind":"big_group","messages":[{"role":"user","content":[
         {"type":"text","text":"picture"},{"type":"_bot_image","media_type":"image/png","data":base64.b64encode(buf.getvalue()).decode()}]}]}
-    assert asyncio.run(executor.execute_agy("ai3","request-abc",b.policy("ai3"),data,dispatch_allowed=lambda:True))["text"]=="reply"
+    r=asyncio.run(executor.execute_agy("ai3","request-abc",b.policy("ai3"),data,dispatch_allowed=lambda:True))
+    assert r["truncated"] and r["text"].endswith("已截断）")
     assert sdk.recent("ai3")[0]["reported_usage"] is None
     data["chat_kind"]="private"
     with pytest.raises(ValueError):
