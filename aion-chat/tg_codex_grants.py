@@ -37,7 +37,14 @@ def agy_key(actor):
     from jasper_agent_client import home_model_choice
     try:model=home_model_choice()
     except RuntimeError:return None
-    return "AGY · "+model if model else None
+    if not model:return None
+    key="AGY · "+model
+    # A custom relay with the same display key must never be reinterpreted
+    # as a subscription (or overwrite its grant).
+    if any(m["key"]==key for _,_,route in lib._raw_routes() for m in route["models"]):return None
+    cfg=config.model_snapshot(key)
+    if cfg and cfg.get("provider")!="antigravity_cli":return None
+    return key
 
 def agy_route(actor,key):
     return key is not None and key==agy_key(actor)

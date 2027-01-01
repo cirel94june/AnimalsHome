@@ -148,3 +148,11 @@ def test_agy_group_friend_current_image(budget,monkeypatch):
     data["chat_kind"]="private"
     with pytest.raises(ValueError):
         asyncio.run(executor.execute_agy("ai3","request-def",b.policy("ai3"),data,dispatch_allowed=lambda:True))
+
+def test_agy_key_collision_closed(budget):
+    import config,jasper_agent_client as native
+    config.SETTINGS[native.HOME_MODEL_KEY]="native-fixture"
+    assert grants.agy_key("ai3")=="AGY · native-fixture"
+    config.MODELS["AGY · native-fixture"]={"provider":"custom_openai","model":"native-fixture"}
+    assert grants.agy_key("ai3") is None
+    assert grants.inventory("ai3",lambda:None)==[]
