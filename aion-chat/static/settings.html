@@ -702,17 +702,17 @@ body[data-theme="light"] .transport-mode-btn.is-active {
         </div>
         <div class="field">
           <label class="form-label">硅基流动 API Key</label>
-          <input class="form-input mono-input" type="text" id="sfKeyInput" placeholder="输入硅基流动 API Key..." autocomplete="off">
+          <input class="form-input mono-input" type="password" id="sfKeyInput" placeholder="输入硅基流动 API Key..." autocomplete="off">
           <p class="hint">硅基流动的语音和语音转文字要用。不填的话这两样用不了硅基这条线，聊天不受影响。</p>
         </div>
         <div class="field">
           <label class="form-label">Tavily API Key（联网搜索）</label>
-          <input class="form-input mono-input" type="text" id="tavilyApiKeyInput" placeholder="输入 Tavily API Key..." autocomplete="off">
+          <input class="form-input mono-input" type="password" id="tavilyApiKeyInput" placeholder="输入 Tavily API Key..." autocomplete="off">
           <p class="hint">AI 联网搜索用的。你已经填好了，不用动。</p>
         </div>
         <div class="field full">
           <label class="form-label">网易云 MUSIC_U Cookie（VIP 点歌）</label>
-          <input class="form-input mono-input" type="text" id="neteaseMusicUInput" placeholder="浏览器 F12 → Cookie → MUSIC_U" autocomplete="off">
+          <input class="form-input mono-input" type="password" id="neteaseMusicUInput" placeholder="浏览器 F12 → Cookie → MUSIC_U" autocomplete="off">
           <p class="hint">你的网易云登录凭证，填了能放 VIP 歌。不填只能放免费歌。别发到聊天里。</p>
         </div>
       </div>
@@ -903,7 +903,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             </div>
             <div class="field">
               <label class="form-label">API Key</label>
-              <input class="form-input mono-input" type="text" id="sentinelApiKeyInput" placeholder="中转站 / 硅基流动的 API Key" autocomplete="off">
+              <input class="form-input mono-input" type="password" id="sentinelApiKeyInput" placeholder="中转站 / 硅基流动的 API Key" autocomplete="off">
             </div>
             <div class="field full">
               <label class="form-label">模型名称</label>
@@ -923,7 +923,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             </div>
             <div class="field">
               <label class="form-label">API Key</label>
-              <input class="form-input mono-input" type="text" id="embeddingApiKeyInput" placeholder="留空则复用 Gemini Free Key" autocomplete="off">
+              <input class="form-input mono-input" type="password" id="embeddingApiKeyInput" placeholder="留空则复用 Gemini Free Key" autocomplete="off">
             </div>
             <div class="field full">
               <label class="form-label">模型名称</label>
@@ -989,7 +989,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
         <div class="settings-grid">
           <div class="field full">
             <label class="form-label">MCP Token</label>
-            <input class="form-input mono-input" type="text" id="luckinMcpTokenInput" placeholder="从瑞幸开放平台复制 Bearer Token" autocomplete="off">
+            <input class="form-input mono-input" type="password" id="luckinMcpTokenInput" placeholder="从瑞幸开放平台复制 Bearer Token" autocomplete="off">
           </div>
           <div class="field">
             <label class="form-label">默认经度</label>
@@ -1128,6 +1128,25 @@ function newCustomModel() {
   return { key: "", model: "", protocol: "openai", vision: true, audio: false, video: false, use_default_reasoning_effort: true, reasoning_effort: "high" };
 }
 
+// Stored credentials are represented by this constant, never by secret characters.
+const STORED_SECRET = "__AH_STORED_SECRET__";
+const storedSecretInputs = ["geminiKeyInput","geminiFreeKeyInput","sentinelApiKeyInput",
+  "embeddingApiKeyInput","imageGenApiKeyInput","asrApiKeyInput","sfKeyInput",
+  "minimaxTtsKeyInput","elevenKey","tavilyApiKeyInput","neteaseMusicUInput","luckinMcpTokenInput"];
+const secretHint = "已保存的 Key 不回显；保持原占位不变即保留，选中后输入即替换，清空并保存即删除。";
+function selectStoredSecret(input) { if (input.value === STORED_SECRET) input.select(); }
+function maskStoredValue(value) { return String(value || "").trim() ? STORED_SECRET : ""; }
+function maskRouteKeys(routes) {
+  return (routes || []).map(r => ({...r, api_key:maskStoredValue(r.api_key)}));
+}
+function maskSavedGlobalSecrets() {
+  for (const id of storedSecretInputs) {
+    const input = $(id);
+    if (input) input.value = maskStoredValue(input.value);
+  }
+  for (const profile of Object.values(imageProfiles || {}))
+    if (profile && profile.api_key) profile.api_key = STORED_SECRET;
+}
 function newCustomRoute() {
   return { id: makeRouteId(), name: "", base_url: "", api_key: "", cache_marker: true, cache_ttl: "1h", models: [newCustomModel()], collapsed: false };
 }
@@ -1352,7 +1371,7 @@ function applyCustomEndpoint(routeIndex, input) {
     const from = bucket.host || "原地址";
     if (!window.confirm("确认这是同一供应商的官方新地址？\n\n"+from+" → "+target.host+
       "\n将此地址下 "+indices.length+" 个分组保留各自原 Key，不用重新填写。"+
-      "\n保存设置或主动拉取模型后，新地址会收到这些 Key。若不是同一供应商，请取消。"+
+      "\n保存设置后，新地址会收到这些 Key；保留旧 Key 时请先保存再拉取模型。若不是同一供应商，请取消。"+
       "\n此次只改草稿，旧协议检测结果失效。")) {
       input.value=old; return;
     }
@@ -1495,7 +1514,7 @@ function renderCustomRoutes(forceOpen) {
 
             '<label class="route-field">' +
               '<span>分组 API Key</span>' +
-              '<input class="form-input mono-input" type="password" autocomplete="off" value="' + escAttr(route.api_key) + '" placeholder="可留空；填写后作为 Bearer Token" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
+              '<input class="form-input mono-input" type="password" autocomplete="off" value="' + escAttr(route.api_key) + '" placeholder="可留空；填写后作为 Bearer Token" title="' + escAttr(secretHint) + '" onfocus="selectStoredSecret(this)" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
             '</label>' +
           '</div>' +
           '<label class="vision-toggle" style="margin:8px 0 2px" title="在不变的人设和规则末尾加 Claude 的缓存标记，重复的部分按缓存价计费；中转站不认会自动去掉">' +
@@ -1681,7 +1700,7 @@ async function fetchRouteModels(routeIndex, button) {
   button.disabled = true;
   button.textContent = "正在问中转站…";
   try {
-    var res = await api("POST", "/api/custom-routes/models", { base_url: baseUrl, api_key: requestedKey }, { timeoutMs: 30000 });
+    var res = await api("POST", "/api/custom-routes/models", { base_url: baseUrl, api_key: requestedKey, route_id: route.id }, { timeoutMs: 30000 });
     // A group may have been removed or its credential changed while loading.
     const currentIndex = customModelRoutes.indexOf(route);
     if (currentIndex < 0 || (route.base_url || "").trim() !== baseUrl || (route.api_key || "").trim() !== requestedKey) return;
@@ -1981,7 +2000,7 @@ async function fetchSentinelModels(button) {
   button.disabled = true;
   button.textContent = "正在问中转站…";
   try {
-    var res = await api("POST", "/api/custom-routes/models", { base_url: baseUrl, api_key: $("sentinelApiKeyInput").value.trim() }, { timeoutMs: 30000 });
+    var res = await api("POST", "/api/custom-routes/models", { base_url: baseUrl, api_key: $("sentinelApiKeyInput").value.trim(), saved_key_field: "sentinel" }, { timeoutMs: 30000 });
     var ids = res.models || [];
     var list = $("sentinelModelList");
     list.replaceChildren.apply(list, ids.map(function (id) { var o = document.createElement("option"); o.value = id; return o; }));
@@ -2114,6 +2133,10 @@ function updateAsrProviderUi(usePreset) {
       supports_safe_live: row.supports_safe_live === true
     };
   }) : [];
+  for (const id of storedSecretInputs) {
+    const input = $(id);
+    if (input) { input.title = secretHint; input.addEventListener("focus", () => selectStoredSecret(input)); }
+  }
   $("geminiKeyInput").value = s.gemini_key || "";
   $("geminiFreeKeyInput").value = s.gemini_free_key || "";
   $("sentinelRouteInput").value = s.sentinel_route === "codex_luna" ? "codex_luna" : "original";
@@ -2183,6 +2206,7 @@ async function loadElevenVoices() {
   $("elevenStatus").textContent = "正在保存并加载音色…";
   try {
     await api("PUT", "/api/settings", elevenSettings());
+    $("elevenKey").value = maskStoredValue($("elevenKey").value);
     const data = await api("GET", "/api/tts/elevenlabs-voices", undefined, {timeoutMs: 40000});
     $("elevenVoiceOptions").replaceChildren();
     for (const voice of data.voices || []) {
@@ -2292,7 +2316,8 @@ async function saveSettings() {
     return;
   }
   if (saved && typeof saved.custom_routes_rev === "number") customRoutesRev = saved.custom_routes_rev;
-  savedCustomRoutes = copyRouteSnapshot(saved?.custom_model_routes || customRoutes);
+  savedCustomRoutes = copyRouteSnapshot(maskRouteKeys(saved?.custom_model_routes || customRoutes));
+  maskSavedGlobalSecrets();
   customModelRoutes = normalizeRoutesForUi(savedCustomRoutes, collapsedState);
   rememberProtocolProbeRoutes();
   renderCustomRoutes();
