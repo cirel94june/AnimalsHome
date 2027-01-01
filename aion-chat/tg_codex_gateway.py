@@ -173,7 +173,7 @@ async def execute(actor,request_id,policy,data,*,dispatch_allowed):
     bind=binding.private_scope if data["chat_kind"]=="private" else binding.group_scope
     scope=bind(installed.scope_secret,actor=actor,chat_kind=data["chat_kind"],
                 paired_owner_id=owner,sender_id=int(data["sender_id"]),chat_id=int(data["chat_id"]))
-    normalized,photos=_split_current_images(data["messages"],actor=="connor" and str(data["sender_id"])==str(owner))
+    normalized,photos=_split_current_images(data["messages"],actor=="connor" and (data["chat_kind"] in ("small_group","big_group") or str(data["sender_id"])==str(owner)))
     fixed,history=_prepare(normalized)
     images=await asyncio.to_thread(_image_urls,photos,sessions._wire(fixed,history),policy["input_bytes"]) if photos else ()
     # First release: new thread each request. No trusted TG save/receipt
