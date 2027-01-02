@@ -29,7 +29,11 @@
     const generation=++sequence, target=actor;
     loading=true;state=null;render();status("读取中…");
     try{
-      const data=await request("/api/tg-shared-library?actor="+encodeURIComponent(target));
+      const [data,cardData]=await Promise.all([
+        request("/api/tg-shared-library?actor="+encodeURIComponent(target)),
+        request("/api/actors").catch(()=>null)
+      ]);
+      data.homeCard=cardData?.actors?.find(a=>a.id===target)||null;
       if(generation!==sequence)return false;
       if(data.actor!==target||!Array.isArray(data.models)||!data.limits)throw Error("返回格式异常");
       state=data;loading=false;render();status("");return true;
@@ -142,7 +146,15 @@
       const receipt=state.current_receipt;
       area.append(el("p",receipt?"当前选择最近一次家庭执行："+(outcomes[receipt.status]||"未知")+"（不代表 Telegram 已送达）":"等待当前选择的第一条 TG 请求","muted"));
     }
-    if(p)area.append(el("p","已保存模型："+p.model_key,"muted"));
+    const h=state.homeCard;
+    area.append(el("p","Home 当前："+(h?.home_model_effective||"未确认"),"muted"));
+    if(h)area.append(el("p","Home 后台："+(h.background_model_effective||"未确认 / 未配置"),"muted"));
+    if(p)area.append(el("p","TG 独立固定口粮："+p.model_key,"muted"));
+    else area.append(el("p","TG 尚未选共享口粮。","muted"));
+    if(h?.native_home_selected && p && p.model_key!==h.home_model_effective)
+      area.append(el("p","Home 与 TG 不是同一口粮；Home 换粮不会自动改 TG。请选择已授权的 TG 口粮后确认。","protection"));
+    if(h?.native_home_selected && h.home_model_effective==="AGY · 订阅自身默认")
+      area.append(el("p","AGY 共享须在 Home 内置订阅目录选定具体型号；只选默认不能绑定 TG。","protection"));
     if(p&&p.kind==="sdk"&&!state.sdk_ready)area.append(el("p","订阅已选择，但运行环境未启用；不会自动换回普通线路。","protection"));
     const rows=state.models.filter(m=>m.status==="granted"&&["relay","sdk"].includes(m.kind));
     const select=el("select");select.id="selected-model";select.setAttribute("aria-label","固定共享模型");
