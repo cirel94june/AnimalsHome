@@ -9,6 +9,7 @@ import hashlib
 from contextlib import closing
 import hmac
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -27,6 +28,7 @@ import tg_codex_grants as sdk_grants
 from request_limits import read_body_limited
 
 router=APIRouter()
+_shared_log=logging.getLogger(__name__)
 HEADERS={"Cache-Control":"no-store"}
 MAX_BODY=512*1024
 MAX_IMAGE_BODY=16*1024*1024
@@ -248,7 +250,11 @@ async def execute(request:Request):
             raise HTTPException(409,str(error)) from None
         raise HTTPException(502,"sdk_execution_unconfirmed") from None
     except executor.ExecutionError as error:
-        raise HTTPException(502,error.code) from None
+        # A confirmed application-level relay failure is not a broken Home proxy.
+        # Keep its bounded reason intact across gateways that replace 502 bodies.
+        # Never log the request ID, model key, URL, headers or provider body.
+        _shared_log.warning("tg_shared_execute_failed actor=%s reason=%s",actor,error.code)
+        raise HTTPException(424,error.code,headers=HEADERS) from None
     except (sqlite3.Error,library.Refused):
         raise HTTPException(503,"shared_state_unavailable") from None
     except (ValueError,OSError):
