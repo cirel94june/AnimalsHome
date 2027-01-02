@@ -731,7 +731,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
           <p class="sub-title">默认模型</p>
           <div class="settings-grid">
             <div class="field full">
-              <label class="form-label" for="defaultModelInput">没单独选过模型的地方都用它</label>
+              <label class="form-label" for="defaultModelInput">仅供未单独选粮的功能使用（不是三只动物的换粮开关）</label>
               <select class="form-input" id="defaultModelInput"></select>
             </div>
           </div>
@@ -748,7 +748,7 @@ body[data-theme="light"] .transport-mode-btn.is-active {
             <button class="ghost-btn" type="button" id="codexModelsRefreshBtn" onclick="refreshCodexModels()">⟳ 刷新 Codex 模型</button>
           </div>
           <p class="form-label" style="margin-top:16px">AGY · Google 订阅</p>
-          <p class="hint">当前授权给狗蛋：选择型号后，Home 的文字聊天、接力与原有文字自主活动统一使用订阅。图片、语音及旧式工具暂不兼容，失败不自动换粮。</p>
+          <p class="hint">狗蛋 Home 聊天及已接入的自主活动使用这里选定的 AGY。普通备用口粮仍在 <a href="/ai-cards">AI 名片</a>；TG 是独立的 <a href="/tg-shared-library">共享口粮</a>，不会随 Home 自动换粮。</p>
           <p id="jasperNativeState" class="hint" role="status">读取中…</p>
           <div class="section-actions">
             <button type="button" class="ghost-btn" id="jasperNativeOn" disabled>狗蛋使用 AGY</button>
@@ -2120,6 +2120,7 @@ function updateAsrProviderUi(usePreset) {
   }
 }
 
+var defaultModelOpened = null;
 (async function init() {
   var loaded = await Promise.all([
     api("GET", "/api/settings"),
@@ -2143,6 +2144,7 @@ function updateAsrProviderUi(usePreset) {
   loadSentinelCodexModels(s.sentinel_codex_model || "gpt-5.6-luna");
   loadSentinelBackupModels(s.sentinel_backup_model || "");
   fillDefaultModel(Array.isArray(loaded[1]) ? loaded[1] : [], s.default_model || "");
+  defaultModelOpened = $("defaultModelInput").value;
   renderCodexModels();
   $("sentinelBaseUrlInput").value = s.sentinel_base_url || "";
   $("sentinelApiKeyInput").value = s.sentinel_api_key || "";
@@ -2290,7 +2292,7 @@ async function saveSettings() {
     sentinel_model: $("sentinelModelInput").value.trim(),
     sentinel_codex_model: $("sentinelCodexModelInput").value,
     sentinel_backup_model: $("sentinelBackupInput").value,
-    default_model: $("defaultModelInput").value,
+    ...(defaultModelOpened !== null && $("defaultModelInput").value !== defaultModelOpened ? {default_model: $("defaultModelInput").value} : {}),
     embedding_base_url: $("embeddingBaseUrlInput").value.trim(),
     embedding_api_key: $("embeddingApiKeyInput").value.trim(),
     embedding_model: $("embeddingModelInput").value.trim(),
@@ -2315,6 +2317,11 @@ async function saveSettings() {
     showToast(err.message || "保存失败");
     return;
   }
+  if (saved && typeof saved.default_model === "string") {
+    defaultModelOpened = saved.default_model;
+    if (![...$("defaultModelInput").options].some(o=>o.value===defaultModelOpened)) $("defaultModelInput").append(new Option(defaultModelOpened,defaultModelOpened));
+    $("defaultModelInput").value = defaultModelOpened;
+  } else { defaultModelOpened = $("defaultModelInput").value; }
   if (saved && typeof saved.custom_routes_rev === "number") customRoutesRev = saved.custom_routes_rev;
   savedCustomRoutes = copyRouteSnapshot(maskRouteKeys(saved?.custom_model_routes || customRoutes));
   maskSavedGlobalSecrets();
@@ -2480,7 +2487,7 @@ async function mode(op){
     const data=await api({op});
     routeState={selected:data.selected,state:data.state||"offline"};
     selectedModel=data.model||null;drawModels();
-    state.textContent=data.selected?("已选择 AGY（狗蛋 Home）"+(data.state&&data.state!=="enabled"?"（监听未就绪或尚待使用）":"")):"当前使用原口粮";
+    state.textContent=data.selected?("Home 当前：AGY · "+(selectedModel||"订阅自身默认")+(data.state&&data.state!=="enabled"?"（监听未就绪或尚待使用）":"")):"Home 当前：普通口粮（见 AI 名片）";
     pending=false;buttons();
   }catch(e){state.textContent=e.message+"。刷新后核对当前选择。";pending=false;buttons(op!=="status");}
 }
@@ -2492,6 +2499,7 @@ async function models(choosing){
     if(Array.isArray(data.models)){listed=data.models;nativeCurrent=data.current;catalogRead=true;}
     selectedModel=data.model||null;
     drawModels();
+    if(routeState.selected) state.textContent="Home 当前：AGY · "+(selectedModel||"订阅自身默认")+(routeState.state!=="enabled"?"（监听未就绪或尚待使用）":"");
     hint.textContent=choosing?"模型选择已保存。后续每次 AGY 对话由原生会话确认；不可用时不会换粮。":("已读取 "+listed.length+" 个模型，"+(data.source==="session"?"来自当前原生会话。":"来自新打开的原生会话，未发送聊天。"));
   }catch(e){hint.textContent=e.message+"。";}
   pending=false;buttons();
@@ -2499,6 +2507,7 @@ async function models(choosing){
 picker.addEventListener("change",()=>buttons());
 refresh.addEventListener("click",()=>models(false));save.addEventListener("click",()=>models(true));
 on.addEventListener("click",()=>mode("native"));off.addEventListener("click",()=>mode("original"));mode("status");
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!pending&&picker.value===(selectedModel||""))mode("status");});
 })();
 </script>
 </body>
