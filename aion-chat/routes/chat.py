@@ -1060,7 +1060,8 @@ async def _private_action_notice(conv_id: str, msg_id: str, action: str) -> None
             "activity": ("📊", "正在查看用户动态……"),
             "poi": ("📍", "正在搜索附近……"),
         }[action]
-        await _hug_pillow_sys_msg(conv_id, f"{icon} {name}{label}", after_msg_id=msg_id, model_context=False)
+        await _hug_pillow_sys_msg(conv_id, f"{icon} {name}{label}", after_msg_id=msg_id,
+                                  model_context=action in ("selfie", "draw"))
     except Exception as error:
         print(f"[ActionNotice] status unavailable: {type(error).__name__}")
 
@@ -2909,13 +2910,7 @@ async def _do_image_gen(conv_id: str, trigger_msg_id: str, prompt: str, is_selfi
             from image_gen import failure_reason
             reason = failure_reason()
             await manager.broadcast({"type": "image_gen_failed", "data": {"conv_id": conv_id, "trigger_msg_id": trigger_msg_id, 'reason': reason}})
-            now = time.time()
-            notice_id = f'msg_{time.time_ns()}_image_failed'
-            async with get_db() as db:
-                await db.execute('INSERT INTO messages (id,conv_id,role,content,created_at) VALUES (?,?,?,?,?)',
-                                 (notice_id, conv_id, 'system', reason, now))
-                await db.commit()
-            await manager.broadcast({'type':'msg_created','data':{'id':notice_id,'conv_id':conv_id,'role':'system','content':reason,'created_at':now,'attachments':[]}})
+            await _hug_pillow_sys_msg(conv_id, reason, after_msg_id=trigger_msg_id, model_context=True)
             print("[image_gen] 生图失败，已通知前端")
     except Exception as e:
         print(f"[image_gen] 异步生图任务异常: {type(e).__name__}")
