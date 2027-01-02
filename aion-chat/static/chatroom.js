@@ -2297,7 +2297,7 @@ async function fetchCurrentModel(configPromise) {
   const initial = { aion: chatroomModel, connor: chatroomConnorModel, order: chatroomReplyOrder };
   const results = await Promise.allSettled([
     fetchChatroomModels(),
-    fetch('/api/conversations').then(resp => {
+    fetch('/api/conversations', { cache:'no-store' }).then(resp => {
       if (!resp.ok) throw new Error(`会话列表加载失败 (${resp.status})`);
       return resp.json();
     }).then(convs => {
@@ -6162,7 +6162,16 @@ function connectWS() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') crReconcileSyncEvents();
+  if (document.visibilityState === 'visible') {
+    crReconcileSyncEvents();
+    // Reopening a chat after switching food in another page must refresh the
+    // header without overwriting any unsubmitted group settings.
+    fetchCurrentModel().catch(()=>{});
+    const overlay = document.getElementById('settingsOverlay');
+    if (overlay?.classList.contains('active') && !crSettingsDirtyAt && currentRoom) {
+      openSettings().catch(()=>{});
+    }
+  }
 });
 
 // ══════════════════════════════════════════════════
