@@ -546,10 +546,10 @@ async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue, after_ms
     return msg
 
 
-async def _chatroom_action_notice(room_id: str, text: str, queue: asyncio.Queue, msg_id: str) -> None:
-    """Display only, without changing action gating or model context."""
+async def _chatroom_action_notice(room_id: str, text: str, queue: asyncio.Queue, msg_id: str, *, model_context: bool = False) -> None:
+    """Display status; drawing also keeps a scoped in-progress record for later turns."""
     try:
-        await _chatroom_sys_msg(room_id, text, queue, after_msg_id=msg_id, model_context=False)
+        await _chatroom_sys_msg(room_id, text, queue, after_msg_id=msg_id, model_context=model_context)
     except Exception as error:
         print(f"[ActionNotice] status unavailable: {type(error).__name__}")
 
@@ -1285,7 +1285,8 @@ async def _process_chatroom_commands(
         full_text = DRAW_CMD_PATTERN.sub("", full_text)
     if triggered.get("image_gen"):
         await _chatroom_action_notice(
-            room_id, f"📸 {who_label}在拍照……" if selfie_match else f"🎨 {who_label}在画图……", _q, msg_id)
+            room_id, f"📸 {who_label}在拍照……" if selfie_match else f"🎨 {who_label}在画图……", _q, msg_id,
+            model_context=True)
 
     # ── 视频通话 ──
     song_match = SONG_CMD_PATTERN.search(full_text)
