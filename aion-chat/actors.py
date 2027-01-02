@@ -253,8 +253,31 @@ def _sync_chatroom_model(actor_id: str, model: str) -> None:
 @router.get("/api/actors")
 async def api_list_actors():
     wb = load_worldbook()
+    rows = list_actors()
+    # Display the actual resolver's choice without changing any saved policy.
+    from routes.chatroom import _room_models
+    from seat_chat import seat_model
+    from memory_hub_jobs import background_model
+    import jasper_agent_client as native
+    aion_home, connor_home = _room_models(None)
+    for row in rows:
+        actor = row["id"]
+        home = aion_home if actor == "aion" else connor_home if actor == "connor" else seat_model(actor)
+        background = background_model(actor)
+        native_selected = native.is_native_route(home)
+        def label(key):
+            if native.is_native_route(key):
+                try:
+                    choice = native.home_model_choice()
+                except native.NativeUnavailable:
+                    return "AGY · 已选型号无法确认"
+                return "AGY · " + (choice or "订阅自身默认")
+            return str(key or "")
+        row["home_model_effective"] = label(home)
+        row["background_model_effective"] = label(background)
+        row["native_home_selected"] = native_selected
     return {"user": {"name": (wb.get("user_name") or "").strip() or "你", "avatar": "/public/UserIcon.png"},
-            "actors": list_actors()}
+            "actors": rows}
 
 
 # Hub 那边的别名（大小写不敏感）。Hub 窗口 11-06 给的
