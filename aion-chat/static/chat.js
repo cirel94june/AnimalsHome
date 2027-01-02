@@ -1885,6 +1885,7 @@ function renderModelSelect() {
   if(current && !visibleModels.some(m=>m.key===current) && !/^Codex(?:[- ]|$)/.test(current)){
     select.prepend(new Option(current+"（当前可选目录未返回，保留原设置）",current));select.value=current;
   }else if (!visibleModels.length) select.append(new Option('还没有线路（去设置 → 🧭 模型线路 接中转站）', ''));
+  if (current && visibleModels.some(m=>m.key===current)) select.value=current;
 }
 
 function showWhoseChat() {
@@ -2937,6 +2938,7 @@ async function selectConv(id) {
     $("chatTitle").textContent = conv.title;
     $("modelSelect").value = conv.model;
   }
+  refreshPrivateModelSelection().catch(()=>{});
   // Fetch annotations alongside messages, but don't hold the message view
   // behind two extra network round trips.
   const annotations = Promise.all([
@@ -3031,10 +3033,33 @@ async function delConv(id) {
   await api("DELETE", `/api/conversations/${id}`);
 }
 
-async function changeModel() {
-  if (!currentConvId) return;
-  await api("PUT", `/api/conversations/${currentConvId}`, { model: $("modelSelect").value });
+let modelReadSeq = 0, modelSaving = false;
+async function refreshPrivateModelSelection() {
+  if (!currentConvId || modelSaving) return;
+  const seq = ++modelReadSeq, convId = currentConvId;
+  const rows = await api("GET", "/api/conversations");
+  if (seq !== modelReadSeq || modelSaving || convId !== currentConvId) return;
+  const current = rows.find(c => c.id === convId);
+  if (!current) return;
+  conversations = rows;
+  renderModelSelect();
+  $("modelSelect").value = current.model;
 }
+async function changeModel() {
+  if (!currentConvId || modelSaving) return;
+  const convId = currentConvId, select = $("modelSelect"), chosen = select.value;
+  ++modelReadSeq;
+  modelSaving = true; select.disabled = true;
+  try {
+    await api("PUT", `/api/conversations/${convId}`, { model: chosen });
+    // All private windows use the card's current choice; do not cache the old model.
+    conversations = conversations.map(c => ({...c, model: chosen}));
+  } catch (e) { alert("换粮未确认：" + e.message); }
+  finally { modelSaving = false; select.disabled = false; }
+  await refreshPrivateModelSelection().catch(()=>{});
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden) refreshPrivateModelSelection().catch(()=>{});});
+window.addEventListener("pageshow",e=>{if(e.persisted) refreshPrivateModelSelection().catch(()=>{});});
 
 async function renameConv(id) {
   const conv = conversations.find(c => c.id === id);
