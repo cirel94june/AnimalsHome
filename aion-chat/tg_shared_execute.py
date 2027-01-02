@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,6 +18,8 @@ import relay_models
 import relay_protocol
 import tg_shared_library as library
 import tg_shared_budget as budget
+
+_relay_log=logging.getLogger(__name__)
 
 TOTAL_SECONDS = 120
 MAX_MESSAGES = 256
@@ -111,6 +114,7 @@ def _client():
 async def _response(response):
     status=response.status_code
     if status != 200:
+        _relay_log.warning("tg_shared_upstream_http status=%d",status)
         code = ("authorization_failed" if status in (401,403) else
                 "payment_required" if status==402 else "rate_limited" if status==429 else
                 "model_or_endpoint_missing" if status==404 else
