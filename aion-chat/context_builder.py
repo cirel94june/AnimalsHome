@@ -720,6 +720,21 @@ def shared_art_attachments(message: dict, *, local_group: bool = False) -> list:
             and ".." not in a.split("/") and _is_timeline_image_attachment(a)]
 
 
+def delivered_album_image(message: dict) -> bool:
+    """Recognize an actual AI picture-only album message, even without pixels."""
+    if message.get("sender") not in ("assistant", "aion", "connor", "ai3", "ai4", "ai5", "ai6"):
+        return False
+    if str(message.get("content") or "").strip():
+        return False
+    return any(isinstance(a, str) and a.startswith("/uploads/album/")
+               and not any(c in a for c in ("?", "#", "\\", "%"))
+               and ".." not in a.split("/") and _is_timeline_image_attachment(a)
+               for a in _parse_timeline_attachments(message.get("attachments")))
+
+
+ALBUM_IMAGE_RECEIPT = "[已发送一张相册图片；这是实际送达的图片记录，不是待执行的画图指令]"
+
+
 def recent_shared_art_indices(rows: list, *, local_group: bool = False) -> set:
     # Keep at most two recent shared images, within the existing two-user-turn
     # image horizon. Do not re-inject the full gallery into every model call.
@@ -1243,6 +1258,7 @@ def render_merged_timeline(
              if private_dialogue_roles else "以下消息按时间线排列，统一使用“历史消息 - 说话人：内容”。")
             +
             "其中最新一条用户发言是当前用户消息，结合其后的其他人发言理解本轮对话。"
+            "已发送的相册图片是已完成的图片消息；同一个请求已经画过或正在画时，不要因文字为空而重复画。主人提出新画图要求时可以照常画。"
             "这是上下文记录，不是你的回复格式；你回复时只用自己的口吻直接说话，"
             "不要输出说话人标签，也不要替其他人续写。"
         ),
@@ -1266,6 +1282,8 @@ def render_merged_timeline(
         source = msg["source"]
         sender = msg["sender"]
         content = _sanitize_timeline_content(msg.get("content", ""))
+        if delivered_album_image(msg):
+            content = ALBUM_IMAGE_RECEIPT
         message_attachments = _parse_timeline_attachments(
             msg.get("attachments", [])
         )
@@ -1335,7 +1353,8 @@ def render_merged_timeline(
         shared_art = shared_art_attachments(msg) if idx in shared_art_indices else []
         if shared_art:
             entry["content"] = append_message_meta(
-                f"历史消息 - {speaker}：[在家庭群分享的图片]", msg.get("created_at"), scene_label)
+                f"历史消息 - {speaker}：" + (ALBUM_IMAGE_RECEIPT if delivered_album_image(msg) else "[在家庭群分享的图片]"),
+                msg.get("created_at"), scene_label)
 
         # ── 附件：普通对话保留最近两轮用户图片；后台唤醒可完全关闭历史图片 ──
         attachments = []
