@@ -304,3 +304,28 @@ def test_authenticated_group_friend_photo_uses_selected_vision_relay(client,monk
     bad=post(client,{**data,"message_id":"5680","messages":[data["messages"][0],{"role":"user","content":"next"}]})
     assert bad.status_code!=200 and len(calls)==1
     assert post(client,{**data,"chat_kind":"private","chat_id":"9999","message_id":"5681"}).status_code==403
+
+
+@pytest.mark.parametrize("upstream_status,reason",[(400,"upstream_error"),(401,"authorization_failed"),(429,"rate_limited"),(502,"upstream_error")])
+def test_shared_relay_failure_keeps_safe_receipt(client,monkeypatch,fixture,caplog,upstream_status,reason):
+    calls=[]
+    async def address(url,*,public_only):
+        return "8.8.8.8"
+    async def handler(req):
+        calls.append(req)
+        return httpx.Response(upstream_status,stream=Raw(b"PRIVATE_UPSTREAM_BODY"))
+    monkeypatch.setattr(e.relay_models,"_pick_address",address)
+    monkeypatch.setattr(e,"_client",lambda:httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setenv("AIONSHOME_TG_SHARED_ENABLE_AION","1")
+    lib.set_private_enabled("aion",True,"")
+    setup()
+    response=post(client)
+    assert response.status_code==424
+    assert response.json()=={"detail":reason}
+    assert "no-store" in response.headers["cache-control"]
+    assert "PRIVATE_UPSTREAM_BODY" not in response.text+caplog.text
+    assert f"tg_shared_upstream_http status={upstream_status}" in caplog.text
+    assert f"tg_shared_execute_failed actor=aion reason={reason}" in caplog.text
+    assert b.recent("aion")[0]["status"]=="failed"
+    assert post(client).status_code==409
+    assert len(calls)==1
